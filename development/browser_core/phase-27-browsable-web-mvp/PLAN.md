@@ -1423,3 +1423,10 @@ Open:
 - First full cascade ~4 s (26,981 rules).
 - Not started: `mask-mode`, `backdrop-filter`, 3D transforms, Wikipedia hidden dropdown widths (71 vs 192, hidden only), inline-size containment for intrinsic widths, BBC footer 9 px offset at equal width.
 - None of these is yet recorded as a genuine browser-interpretation difference; they are unfixed gaps.
+
+Update (commit af1d6a59e): an absolutely positioned box with `width: max-content`/`min-content` now takes its content size (capped by `max-width`), not the room its containing block leaves, as WebKit does. Found via Wikipedia's hidden main-menu dropdown (71 -> 220 px, Safari 224). The new test was written together with the fix and was not seen red.
+
+Re-verification against Safari (viewport 1280x848, block-level elements only):
+- Hacker News: 0 differences. example.com: only the `vh` difference when the viewport height does not match. rust-lang.org: one missing element (a flex `div` at (1132,6,136,77)) plus a `strong`.
+- MDN: body 4276 vs 4270; sidebar heights differ (not investigated).
+- Wikipedia: paragraphs match within 1 px to y~3737; `main` is 7201 vs 7557. Most of the gap is the footer navboxes: Safari shows them expanded (160 tall), we show them collapsed (36), which depends on the `mw-collapsible` script; plus a ~27 px TOC offset. Both still to investigate; neither is yet shown to be a genuine browser difference.
