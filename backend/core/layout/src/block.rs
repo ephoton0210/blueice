@@ -1425,6 +1425,13 @@ fn layout_abs(
     let specified_w = style.px("width", cb_w).map(to_w);
     let content_width = match (specified_w, left, right) {
         (Some(w), _, _) => clamp_w(w),
+        // `width: max-content | min-content` is the content's own size, not what is left of the
+        // containing block.
+        (None, _, _) if matches!(style.keyword("width"), Some("max-content" | "min-content")) => {
+            let (min_content, max_content) = crate::intrinsic::preferred_widths(ctx, pending.node);
+            let wanted = if style.keyword("width") == Some("min-content") { min_content } else { max_content };
+            clamp_w((wanted - pb_h).max(0.0))
+        }
         (None, Some(l), Some(r)) => clamp_w((cb_w - l - r - ml - mr - pb_h).max(0.0)),
         _ => {
             // Shrink-to-fit: the preferred width, but no wider than what is
@@ -2601,6 +2608,20 @@ mod tests {
             7.0 + 100.0 + 7.0,
             "the absolute box took no space"
         );
+    }
+
+    #[test]
+    fn an_absolute_box_with_width_max_content_is_not_held_to_the_room_its_container_leaves() {
+        // Wikipedia's hidden dropdown: `position:absolute; width:max-content; max-width:200px`
+        // inside a 40px-wide relative box is as wide as its content (up to 200px).
+        let f = contained(
+            "<div class=c><div class=x><i class=w></i></div></div>",
+            ".c { position: relative; width: 40px; } \
+             .x { position: absolute; top: 0; left: 0; width: max-content; max-width: 200px; } \
+             .w { display: block; width: 120px; height: 5px; }",
+        );
+        let abs = f.children[0].children.last().unwrap();
+        assert_eq!(abs.width, 120.0);
     }
 
     #[test]
