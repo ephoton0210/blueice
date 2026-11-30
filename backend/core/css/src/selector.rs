@@ -1355,6 +1355,18 @@ mod tests {
     }
 
     #[test]
+    fn a_sibling_combinator_may_touch_a_class_selector_on_its_right() {
+        // `.a+.b` must not be read as the number `+.b`; GitHub's CSS writes `:not(.x+.x)`.
+        let next = one(".a+.b");
+        assert_eq!(next.combinators, vec![Combinator::NextSibling]);
+        assert_eq!(next.compounds.len(), 2);
+        let after = one(".a-b+.c");
+        assert_eq!(after.combinators, vec![Combinator::NextSibling]);
+        let later = one(".a~.b");
+        assert_eq!(later.combinators, vec![Combinator::SubsequentSibling]);
+    }
+
+    #[test]
     fn structural_pseudo_classes() {
         let (doc, kids) = tree();
         assert_eq!(hits(&doc, &kids, ":first-child"), vec![0]);

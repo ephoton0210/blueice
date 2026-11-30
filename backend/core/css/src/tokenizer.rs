@@ -122,17 +122,12 @@ impl Tokenizer {
             Some('.') if self.peek_at(1).is_some_and(|c| c.is_ascii_digit()) => {
                 self.consume_numeric()
             }
-            Some('+')
-                if self
-                    .peek_at(1)
-                    .is_some_and(|c| c.is_ascii_digit() || c == '.') =>
-            {
-                self.consume_numeric()
-            }
-            Some('-')
-                if self
-                    .peek_at(1)
-                    .is_some_and(|c| c.is_ascii_digit() || c == '.') =>
+            // A sign starts a number only before a digit, or before `.` and then a digit:
+            // `.a+.b` is a sibling combinator, not the number `+.`.
+            Some('+' | '-')
+                if self.peek_at(1).is_some_and(|c| c.is_ascii_digit())
+                    || (self.peek_at(1) == Some('.')
+                        && self.peek_at(2).is_some_and(|c| c.is_ascii_digit())) =>
             {
                 self.consume_numeric()
             }
