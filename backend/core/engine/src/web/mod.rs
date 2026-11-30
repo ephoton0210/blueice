@@ -480,6 +480,18 @@ mod tests {
     }
 
     #[test]
+    fn an_adopted_stylesheet_styles_the_shadow_root_and_follows_later_changes() {
+        // Lit components (MDN's ad placements, GitHub's) ship their CSS as constructed sheets.
+        // `getComputedStyle` here does not see shadow-scoped sheets, so look at what the
+        // cascade is given: one `<style>` per adopted sheet, kept in step with its sheet.
+        let mut h = host("<div id=h></div>");
+        assert_eq!(
+            log(&mut h, "const root = document.getElementById('h').attachShadow({mode: 'open'}); root.innerHTML = '<p id=in>x</p>'; const sheet = new CSSStyleSheet(); sheet.replaceSync('p { display: flex }'); root.adoptedStyleSheets = [sheet]; const texts = () => Array.from(root.querySelectorAll('style')).map((e) => e.textContent).join('|'); const first = texts(); sheet.replaceSync('p { display: grid }'); const second = texts(); const other = new CSSStyleSheet(); other.replaceSync('p { color: red }'); root.adoptedStyleSheets.push(other); const third = texts(); const count = root.adoptedStyleSheets.length; root.adoptedStyleSheets = []; console.log([first, second, third, count, texts() === ''].join(' ; '))"),
+            "[log] p { display: flex } ; p { display: grid } ; p { display: grid }|p { color: red } ; 2 ; true"
+        );
+    }
+
+    #[test]
     fn a_declarative_shadow_root_is_the_hosts_shadow_root_to_scripts() {
         let mut h = host("<my-el id=h><template shadowrootmode=open><p id=in>x</p><slot></slot></template><b>l</b></my-el>");
         assert_eq!(

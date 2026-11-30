@@ -1084,10 +1084,12 @@
       this.append(t.content);
     }
     get adoptedStyleSheets() {
-      return this._adopted || [];
+      return adoptedList(this, this);
     }
     set adoptedStyleSheets(v) {
-      Object.defineProperty(this, '_adopted', { value: v, configurable: true, writable: true });
+      const list = Array.from(v || []);
+      Object.defineProperty(this, '_adopted', { value: list, configurable: true, writable: true });
+      syncAdopted(this, this, list);
     }
     get activeElement() {
       return null;
@@ -2719,11 +2721,60 @@
   CSSFontFaceRule.TYPE = 5;
   const makeRule = (text) =>
     /^@media/i.test(text) ? new CSSMediaRule(text) : /^@font-face/i.test(text) ? new CSSFontFaceRule(text) : /^@/.test(text) ? new CSSRule(text) : new CSSStyleRule(text);
+  // The text of a constructed sheet; every `<style>` that adopts it is kept in step.
+  const makeSheetStore = () => {
+    let text = '';
+    const adopters = new Set();
+    return {
+      get textContent() {
+        return text;
+      },
+      set textContent(v) {
+        text = String(v);
+        adopters.forEach((el) => {
+          el.textContent = text;
+        });
+      },
+      adopters,
+    };
+  };
+  // Make a root's `adoptedStyleSheets` take part in the cascade: one hidden `<style>` per sheet,
+  // placed after the root's own sheets, as the spec orders them.
+  const syncAdopted = (root, container, sheets) => {
+    const mine = container._adoptedStyles || [];
+    for (const { el, store } of mine) {
+      store.adopters.delete(el);
+      el.remove();
+    }
+    const made = [];
+    for (const sheet of sheets) {
+      const store = sheet && sheet._store;
+      if (!store || !store.adopters) continue;
+      const el = document.createElement('style');
+      el.setAttribute('data-adopted', '');
+      el.textContent = store.textContent;
+      store.adopters.add(el);
+      container.appendChild(el);
+      made.push({ el, store });
+    }
+    Object.defineProperty(container, '_adoptedStyles', { value: made, configurable: true, writable: true });
+  };
+  // `adoptedStyleSheets.push(sheet)` mutates the returned array, so hand out one that reports it.
+  const adoptedList = (owner, container) => {
+    const list = owner._adopted || [];
+    return new Proxy(list, {
+      set(target, key, value) {
+        target[key] = value;
+        if (key === 'length') syncAdopted(owner, container, target);
+        return true;
+      },
+    });
+  };
   class CSSStyleSheet {
     constructor(owner) {
       Object.defineProperty(this, 'ownerNode', { value: owner || null });
       // A constructed (ownerless) sheet keeps its own text.
-      Object.defineProperty(this, '_store', { value: owner || { textContent: '' } });
+      Object.defineProperty(this, '_store', { value: owner || makeSheetStore() });
     }
     get cssRules() {
       return splitCssRules(this._store.textContent).map(makeRule);
@@ -4371,9 +4422,13 @@
       return Array.from(runningAnimations);
     }
     get adoptedStyleSheets() {
-      return [];
+      return adoptedList(this, document.head || document.documentElement);
     }
-    set adoptedStyleSheets(v) {}
+    set adoptedStyleSheets(v) {
+      const list = Array.from(v || []);
+      Object.defineProperty(this, '_adopted', { value: list, configurable: true, writable: true });
+      syncAdopted(this, document.head || document.documentElement, list);
+    }
     get implementation() {
       return {
         createHTMLDocument: (title) => {
