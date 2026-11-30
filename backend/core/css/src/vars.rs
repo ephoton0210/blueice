@@ -131,7 +131,15 @@ pub(crate) fn resolve(
             }
         }
     }
-    let inherited = &result.clone();
+    // The table the own values are resolved against: the inherited one, as `dirty` left it. Only
+    // a dirty parent changes it, so the common case copies nothing more.
+    let adjusted;
+    let inherited: &CustomProperties = if dirty {
+        adjusted = result.clone();
+        &adjusted
+    } else {
+        inherited
+    };
     let sets_uninherited = own
         .keys()
         .any(|name| inherited.contains_key(&format!("{INITIAL_PREFIX}{name}")));
@@ -175,29 +183,46 @@ fn resolve_one(
     if visiting.len() >= MAX_DEPTH || !visiting.insert(name.to_string()) {
         return None; // a cycle, or a chain too deep to trust
     }
-    // Make every property this value mentions available, resolved first.
-    let mut view = inherited.clone();
+    // Make every property this value mentions available, resolved first. What differs from the
+    // inherited table is kept as a small overlay; the whole table is copied only when there is one.
+    let mut overlay: Vec<(&String, Option<Vec<Token>>)> = Vec::new();
     let mut valid = true;
-    for token in raw {
-        if let Token::Ident(mentioned) = token {
-            if mentioned.starts_with("--") && mentioned != name {
-                match resolve_one(mentioned, own, inherited, resolved, visiting) {
-                    Some(value) => {
-                        view.insert(mentioned.clone(), value);
-                    }
-                    // An invalid own property must not fall back to an
-                    // inherited value of the same name.
-                    None => {
-                        view.remove(mentioned);
-                    }
+    if contains_var(raw) {
+        for token in raw {
+            if let Token::Ident(mentioned) = token {
+                if mentioned.starts_with("--") && mentioned != name {
+                    // An invalid own property (None) must not fall back to an inherited value
+                    // of the same name.
+                    let value = resolve_one(mentioned, own, inherited, resolved, visiting);
+                    overlay.push((mentioned, value));
+                } else if mentioned == name {
+                    valid = false; // refers to itself
                 }
-            } else if mentioned == name {
-                valid = false; // refers to itself
             }
         }
     }
     visiting.remove(name);
-    let value = if valid { substitute(raw, &view) } else { None };
+    let value = if !valid {
+        None
+    } else if !contains_var(raw) {
+        // Nothing to substitute: the value is its own tokens.
+        substitute(raw, inherited)
+    } else if overlay.iter().all(|(n, v)| inherited.get(*n) == v.as_ref()) {
+        substitute(raw, inherited)
+    } else {
+        let mut view = inherited.clone();
+        for (mentioned, value) in overlay {
+            match value {
+                Some(value) => {
+                    view.insert(mentioned.clone(), value);
+                }
+                None => {
+                    view.remove(mentioned);
+                }
+            }
+        }
+        substitute(raw, &view)
+    };
     resolved.insert(name.to_string(), value.clone());
     value
 }
