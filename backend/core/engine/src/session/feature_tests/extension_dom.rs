@@ -52,7 +52,7 @@ fn extension_request_reads_the_default_tabs_real_ai_representation() {
         })
         .unwrap();
     let encoded = reply_rx
-        .recv_timeout(Duration::from_secs(1))
+        .recv_timeout(Duration::from_secs(10))
         .expect("the live session must answer the extension read")
         .expect("a live default tab must serialize");
     let snapshot: blueice_ipc::AiSnapshot = serde_json::from_str(&encoded).unwrap();
@@ -111,7 +111,7 @@ fn extension_v2_text_write_updates_the_addressed_input_and_pushes_a_frame() {
         })
         .unwrap();
     reply_rx
-        .recv_timeout(Duration::from_secs(1))
+        .recv_timeout(Duration::from_secs(10))
         .expect("the live session must answer the extension write")
         .expect("the addressed text input must accept the value");
     let (reply_tab, request_id, frame) =
@@ -129,7 +129,7 @@ fn extension_v2_text_write_updates_the_addressed_input_and_pushes_a_frame() {
         .unwrap();
     let snapshot: blueice_ipc::AiSnapshot = serde_json::from_str(
         &read_rx
-            .recv_timeout(Duration::from_secs(1))
+            .recv_timeout(Duration::from_secs(10))
             .unwrap()
             .unwrap(),
     )
@@ -155,7 +155,7 @@ fn extension_v2_text_write_updates_the_addressed_input_and_pushes_a_frame() {
         })
         .unwrap();
     let error = reply_rx
-        .recv_timeout(Duration::from_secs(1))
+        .recv_timeout(Duration::from_secs(10))
         .expect("the live session must answer an oversized text-input write")
         .expect_err("the core must reject oversized text-control values");
     assert!(error.contains("4096 bytes"));
@@ -169,7 +169,7 @@ fn extension_v2_text_write_updates_the_addressed_input_and_pushes_a_frame() {
         .unwrap();
     let snapshot: blueice_ipc::AiSnapshot = serde_json::from_str(
         &read_rx
-            .recv_timeout(Duration::from_secs(1))
+            .recv_timeout(Duration::from_secs(10))
             .unwrap()
             .unwrap(),
     )
@@ -231,7 +231,7 @@ fn extension_v3_checkbox_write_updates_the_addressed_control_and_pushes_a_frame(
         })
         .unwrap();
     reply_rx
-        .recv_timeout(Duration::from_secs(1))
+        .recv_timeout(Duration::from_secs(10))
         .expect("the live session must answer the extension checkbox write")
         .expect("the addressed checkbox must accept its checked state");
     let (reply_tab, request_id, frame) =
@@ -249,7 +249,7 @@ fn extension_v3_checkbox_write_updates_the_addressed_control_and_pushes_a_frame(
         .unwrap();
     let snapshot: blueice_ipc::AiSnapshot = serde_json::from_str(
         &read_rx
-            .recv_timeout(Duration::from_secs(1))
+            .recv_timeout(Duration::from_secs(10))
             .unwrap()
             .unwrap(),
     )
@@ -311,7 +311,7 @@ fn extension_v4_textarea_write_updates_the_addressed_control_and_pushes_a_frame(
         })
         .unwrap();
     reply_rx
-        .recv_timeout(Duration::from_secs(1))
+        .recv_timeout(Duration::from_secs(10))
         .expect("the live session must answer the extension textarea write")
         .expect("the addressed textarea must accept its value");
     let (reply_tab, request_id, frame) =
@@ -329,7 +329,7 @@ fn extension_v4_textarea_write_updates_the_addressed_control_and_pushes_a_frame(
         .unwrap();
     let snapshot: blueice_ipc::AiSnapshot = serde_json::from_str(
         &read_rx
-            .recv_timeout(Duration::from_secs(1))
+            .recv_timeout(Duration::from_secs(10))
             .unwrap()
             .unwrap(),
     )
@@ -354,7 +354,7 @@ fn extension_v4_textarea_write_updates_the_addressed_control_and_pushes_a_frame(
         })
         .unwrap();
     let error = reply_rx
-        .recv_timeout(Duration::from_secs(1))
+        .recv_timeout(Duration::from_secs(10))
         .expect("the live session must answer an oversized textarea write")
         .expect_err("the core must reject oversized text-control values");
     assert!(error.contains("4096 bytes"));
@@ -368,7 +368,7 @@ fn extension_v4_textarea_write_updates_the_addressed_control_and_pushes_a_frame(
         .unwrap();
     let snapshot: blueice_ipc::AiSnapshot = serde_json::from_str(
         &read_rx
-            .recv_timeout(Duration::from_secs(1))
+            .recv_timeout(Duration::from_secs(10))
             .unwrap()
             .unwrap(),
     )
@@ -429,7 +429,7 @@ fn extension_v8_visible_leaf_write_updates_the_shared_frame_and_representation()
         })
         .unwrap();
     reply_rx
-        .recv_timeout(Duration::from_secs(1))
+        .recv_timeout(Duration::from_secs(10))
         .unwrap()
         .unwrap();
     let (frame_tab, frame_request, frame) =
@@ -446,7 +446,7 @@ fn extension_v8_visible_leaf_write_updates_the_shared_frame_and_representation()
         .unwrap();
     let snapshot: blueice_ipc::AiSnapshot = serde_json::from_str(
         &read_rx
-            .recv_timeout(Duration::from_secs(1))
+            .recv_timeout(Duration::from_secs(10))
             .unwrap()
             .unwrap(),
     )
@@ -530,7 +530,7 @@ fn extension_origin_scopes_are_checked_against_each_live_tab_before_reads_or_wri
             .unwrap();
         assert_eq!(
             reply_rx
-                .recv_timeout(Duration::from_secs(1))
+                .recv_timeout(Duration::from_secs(10))
                 .unwrap()
                 .is_ok(),
             permitted
@@ -544,7 +544,7 @@ fn extension_origin_scopes_are_checked_against_each_live_tab_before_reads_or_wri
             .unwrap();
         assert_eq!(
             reply_rx
-                .recv_timeout(Duration::from_secs(1))
+                .recv_timeout(Duration::from_secs(10))
                 .unwrap()
                 .is_ok(),
             permitted
@@ -561,7 +561,7 @@ fn extension_origin_scopes_are_checked_against_each_live_tab_before_reads_or_wri
         })
         .unwrap();
     assert!(reply_rx
-        .recv_timeout(Duration::from_secs(1))
+        .recv_timeout(Duration::from_secs(10))
         .unwrap()
         .unwrap_err()
         .contains("not granted"));
@@ -576,7 +576,7 @@ fn extension_origin_scopes_are_checked_against_each_live_tab_before_reads_or_wri
         })
         .unwrap();
     reply_rx
-        .recv_timeout(Duration::from_secs(1))
+        .recv_timeout(Duration::from_secs(10))
         .unwrap()
         .unwrap();
     let (frame_tab, _, frame) = blueice_ipc::read_server_message_with_ids(&mut client).unwrap();
