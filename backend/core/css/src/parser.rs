@@ -360,13 +360,55 @@ fn expand_flex(tokens: &[Token]) -> Vec<(String, Value)> {
 fn expand_aspect_ratio(tokens: &[Token]) -> Vec<(String, Value)> {
     let mut auto = false;
     let mut numbers: Vec<f64> = Vec::new();
+    // A term is a number or one `calc()`-family call that evaluates to a number; terms are
+    // separated by `/`, and a call's own tokens (including its inner `/`) are kept together.
+    let mut term: Vec<Token> = Vec::new();
+    let mut depth = 0usize;
+    let flush = |term: &mut Vec<Token>, numbers: &mut Vec<f64>| -> bool {
+        let trimmed = trim_ws(term).to_vec();
+        term.clear();
+        match trimmed.as_slice() {
+            [] => true,
+            [Token::Number(n)] => {
+                numbers.push(*n);
+                true
+            }
+            [Token::Ident(_), Token::LeftParen, ..] => match crate::calc::parse_calc(&trimmed).and_then(|c| c.to_number()) {
+                Some(n) => {
+                    numbers.push(n);
+                    true
+                }
+                None => false,
+            },
+            _ => false,
+        }
+    };
     for t in tokens {
         match t {
-            Token::Whitespace | Token::Delim('/') => {}
-            Token::Ident(k) if k.eq_ignore_ascii_case("auto") => auto = true,
-            Token::Number(n) => numbers.push(*n),
-            _ => return vec![],
+            Token::LeftParen => {
+                depth += 1;
+                term.push(t.clone());
+            }
+            Token::RightParen => {
+                depth = depth.saturating_sub(1);
+                term.push(t.clone());
+            }
+            Token::Delim('/') if depth == 0 => {
+                if !flush(&mut term, &mut numbers) {
+                    return vec![];
+                }
+            }
+            Token::Whitespace if depth == 0 => {
+                if !flush(&mut term, &mut numbers) {
+                    return vec![];
+                }
+            }
+            Token::Ident(k) if depth == 0 && k.eq_ignore_ascii_case("auto") => auto = true,
+            _ => term.push(t.clone()),
         }
+    }
+    if !flush(&mut term, &mut numbers) {
+        return vec![];
     }
     let ratio = match numbers.as_slice() {
         [] if auto => return vec![("aspect-ratio".to_string(), Value::Keyword("auto".to_string()))],
@@ -2210,6 +2252,9 @@ mod tests {
             ratio("auto 4 / 3"),
             Some(Value::List(vec![Value::Keyword("auto".to_string()), Value::Number(4.0 / 3.0)]))
         );
+        assert_eq!(ratio("calc(2 * 3) / calc(2 * 2)"), Some(Value::Number(1.5)), "calc() terms are numbers");
+        assert_eq!(ratio("calc(1294 / 6 * 6) / calc(392 / 4 * 4)"), Some(Value::Number(1294.0 / 392.0)));
+        assert_eq!(ratio("calc(3 * 1px) / 2"), None, "a length is not a ratio term");
         assert_eq!(ratio("1 / 0"), None, "a zero height is invalid");
         assert_eq!(ratio("0"), None);
         assert_eq!(ratio("wide"), None);

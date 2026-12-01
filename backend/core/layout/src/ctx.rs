@@ -673,6 +673,18 @@ impl<'a> Style<'a> {
             .any(|p| matches!(self.keyword(p), Some("hidden" | "scroll" | "auto" | "clip")))
     }
 
+    /// Whether `contain` gives the box layout containment (`layout`, `content` or `strict`, alone
+    /// or in a list). Such an inline-level box has no baseline of its own: it rests on its bottom
+    /// margin edge.
+    pub fn contains_layout(&self) -> bool {
+        let layout = |k: &str| matches!(k, "layout" | "content" | "strict");
+        match self.raw("contain") {
+            Some(Value::Keyword(k)) => layout(k),
+            Some(Value::List(items)) => items.iter().any(|v| matches!(v, Value::Keyword(k) if layout(k))),
+            _ => false,
+        }
+    }
+
     pub fn is_visible(&self) -> bool {
         !matches!(self.keyword("visibility"), Some("hidden" | "collapse"))
     }

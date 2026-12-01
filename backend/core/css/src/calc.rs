@@ -64,6 +64,23 @@ impl Calc {
         }
     }
 
+    /// The value of an expression that is a plain number (`calc(2 * 3)`), or `None` when it is
+    /// a length, a percentage, or does not evaluate.
+    pub fn to_number(&self) -> Option<f64> {
+        let ctx = LengthContext {
+            font_size: 16.0,
+            root_font_size: 16.0,
+            viewport_width: 0.0,
+            viewport_height: 0.0,
+            percent_base: f64::NAN,
+            zero_advance: 0.0,
+        };
+        match self.eval(&ctx)? {
+            Term::Number(n) if n.is_finite() => Some(n),
+            _ => None,
+        }
+    }
+
     fn eval(&self, ctx: &LengthContext) -> Option<Term> {
         Some(match self {
             Calc::Number(n) => Term::Number(*n),

@@ -767,6 +767,8 @@ fn atomic_for(ctx: &Ctx<'_>, node: NodeId, cb_width: f64) -> Atomic {
     });
     let is_flex = matches!(style.display(), crate::ctx::Display::InlineFlex);
     let baseline = match line_baseline {
+        // Layout containment leaves the box without a baseline, so it rests on its bottom edge.
+        _ if style.contains_layout() => fragment.height + margin_bottom,
         // A flex container's baseline is its first item's, clipped or not.
         Some(b) if is_flex || !style.clips_overflow() => b,
         _ => fragment.height + margin_bottom,
@@ -2957,6 +2959,28 @@ mod tests {
         );
         let line = &f.children[0];
         assert!(line.height > 48.0 + 2.0, "line {} should hold the box plus the strut's descent", line.height);
+    }
+
+    #[test]
+    fn an_inline_flex_box_with_layout_containment_sits_on_its_bottom_edge() {
+        // github.com's footer links: an inline-flex `<a>` with `contain: content`. Containment
+        // gives it no baseline of its own, so it rests on its bottom margin edge and the strut's
+        // descent is left beneath it (a 23px link in a 28px line in Safari), where without
+        // containment it sits on its text and the line is no taller than the link.
+        let line_height = |contain: &str| {
+            let f = body(
+                "<!DOCTYPE html><div><a>Go</a></div>",
+                &format!("div {{ line-height: 20px; font-size: 16px }} a {{ display: inline-flex; padding-bottom: 3px; {contain} }}"),
+                600.0,
+            );
+            f.children[0].height
+        };
+        let plain = line_height("");
+        let contained = line_height("contain: content");
+        assert!((plain - 23.0).abs() < 0.6, "without containment the line is the link's {plain}");
+        assert!(contained > plain + 2.0, "with containment the line {contained} keeps the strut's descent below the link");
+        assert_eq!(line_height("contain: layout paint"), contained, "layout containment in a list");
+        assert_eq!(line_height("contain: paint"), plain, "paint containment alone keeps the baseline");
     }
 
     #[test]
