@@ -21,6 +21,11 @@
 //! tab, realm, VM, source graph, or compiler-cache state themselves.
 
 #[cfg(unix)]
+use blueice_engine::automation_service::{
+    self, AutomationConnectionIdAllocator, AutomationRequestSenderFactory, AutomationRequests,
+    AutomationServiceState,
+};
+#[cfg(unix)]
 use blueice_engine::{
     compiler_ipc::{
         compiler_service_ipc_request_channel, CompilerServiceIpcRequestSender,
@@ -61,6 +66,7 @@ struct Args {
     /// or an integration test; omitting it preserves the reference binary's
     /// current frontend-only mode.
     script_socket: Option<PathBuf>,
+    automation_socket: Option<PathBuf>,
     /// Capability for this generation's child on the private script socket.
     /// The socket is never bound without this fixed-shape owner secret.
     script_session_token: Option<String>,
@@ -677,6 +683,62 @@ fn remove_owned_socket_if_owned(path: &std::path::Path) {
     }
 }
 
+/// Serves one automation connection. Its first request must be `Hello`
+/// (per `blueice_ipc::automation`'s module docs); anything else gets a
+/// structured error reply and the connection is closed without ever
+/// reaching the shared session -- the same first-message gate
+/// `serve_script_connection` enforces for the script protocol.
+#[cfg(unix)]
+fn serve_automation_connection(
+    mut stream: UnixStream,
+    sender: automation_service::AutomationRequestSender,
+) -> io::Result<()> {
+    let first = blueice_ipc::automation::read_automation_request(&mut stream)?;
+    if !matches!(
+        first,
+        blueice_ipc::automation::AutomationRequest::Hello { .. }
+    ) {
+        blueice_ipc::automation::write_automation_reply(
+            &mut stream,
+            &blueice_ipc::automation::AutomationReply::Error(
+                blueice_ipc::automation::AutomationError::Unsupported {
+                    detail: "automation protocol requires Hello as its first request".to_string(),
+                },
+            ),
+        )?;
+        return Ok(());
+    }
+    blueice_ipc::automation::write_automation_reply(&mut stream, &sender.request(first)?)?;
+
+    loop {
+        let request = match blueice_ipc::automation::read_automation_request(&mut stream) {
+            Ok(request) => request,
+            Err(error) if matches!(error.kind(), io::ErrorKind::UnexpectedEof) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let reply = sender.request(request)?;
+        blueice_ipc::automation::write_automation_reply(&mut stream, &reply)?;
+    }
+}
+
+/// Accepts successive automation connections, each on its own thread --
+/// unlike `serve_script_listener`, more than one may be live at once
+/// (see module docs). A malformed or disconnected client only ever ends
+/// its own connection/thread; the shared core session is untouched.
+#[cfg(unix)]
+fn serve_automation_listener(listener: UnixListener, factory: AutomationRequestSenderFactory) {
+    let mut allocator = AutomationConnectionIdAllocator::default();
+    for stream in listener.incoming() {
+        let Ok(stream) = stream else {
+            break;
+        };
+        let sender = factory.for_connection(allocator.allocate());
+        thread::spawn(move || {
+            let _ = serve_automation_connection(stream, sender);
+        });
+    }
+}
+
 #[cfg(unix)]
 fn main() -> ExitCode {
     let args = match parse_args(std::env::args().skip(1)) {
@@ -694,6 +756,7 @@ fn main() -> ExitCode {
         .gatekeeper_socket
         .unwrap_or_else(blueice_ipc::gatekeeper::default_gatekeeper_socket_path);
     let script_socket = args.script_socket.clone();
+    let automation_socket = args.automation_socket;
     let script_session_token = args.script_session_token.clone();
     let debugger_socket = args.debugger_socket.clone();
     // The owner choice is carried to this core generation's debugger
@@ -889,10 +952,30 @@ fn main() -> ExitCode {
         None => None,
     };
 
-    // A stale socket file from a previous run (e.g. one that crashed
-    // instead of exiting cleanly) makes bind() fail with AddrInUse
-    // even though nothing is actually listening -- remove it first.
-    let _ = std::fs::remove_file(&args.socket);
+    let automation_listener = match automation_socket.as_ref() {
+        Some(path) => match bind_owner_only_listener(path, "automation") {
+            Ok(listener) => Some(listener),
+            Err(error) => {
+                eprintln!(
+                    "blueice-core: failed to bind automation socket {}: {error}",
+                    path.display()
+                );
+                for path in [
+                    &script_socket,
+                    &debugger_socket,
+                    &compiler_socket,
+                    &compiler_output_socket,
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    remove_owned_socket_if_owned(path);
+                }
+                return ExitCode::FAILURE;
+            }
+        },
+        None => None,
+    };
 
     let listener = match UnixListener::bind(&args.socket) {
         Ok(listener) => listener,
@@ -907,6 +990,9 @@ fn main() -> ExitCode {
                 remove_owned_socket_if_owned(path);
             }
             if let Some(path) = &compiler_output_socket {
+                remove_owned_socket_if_owned(path);
+            }
+            if let Some(path) = &automation_socket {
                 remove_owned_socket_if_owned(path);
             }
             eprintln!(
@@ -947,9 +1033,29 @@ fn main() -> ExitCode {
                 compiler_output::serve_compiler_output_listener(listener, compiler_sender)
             });
         }
+        let (automation_factory, automation_requests) =
+            automation_service::automation_request_channel();
+        if let Some(listener) = automation_listener {
+            thread::spawn(move || serve_automation_listener(listener, automation_factory));
+        }
         let (mut stream, _) = listener.accept()?;
         let mut tabs = TabManager::new(args.width, args.height);
         let mut generation = 0u64;
+        let mut automation_state = AutomationServiceState::default();
+        let session_requests = session::CoreSessionRequests {
+            script: script_socket.as_ref().map(|_| &script_requests),
+            debugger: debugger_socket.as_ref().map(|_| &debugger_requests),
+            automation: automation_socket.as_ref().map(|_| AutomationRequests {
+                receiver: &automation_requests,
+                state: &mut automation_state,
+            }),
+            compiler: compiler_service.as_mut().map(|service| {
+                session::CoreCompilerSessionRequests {
+                    receiver: &compiler_requests,
+                    service,
+                }
+            }),
+        };
         if inline_bluejs {
             let mut javascript_executor = script::javascript::JavaScriptPageExecutor::with_config(
                 script::javascript::JavaScriptPageExecutorConfig {
@@ -972,16 +1078,7 @@ fn main() -> ExitCode {
                 &frame_dir,
                 &mut generation,
                 &gatekeeper_socket,
-                session::CoreSessionRequests {
-                    script: script_socket.as_ref().map(|_| &script_requests),
-                    debugger: debugger_socket.as_ref().map(|_| &debugger_requests),
-                    compiler: compiler_service.as_mut().map(|service| {
-                        session::CoreCompilerSessionRequests {
-                            receiver: &compiler_requests,
-                            service,
-                        }
-                    }),
-                },
+                session_requests,
                 Some(&mut javascript_executor),
             )
         } else if let (Some(socket), Some(token)) = (
@@ -1030,16 +1127,7 @@ fn main() -> ExitCode {
                 &frame_dir,
                 &mut generation,
                 &gatekeeper_socket,
-                session::CoreSessionRequests {
-                    script: script_socket.as_ref().map(|_| &script_requests),
-                    debugger: debugger_socket.as_ref().map(|_| &debugger_requests),
-                    compiler: compiler_service.as_mut().map(|service| {
-                        session::CoreCompilerSessionRequests {
-                            receiver: &compiler_requests,
-                            service,
-                        }
-                    }),
-                },
+                session_requests,
                 Some(&mut javascript_executor),
             )
         } else if let Some(feature_profile) = inline_bluets_profile {
@@ -1060,16 +1148,7 @@ fn main() -> ExitCode {
                 &frame_dir,
                 &mut generation,
                 &gatekeeper_socket,
-                session::CoreSessionRequests {
-                    script: script_socket.as_ref().map(|_| &script_requests),
-                    debugger: debugger_socket.as_ref().map(|_| &debugger_requests),
-                    compiler: compiler_service.as_mut().map(|service| {
-                        session::CoreCompilerSessionRequests {
-                            receiver: &compiler_requests,
-                            service,
-                        }
-                    }),
-                },
+                session_requests,
                 Some(&mut inline_executor),
             )
         } else {
@@ -1079,16 +1158,7 @@ fn main() -> ExitCode {
                 &frame_dir,
                 &mut generation,
                 &gatekeeper_socket,
-                session::CoreSessionRequests {
-                    script: script_socket.as_ref().map(|_| &script_requests),
-                    debugger: debugger_socket.as_ref().map(|_| &debugger_requests),
-                    compiler: compiler_service.as_mut().map(|service| {
-                        session::CoreCompilerSessionRequests {
-                            receiver: &compiler_requests,
-                            service,
-                        }
-                    }),
-                },
+                session_requests,
             )
         }
     })();
@@ -1104,6 +1174,9 @@ fn main() -> ExitCode {
         remove_owned_socket_if_owned(&path);
     }
     if let Some(path) = compiler_output_socket {
+        remove_owned_socket_if_owned(&path);
+    }
+    if let Some(path) = automation_socket {
         remove_owned_socket_if_owned(&path);
     }
     let _ = std::fs::remove_dir_all(&frame_dir);

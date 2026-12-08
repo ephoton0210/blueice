@@ -50,6 +50,7 @@
 //! around the loop again," never as a disconnect (every *other* read
 //! error still means disconnect, exactly as before gating existed).
 
+use crate::automation_service::AutomationRequests;
 use crate::gatekeeper_client::{self, NavOutcome};
 #[cfg(unix)]
 use crate::script::javascript_child::{OutOfProcessJavaScriptPageExecutor, PageHostConnection};
@@ -106,6 +107,7 @@ pub trait ReadTimeout {
 pub struct CoreSessionRequests<'a> {
     pub script: Option<&'a ScriptRequestReceiver>,
     pub debugger: Option<&'a DebuggerRequestReceiver>,
+    pub automation: Option<AutomationRequests<'a>>,
     /// The compiler listener's worker-to-session hand-off plus the sealed
     /// core-owned catalog. Neither field is present in the ordinary browser
     /// session, and the listener never receives the catalog itself.
@@ -243,6 +245,7 @@ pub fn run_session_with_script_requests_and_direct_page_host<S: Read + Write + R
         CoreSessionRequests {
             script: script_requests,
             debugger: None,
+            automation: None,
             compiler: None,
         },
         PageScriptRuntime {
@@ -276,6 +279,7 @@ pub fn run_session_with_script_requests_and_inline_page_executor<S: Read + Write
         CoreSessionRequests {
             script: script_requests,
             debugger: None,
+            automation: None,
             compiler: None,
         },
         PageScriptRuntime {
@@ -308,6 +312,7 @@ pub fn run_session_with_script_and_debugger_requests<S: Read + Write + ReadTimeo
         CoreSessionRequests {
             script: script_requests,
             debugger: debugger_requests,
+            automation: None,
             compiler: None,
         },
         PageScriptRuntime {
@@ -846,6 +851,10 @@ fn run_session_with_script_runtime<S: Read + Write + ReadTimeout>(
         }
         if let Some(script_requests) = requests.script {
             script_requests.dispatch_pending(tabs);
+        }
+        if let Some(automation) = requests.automation.as_mut() {
+            automation.state.observe_generation(*generation);
+            automation.receiver.dispatch_pending(tabs, automation.state);
         }
         if let Some(debugger_requests) = requests.debugger {
             let debugger_executor = page_script_runtime.javascript_executor.as_deref_mut();
