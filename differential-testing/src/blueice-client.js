@@ -53,7 +53,14 @@ export class BlueIceClient {
   #transport;
 
   async connect() {
-    this.#transport = new StdioClientTransport({ command: findMcpServerBinary() });
+    const runtimeEnv = {};
+    for (const key of ["XDG_RUNTIME_DIR", "TMPDIR"]) {
+      if (process.env[key] !== undefined) runtimeEnv[key] = process.env[key];
+    }
+    this.#transport = new StdioClientTransport({
+      command: findMcpServerBinary(),
+      env: runtimeEnv,
+    });
     this.#client = new Client({ name: "blueice-differential-testing", version: "0.1.0" });
     await this.#client.connect(this.#transport);
   }
@@ -67,8 +74,8 @@ export class BlueIceClient {
   }
 
   /** Navigates BlueIce to `url`, returning `{ error, snapshot }` (see `blueice_mcp_server::ToolOutcome`). */
-  async navigate(url) {
-    const result = await this.#callTool("navigate", { url });
+  async navigate(url, tabId) {
+    const result = await this.#callTool("navigate", { url, tab_id: tabId });
     return JSON.parse(unwrapUntrustedContent(result.content[0].text));
   }
 
@@ -79,48 +86,42 @@ export class BlueIceClient {
   }
 
   /** The current page's AI-facing snapshot, without performing any action. */
-  async getPageRepresentation() {
-    const result = await this.#callTool("get_page_representation");
+  async getPageRepresentation(tabId) {
+    const result = await this.#callTool("get_page_representation", { tab_id: tabId });
     return JSON.parse(unwrapUntrustedContent(result.content[0].text));
   }
 
   /** A PNG screenshot of the most recently rendered frame, as a `Buffer`. */
-  async screenshotPng() {
-    const result = await this.#callTool("screenshot");
+  async screenshotPng(tabId) {
+    const result = await this.#callTool("screenshot", { tab_id: tabId });
     const image = result.content.find((c) => c.type === "image");
     if (!image) throw new Error('screenshot tool did not return an "image" content block');
     return Buffer.from(image.data, "base64");
   }
 
-  /**
-   * Screenshots the page `navigate` just navigated to, waiting for its
-   * frame to actually be ready first. `navigate` itself
-   * (`phase-7-local-ai/PLAN.md`'s non-blocking dispatch: gatekeeper
-   * review and the fetch run on a background thread) can return before
-   * that background pipeline's own `FrameReady` reaches this
-   * connection, and nothing re-reads the socket to notice a `FrameReady`
-   * that arrives afterward until another call does -- so a bare
-   * `screenshotPng()` right after `navigate` can spuriously fail with
-   * "no frame has been rendered yet". Retries `get_page_representation`
-   * (a real round trip over the same connection, so it drains any
-   * `FrameReady` sitting unread on the wire) between attempts.
-   */
-  async screenshotPngWhenReady(timeoutMs = 5000, pollIntervalMs = 100) {
-    const deadline = Date.now() + timeoutMs;
-    let lastError;
-    while (Date.now() < deadline) {
-      try {
-        return await this.screenshotPng();
-      } catch (error) {
-        lastError = error;
-        await this.getPageRepresentation();
-        await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+  /** Captures a URL in a fresh tab and closes it even if navigation fails. */
+  async capturePng(url, timeoutMs = 5000) {
+    const response = await this.#callTool("open_tab");
+    const { tab_id: tabId } = JSON.parse(unwrapUntrustedContent(response.content[0].text));
+    try {
+      const { error } = await this.navigate(url, tabId);
+      if (error) throw new Error(error);
+
+      // Gated navigation can finish after navigate returns. The snapshot
+      // identifies the requested page, and reading it drains its frame.
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const snapshot = await this.getPageRepresentation(tabId);
+        if (snapshot.url === url) return await this.screenshotPng(tabId);
+        await new Promise((resolve) => setTimeout(resolve, 100));
       }
+      throw new Error(`Timed out waiting for ${url} to render`);
+    } finally {
+      await this.#callTool("close_tab", { tab_id: tabId });
     }
-    throw lastError ?? new Error("screenshotPngWhenReady timed out with no attempt made");
   }
 
   async close() {
-    await this.#client.close();
+    await this.#client?.close();
   }
 }

@@ -88,39 +88,30 @@ pub fn read_gatekeeper_reply<R: Read>(r: &mut R) -> io::Result<GatekeeperReply> 
 pub fn default_gatekeeper_socket_path() -> PathBuf {
     let dir = match std::env::var_os("XDG_RUNTIME_DIR") {
         Some(dir) => PathBuf::from(dir).join("blueice"),
-        None => std::env::temp_dir().join(format!("blueice-{}", unsafe { libc_getuid() })),
+        None => fallback_runtime_dir(),
     };
     dir.join("ai-gatekeeper.sock")
 }
 
-// Duplicated from `blueice-launcher`'s identical helper rather than
-// shared via a common dependency -- see that crate's own docs for why
-// (~2 lines, and the two crates' socket-path helpers are otherwise
-// independent enough that sharing them would be more indirection than
-// the duplication costs).
-//
-// A direct `extern "C"` declaration of the real POSIX `getuid()`
-// syscall, rather than parsing Linux's `/proc/self/status` (this
-// function's own prior implementation): that file exists only on
-// Linux, so every other Unix `core`/`ai-gatekeeper`/`blueice-launcher`
-// actually run on -- macOS included -- silently fell back to
-// `std::process::id()`, this *process's own PID*, which is not a UID
-// and is never the same across two different processes. That made
-// `default_gatekeeper_socket_path` non-functional as a discovery
-// mechanism anywhere but Linux: `core` and a separately started
-// `ai-gatekeeper` compute two different, unshared paths and can never
-// find each other, so every gatekeeper check silently fails closed
-// (`libc_getuid_matches_the_real_process_uid_reported_by_a_second_independent_process`
-// below reproduces this against a real second process). `getuid()`
-// itself is a trivial, argument-free, always-succeeds POSIX syscall on
-// every Unix BlueIce targets, so declaring it directly avoids adding
-// the whole `libc` crate as a dependency for this one call.
+#[cfg(unix)]
+fn fallback_runtime_dir() -> PathBuf {
+    std::env::temp_dir().join(format!("blueice-{}", current_uid()))
+}
+
+#[cfg(not(unix))]
+fn fallback_runtime_dir() -> PathBuf {
+    std::env::temp_dir().join(format!("blueice-{}", std::process::id()))
+}
+
+#[cfg(unix)]
 extern "C" {
     fn getuid() -> u32;
 }
 
-unsafe fn libc_getuid() -> u32 {
-    getuid()
+#[cfg(unix)]
+fn current_uid() -> u32 {
+    // SAFETY: getuid takes no arguments and is valid in any Unix process.
+    unsafe { getuid() }
 }
 
 #[cfg(all(test, unix))]
@@ -193,30 +184,15 @@ mod tests {
     }
 
     #[test]
-    fn libc_getuid_matches_the_real_process_uid_reported_by_a_second_independent_process() {
-        // `libc_getuid` used to parse Linux's `/proc/self/status`,
-        // falling back to `std::process::id()` (this *process's own
-        // PID*, not a UID at all) everywhere that file doesn't exist --
-        // every non-Linux Unix, macOS included. That fallback made
-        // `default_gatekeeper_socket_path` non-functional as a discovery
-        // mechanism there: `core` and a separately started
-        // `ai-gatekeeper` are two different processes with two different
-        // PIDs, so they computed two different, unshared socket paths
-        // and could never find each other -- silently failing every
-        // gatekeeper check closed. A real `getuid()` must return the
-        // same value regardless of which process asks, which this test
-        // checks against a real independent process (`id -u`) rather
-        // than only against this same process's own idea of its UID.
-        let here = unsafe { libc_getuid() };
-        let output = std::process::Command::new("id")
-            .arg("-u")
-            .output()
-            .expect("`id -u` must run for this test to mean anything");
-        let there: u32 = String::from_utf8_lossy(&output.stdout)
+    fn socket_uid_matches_an_independent_process() {
+        let output = std::process::Command::new("id").arg("-u").output().unwrap();
+        assert!(output.status.success());
+        let uid = std::str::from_utf8(&output.stdout)
+            .unwrap()
             .trim()
-            .parse()
-            .expect("`id -u` must print a plain number");
-        assert_eq!(here, there, "libc_getuid must agree with a real independent process's own getuid(), not this process's PID");
+            .parse::<u32>()
+            .unwrap();
+        assert_eq!(current_uid(), uid);
     }
 
     #[test]
@@ -228,6 +204,28 @@ mod tests {
         let path = default_gatekeeper_socket_path();
         assert_eq!(path.file_name().unwrap(), "ai-gatekeeper.sock");
         assert_ne!(path.file_name().unwrap(), "core.sock");
+    }
+
+    #[test]
+    fn default_gatekeeper_socket_path_prefers_xdg_runtime_dir_when_set() {
+        // SAFETY: no other test in this crate reads or writes
+        // `XDG_RUNTIME_DIR`, and this crate's own binaries never run
+        // in-process during unit tests.
+        let previous = std::env::var_os("XDG_RUNTIME_DIR");
+        unsafe {
+            std::env::set_var("XDG_RUNTIME_DIR", "/tmp/blueice-xdg-test-gatekeeper");
+        }
+        let path = default_gatekeeper_socket_path();
+        match previous {
+            Some(value) => unsafe { std::env::set_var("XDG_RUNTIME_DIR", value) },
+            None => unsafe { std::env::remove_var("XDG_RUNTIME_DIR") },
+        }
+        assert_eq!(
+            path,
+            PathBuf::from("/tmp/blueice-xdg-test-gatekeeper")
+                .join("blueice")
+                .join("ai-gatekeeper.sock")
+        );
     }
 
     #[test]

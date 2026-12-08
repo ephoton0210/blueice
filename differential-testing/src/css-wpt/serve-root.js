@@ -12,8 +12,8 @@
 // per-fixture throwaway page.
 
 import { createServer } from "node:http";
-import { createReadStream, existsSync, statSync } from "node:fs";
-import { extname, join, normalize, sep } from "node:path";
+import { createReadStream, realpathSync, statSync } from "node:fs";
+import { extname, resolve as resolvePath, sep } from "node:path";
 
 const CONTENT_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -40,27 +40,35 @@ const CONTENT_TYPES = {
  * need to resolve against that origin, not a fixed `/`.
  */
 export function serveRoot(root) {
+  const directory = realpathSync(root);
   return new Promise((resolve, reject) => {
     const server = createServer((req, res) => {
-      const requestPath = decodeURIComponent(req.url.split("?")[0]);
-      // Reject any attempt to escape `root` via `..` segments before
-      // touching the filesystem -- this server only ever needs to
-      // expose files already checked out under `root`.
-      const normalized = normalize(requestPath).replace(/^(\.\.[/\\])+/, "");
-      const filePath = join(root, normalized);
-      if (!filePath.startsWith(root + sep) && filePath !== root) {
-        res.writeHead(403);
-        res.end();
+      let requestPath;
+      try {
+        requestPath = decodeURIComponent(req.url.split("?")[0]);
+      } catch {
+        res.writeHead(400).end();
         return;
       }
-      if (!existsSync(filePath) || !statSync(filePath).isFile()) {
-        res.writeHead(404);
-        res.end();
+      const candidate = resolvePath(directory, `.${requestPath}`);
+      if (!candidate.startsWith(directory + sep)) {
+        res.writeHead(404).end();
+        return;
+      }
+      let filePath;
+      try {
+        filePath = realpathSync(candidate);
+        if (!filePath.startsWith(directory + sep) || !statSync(filePath).isFile()) {
+          res.writeHead(404).end();
+          return;
+        }
+      } catch {
+        res.writeHead(404).end();
         return;
       }
       const contentType = CONTENT_TYPES[extname(filePath).toLowerCase()] ?? "application/octet-stream";
       res.writeHead(200, { "Content-Type": contentType });
-      createReadStream(filePath).pipe(res);
+      createReadStream(filePath).on("error", (error) => res.destroy(error)).pipe(res);
     });
     server.on("error", reject);
     server.listen(0, "127.0.0.1", () => {

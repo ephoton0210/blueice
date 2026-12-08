@@ -12,7 +12,7 @@
 // the one direct link a test declares, not multi-hop chains.
 
 import { readFileSync, readdirSync } from "node:fs";
-import { extname, join, posix, relative, sep } from "node:path";
+import { extname, join, relative, sep } from "node:path";
 
 const LINK_RE = /<link\s+[^>]*rel=["']?(match|mismatch)["']?[^>]*>/gi;
 const HREF_RE = /href=["']([^"']+)["']/i;
@@ -47,22 +47,20 @@ export function discoverReftests(root, dir) {
     const hrefMatch = HREF_RE.exec(linkTag);
     if (!hrefMatch) continue;
     const testPath = toPosix(relative(root, full));
-    out.push({
-      testPath,
-      refPath: normalizeRefPath(testPath, hrefMatch[1]),
-      kind,
-    });
+    const origin = "http://wpt.invalid";
+    const encodedPath = testPath.split("/").map(encodeURIComponent).join("/");
+    let reference;
+    try {
+      reference = new URL(hrefMatch[1], `${origin}/${encodedPath}`);
+    } catch {
+      continue;
+    }
+    if (reference.origin !== origin) continue;
+    out.push({ testPath, refPath: reference.href.slice(origin.length), kind: kind.toLowerCase() });
   }
   return out;
 }
 
 function toPosix(p) {
   return p.split(sep).join("/");
-}
-
-/** Resolves `href` (relative or root-absolute) against `testPath`. */
-function normalizeRefPath(testPath, href) {
-  if (href.startsWith("/")) return href.slice(1);
-  const dir = posix.dirname(testPath);
-  return posix.normalize(posix.join(dir, href));
 }

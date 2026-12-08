@@ -38,7 +38,7 @@ function diffPixelCount(a, b) {
     return { sizeMismatch: true, count: Math.max(a.width * a.height, b.width * b.height) };
   }
   const diff = new PNG({ width: a.width, height: a.height });
-  const count = pixelmatch(a.data, b.data, diff.data, a.width, a.height, { threshold: 0 });
+  const count = pixelmatch(a.data, b.data, diff.data, a.width, a.height, { threshold: 0, includeAA: true });
   return { sizeMismatch: false, count, diff };
 }
 
@@ -57,40 +57,30 @@ async function main() {
   mkdirSync(OUTPUT_DIR, { recursive: true });
   const server = await serveRoot(WPT_ROOT);
   const client = new BlueIceClient();
-  await client.connect();
-
-  // A reftest whose test and reference both use CSS BlueIce's MVP scope
-  // doesn't parse (e.g. `rgb()`/`hsl()` functional color notation, which
-  // `backend/core/css` doesn't implement at all) can "pass" by both
-  // sides silently rendering the *same unstyled default* rather than by
-  // genuinely agreeing on a real computed value -- a false positive a
-  // raw pass count can't distinguish from a true one. Screenshotting one
-  // truly blank page up front gives every result something real to
-  // compare against: a passing reftest whose own screenshot matches this
-  // blank baseline is flagged `blankEquivalent`, since its "pass" proves
-  // nothing about the feature it claims to test.
-  const blankPage = await serveHtml("<!doctype html><html><body></body></html>");
-  await client.navigate(blankPage.url);
-  const blankPng = decodePng(await client.screenshotPngWhenReady());
-  await blankPage.close();
-
   const results = [];
   try {
+    await client.connect();
+
+    const blankPage = await serveHtml("<!doctype html><html><body></body></html>");
+    let blankPng;
+    try {
+      blankPng = decodePng(await client.capturePng(new URL(blankPage.url).href));
+    } finally {
+      await blankPage.close();
+    }
+
     for (const [index, reftest] of reftests.entries()) {
-      const testUrl = `${server.url}/${reftest.testPath}`;
-      const refUrl = `${server.url}/${reftest.refPath}`;
+      const testPath = reftest.testPath.split("/").map(encodeURIComponent).join("/");
+      const testUrl = new URL(testPath, server.url).href;
+      const refUrl = new URL(reftest.refPath, server.url).href;
       process.stdout.write(`\r[${index + 1}/${reftests.length}] ${reftest.testPath}`.padEnd(100));
       try {
-        const testNav = await client.navigate(testUrl);
-        if (testNav.error) throw new Error(`navigate(test) failed: ${testNav.error}`);
-        const testPng = decodePng(await client.screenshotPngWhenReady());
-        const refNav = await client.navigate(refUrl);
-        if (refNav.error) throw new Error(`navigate(ref) failed: ${refNav.error}`);
-        const refPng = decodePng(await client.screenshotPngWhenReady());
+        const testPng = decodePng(await client.capturePng(testUrl));
+        const refPng = decodePng(await client.capturePng(refUrl));
         const { sizeMismatch, count, diff } = diffPixelCount(testPng, refPng);
         const identical = !sizeMismatch && count === 0;
-        const pass = reftest.kind === "match" ? identical : !identical;
-        const blankEquivalent = pass && diffPixelCount(testPng, blankPng).count === 0;
+        const pass = !sizeMismatch && (reftest.kind === "match" ? identical : !identical);
+        const blankEquivalent = pass && identical && diffPixelCount(testPng, blankPng).count === 0;
         results.push({ ...reftest, pass, sizeMismatch, diffPixels: count, blankEquivalent });
         if (!pass && diff) {
           const diffPath = join(OUTPUT_DIR, reftest.testPath.replace(/[/\\]/g, "_") + ".diff.png");
@@ -102,23 +92,29 @@ async function main() {
     }
   } finally {
     process.stdout.write("\n");
-    await client.close();
-    await server.close();
+    try {
+      await client.close();
+    } finally {
+      await server.close();
+    }
   }
 
   const passed = results.filter((r) => r.pass).length;
   const failed = results.filter((r) => !r.pass && !r.error).length;
   const errored = results.filter((r) => r.error).length;
   const blankEquivalentPasses = results.filter((r) => r.blankEquivalent).length;
-  const genuinePasses = passed - blankEquivalentPasses;
+  const nonblankPasses = passed - blankEquivalentPasses;
   console.log(
     `\n${PILOT_SUITE}: ${passed} / ${results.length} raw pass (${((100 * passed) / results.length).toFixed(1)}%), ${failed} fail, ${errored} errored\n` +
       `  of those passes, ${blankEquivalentPasses} render identically to a blank page on both sides (uninformative -- see "blankEquivalent" in report.json)\n` +
-      `  genuine passes (render something, and it matches): ${genuinePasses} / ${results.length} (${((100 * genuinePasses) / results.length).toFixed(1)}%)`
+      `  passes excluding blank-equivalent matches: ${nonblankPasses} / ${results.length} (${((100 * nonblankPasses) / results.length).toFixed(1)}%)`
   );
 
-  writeFileSync(join(OUTPUT_DIR, "report.json"), JSON.stringify({ suite: PILOT_SUITE, total: results.length, passed, failed, errored, blankEquivalentPasses, genuinePasses, results }, null, 2));
+  writeFileSync(join(OUTPUT_DIR, "report.json"), JSON.stringify({ suite: PILOT_SUITE, total: results.length, passed, failed, errored, blankEquivalentPasses, nonblankPasses, results }, null, 2));
   console.log(`Full report: ${join(OUTPUT_DIR, "report.json")}`);
 }
 
-main();
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
