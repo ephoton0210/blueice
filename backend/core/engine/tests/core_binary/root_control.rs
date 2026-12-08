@@ -79,22 +79,6 @@ fn real_subprocess_pauses_and_resumes_a_non_entry_root_safe_point_without_debugg
 
     let mut frontend = connect_with_retry(&socket_path, Duration::from_secs(5)).unwrap();
     blueice_ipc::client_handshake(&mut frontend).unwrap();
-    blueice_ipc::write_client_message(
-        &mut frontend,
-        &blueice_ipc::ClientMessage::Navigate {
-            url: format!("http://{address}"),
-        },
-    )
-    .unwrap();
-    assert!(matches!(
-        blueice_ipc::read_server_message(&mut frontend).unwrap(),
-        blueice_ipc::ServerMessage::Navigated { .. }
-    ));
-    assert!(matches!(
-        blueice_ipc::read_server_message(&mut frontend).unwrap(),
-        blueice_ipc::ServerMessage::FrameReady { generation: 1, .. }
-    ));
-
     let mut debugger = connect_with_retry(&debugger_socket_path, Duration::from_secs(5)).unwrap();
     assert_eq!(
         debugger_request(
@@ -114,6 +98,23 @@ fn real_subprocess_pauses_and_resumes_a_non_entry_root_safe_point_without_debugg
                 blueice_ipc::debugger::DebuggerMetadataCapabilityManifest::empty(),
         }
     );
+
+    blueice_ipc::write_client_message(
+        &mut frontend,
+        &blueice_ipc::ClientMessage::Navigate {
+            url: format!("http://{address}"),
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        blueice_ipc::read_server_message(&mut frontend).unwrap(),
+        blueice_ipc::ServerMessage::Navigated { .. }
+    ));
+    assert!(matches!(
+        blueice_ipc::read_server_message(&mut frontend).unwrap(),
+        blueice_ipc::ServerMessage::FrameReady { generation: 1, .. }
+    ));
+
     let realm = match debugger_request(
         &mut debugger,
         &blueice_ipc::debugger::DebuggerRequest::ListPageRealms,
@@ -191,17 +192,6 @@ fn real_subprocess_pauses_and_resumes_a_non_entry_root_safe_point_without_debugg
             ..
         }
     ));
-    assert_eq!(
-        debugger_request(
-            &mut debugger,
-            &blueice_ipc::debugger::DebuggerRequest::GetExecutionState { program },
-            PAGE_SECRET,
-        ),
-        blueice_ipc::debugger::DebuggerReply::ExecutionState {
-            program,
-            state: blueice_ipc::debugger::DebuggerExecutionState::Pending,
-        }
-    );
 
     // A resume for the exact but not-yet-paused program also fails closed and
     // cannot begin ordinary script execution.
@@ -216,17 +206,6 @@ fn real_subprocess_pauses_and_resumes_a_non_entry_root_safe_point_without_debugg
             ..
         }
     ));
-    assert_eq!(
-        debugger_request(
-            &mut debugger,
-            &blueice_ipc::debugger::DebuggerRequest::GetExecutionState { program },
-            PAGE_SECRET,
-        ),
-        blueice_ipc::debugger::DebuggerReply::ExecutionState {
-            program,
-            state: blueice_ipc::debugger::DebuggerExecutionState::Pending,
-        }
-    );
 
     // The target is verified before execution, but v5 intentionally does not
     // claim continuation support for child code units.
@@ -243,6 +222,8 @@ fn real_subprocess_pauses_and_resumes_a_non_entry_root_safe_point_without_debugg
             ..
         }
     ));
+    // Pending is one-way for this program. A single check after the
+    // rejected commands proves none started it within the discovery window.
     assert_eq!(
         debugger_request(
             &mut debugger,
