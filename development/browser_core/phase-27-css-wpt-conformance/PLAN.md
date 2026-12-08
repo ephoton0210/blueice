@@ -4,7 +4,7 @@
 
 **Status**
 
-The reftest runner and capture path are implemented. The CSS color pilot needs a fresh run after the capture fix.
+The corrected CSS color pilot compared 321 reftests. It recorded 88 passes, 233 mismatches, and no harness errors.
 
 ## Objective
 
@@ -18,7 +18,7 @@ Phase 15's Chromium differential harness compares BlueIce's rendering against a 
 
 ## Design
 
-- **Corpus**: a real, unmodified subset of `web-platform-tests/wpt`'s `css/` tree, fetched the same sparse-partial-clone way `development/browser_core/reference/wpt/`'s existing HTML tree-construction corpus already is (see that directory's `README.md`, updated by this phase). Pilot suite `css/css-color/` excludes testharness.js-driven script tests, plus the shared `css/support/` and root `fonts/` directories a handful of those reftests need via root-absolute paths (`/css/support/...`, `/fonts/ahem.css`). Widening to further suites (`css/css-backgrounds/`, `css/css-box/`, `css/CSS2/`) is future work once the pilot's own findings are triaged, not a scope commitment of this document.
+- **Corpus**: a real, unmodified subset of `web-platform-tests/wpt`'s `css/` tree, fetched the same sparse-partial-clone way `development/browser_core/reference/wpt/`'s existing HTML tree-construction corpus already is (see that directory's `README.md`, updated by this phase). The `css/css-color/` pilot excludes testharness.js-driven script tests. The `css/reference/`, `css/support/`, and `fonts/` directories supply references and resources. Widening to further suites (`css/css-backgrounds/`, `css/css-box/`, `css/CSS2/`) is future work once the pilot's own findings are triaged, not a scope commitment of this document.
 - **Explicitly out of scope for this phase**: any WPT CSS test driven by `testharness.js` (`test()`/`assert_*` calling `getComputedStyle`, CSSOM property access, etc.) — these need real DOM/CSSOM JavaScript bindings BlueJS does not have yet (`backend/core/dom` is a pure internal Rust tree with no script-facing API at all), which is Phase 20's job, not this one's. Running those tests today would either hang waiting on APIs that don't exist or need a parallel, throwaway scripting shim Phase 20 would later replace. This mirrors the same "genuinely unblocked vs. actually blocked on an earlier phase" distinction Phase 24 (PDF viewer, blocked on Phases 20/22) surfaced.
 - **Serving the corpus**: unlike Phase 15's per-fixture throwaway HTTP server (one string of HTML at `/`), WPT reftests reference sibling files and root-absolute shared resources (`/css/support/...`, `/fonts/...`), so the harness runs one static file server rooted at the whole `development/browser_core/reference/wpt/` checkout, matching how the upstream `wpt.py` test runner itself serves the repo from a virtual root.
 - **Comparison mechanism**: for each reftest, resolve the first `rel="match"` or `rel="mismatch"` link, capture each page, and compare the screenshots with `pixelmatch`. A `match` reference must be pixel-identical (0 differing pixels — no fuzzy-match tolerance in this first slice; WPT's `<meta name=fuzzy>` per-test tolerance metadata is a known future refinement, not implemented yet); a `mismatch` reference must differ by at least one pixel.
@@ -28,6 +28,8 @@ Phase 15's Chromium differential harness compares BlueIce's rendering against a 
 ## Pilot methodology
 
 The initial CSS color pilot could compare cached screenshots from an earlier navigation. The corrected runner opens a fresh tab for each capture, waits for its snapshot to report the requested URL, captures that tab's frame, and closes the tab. Reports produced by the previous runner need to be regenerated.
+
+The corrected run used WPT revision `64071890613bbd54e73aada2be2200b5a32ac60a`. Eight of the 88 passing comparisons matched the blank baseline, leaving 80 passing comparisons with nonblank output. The 233 failed comparisons still need feature-level triage.
 
 A passing match is flagged as `blankEquivalent` when both images equal the blank-page baseline. Both pages can still render equivalent nonblank content while ignoring the CSS under test. Use this flag to triage comparisons, and verify the feature exercised by each result before claiming conformance. Run `npm run css-wpt` from `differential-testing/` to write the results and diff images under `output/css-wpt/`.
 
@@ -44,7 +46,7 @@ The launcher and gatekeeper now use POSIX `getuid()` on Unix so separate process
 - [x] Design the comparison strategy (reftest self-comparison, no second engine needed, corpus source, pass-rate methodology) — this document
 - [x] Widen the existing WPT sparse checkout to a real CSS suite plus its shared resources — `css/css-color/`, `css/support/`, `fonts/` (`reference/README.md`)
 - [x] Build the static-file-server + navigate/screenshot/pixelmatch harness (`differential-testing/src/css-wpt/`)
-- [ ] Rerun the CSS color pilot and record the raw pass rate and failure triage
+- [x] Rerun the CSS color pilot and record the comparison results
 - [ ] Investigate unclassified failures from the corrected pilot
 - [ ] Decide whether/how to wire a `css-wpt-conformance` CI job (reporting only, not gating, matching Phase 15's own still-open CI item)
 - [ ] Widen the corpus to additional CSS suites once the pilot's own findings are triaged and closed
