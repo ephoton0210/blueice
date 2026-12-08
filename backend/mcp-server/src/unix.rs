@@ -151,7 +151,8 @@ impl<S: Read + Write> CoreConnection<S> {
     /// the module docs for why this avoids needing to know in advance
     /// how many replies `msg` produces. Each of the two outgoing
     /// messages gets its own request_id, and any incoming reply
-    /// carrying a *different* one is skipped rather than consumed --
+    /// carrying a *different* one is skipped. Frames update the tab's
+    /// cache regardless of the request that produced them. This
     /// closes `phase-8-live-core-hotswap/PLAN.md`'s flagged gap: sharing
     /// a `core` connection via `blueice-launcher`'s broker means a reply
     /// glimpsed here could belong to another client's concurrent action
@@ -174,10 +175,11 @@ impl<S: Read + Write> CoreConnection<S> {
         loop {
             let (frame_tab_id, request_id, message) =
                 blueice_ipc::read_server_message_with_ids(&mut self.stream)?;
-            if matches!(request_id, Some(id) if id != action_id && id != representation_id) {
-                continue;
-            }
             match message {
+            ServerMessage::FrameReady { shm_path, width, height, generation } => {
+                self.record_frame(frame_tab_id, FrameInfo { shm_path, width, height, generation });
+            }
+            _ if matches!(request_id, Some(id) if id != action_id && id != representation_id) => {}
             ServerMessage::Representation(snapshot) => return Ok(ToolOutcome { error, snapshot }),
             ServerMessage::Error { message } => error = Some(message),
             // `phase-7-local-ai/PLAN.md`'s gatekeeper blocked this
@@ -189,9 +191,6 @@ impl<S: Read + Write> CoreConnection<S> {
             // result is Phase 12's own future adapter work, not
             // this slice's.
             ServerMessage::GatekeeperBlocked { reason, category, url } => error = Some(format!("blocked by the gatekeeper ({category}) for {url}: {reason}")),
-            ServerMessage::FrameReady { shm_path, width, height, generation } => {
-                self.record_frame(frame_tab_id, FrameInfo { shm_path, width, height, generation });
-            }
             ServerMessage::Navigated { .. }
             | ServerMessage::Dom(_)
             | ServerMessage::BlueTsScriptReports(_)
@@ -246,11 +245,7 @@ impl<S: Read + Write> CoreConnection<S> {
         loop {
             let (frame_tab_id, reply_id, message) =
                 blueice_ipc::read_server_message_with_ids(&mut self.stream)?;
-            if matches!(reply_id, Some(id) if id != request_id) {
-                continue;
-            }
             match message {
-                ServerMessage::Representation(snapshot) => return Ok(snapshot),
                 ServerMessage::FrameReady {
                     shm_path,
                     width,
@@ -267,6 +262,8 @@ impl<S: Read + Write> CoreConnection<S> {
                         },
                     );
                 }
+                _ if matches!(reply_id, Some(id) if id != request_id) => {}
+                ServerMessage::Representation(snapshot) => return Ok(snapshot),
                 ServerMessage::Error { .. }
                 | ServerMessage::GatekeeperBlocked { .. }
                 | ServerMessage::Navigated { .. }
@@ -299,11 +296,7 @@ impl<S: Read + Write> CoreConnection<S> {
         loop {
             let (frame_tab_id, reply_id, message) =
                 blueice_ipc::read_server_message_with_ids(&mut self.stream)?;
-            if matches!(reply_id, Some(id) if id != request_id) {
-                continue;
-            }
             match message {
-                ServerMessage::Dom(dump) => return Ok(dump),
                 ServerMessage::FrameReady {
                     shm_path,
                     width,
@@ -320,6 +313,8 @@ impl<S: Read + Write> CoreConnection<S> {
                         },
                     );
                 }
+                _ if matches!(reply_id, Some(id) if id != request_id) => {}
+                ServerMessage::Dom(dump) => return Ok(dump),
                 ServerMessage::Error { .. }
                 | ServerMessage::GatekeeperBlocked { .. }
                 | ServerMessage::Navigated { .. }
