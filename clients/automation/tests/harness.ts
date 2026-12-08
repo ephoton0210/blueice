@@ -12,6 +12,7 @@
 // `devtools_inspect_cli.test.ts` import this rather than duplicating
 // it.
 
+import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer as createNetServer, createConnection, type Socket } from "node:net";
 import { createServer as createHttpServer } from "node:http";
@@ -58,32 +59,25 @@ function writeFrame(socket: Socket, value: unknown): void {
   socket.write(Buffer.concat([length, body]));
 }
 
-function readFrame(socket: Socket): Promise<unknown> {
-  return new Promise((resolve, reject) => {
-    let buffered = Buffer.alloc(0);
-    let expected: number | null = null;
-    const onData = (chunk: Buffer) => {
-      buffered = Buffer.concat([buffered, chunk]);
-      if (expected === null && buffered.length >= 4) {
-        expected = buffered.readUInt32LE(0);
-        buffered = buffered.subarray(4);
-      }
-      if (expected !== null && buffered.length >= expected) {
-        cleanup();
-        resolve(JSON.parse(buffered.subarray(0, expected).toString("utf8")));
-      }
-    };
-    const onError = (error: Error) => {
-      cleanup();
-      reject(error);
-    };
-    function cleanup() {
-      socket.off("data", onData);
-      socket.off("error", onError);
+function frameReader(socket: Socket): () => Promise<unknown> {
+  const chunks = socket.iterator({ destroyOnReturn: false });
+  let buffered = Buffer.alloc(0);
+
+  async function readBytes(count: number): Promise<Buffer> {
+    while (buffered.length < count) {
+      const { value, done } = await chunks.next();
+      if (done) throw new Error("Core disconnected before completing a frame");
+      buffered = Buffer.concat([buffered, value]);
     }
-    socket.on("data", onData);
-    socket.on("error", onError);
-  });
+    const bytes = buffered.subarray(0, count);
+    buffered = buffered.subarray(count);
+    return bytes;
+  }
+
+  return async () => {
+    const length = (await readBytes(4)).readUInt32LE(0);
+    return JSON.parse((await readBytes(length)).toString("utf8"));
+  };
 }
 
 /** A Unix-socket server that always clears every `blueice_ipc::gatekeeper`
@@ -94,7 +88,7 @@ function readFrame(socket: Socket): Promise<unknown> {
  * well-known default socket path. */
 function startClearingGatekeeperStub(path: string): () => void {
   const server = createNetServer((socket) => {
-    readFrame(socket)
+    frameReader(socket)()
       .then(() => writeFrame(socket, "Cleared"))
       .catch(() => {})
       .finally(() => socket.end());
@@ -158,31 +152,9 @@ export async function spawnCoreAndAdapter(label: string): Promise<Harness> {
     tokenFile,
   ]);
 
-  await waitFor(coreSocket, 5000);
-  await waitFor(coreAutomationSocket, 5000);
-  await waitFor(adapterSocket, 5000);
-  await waitFor(tokenFile, 5000);
-  const token = readFileSync(tokenFile, "utf8");
-
-  // Unblocks `core`'s dispatch loop (and so automation-request
-  // draining) by completing the frontend handshake, then navigates the
-  // default tab to real content -- the automation protocol itself has
-  // no `Navigate` command yet (a documented Slice 1 limitation; see
-  // `blueice_ipc::automation`'s module docs), so this is the only way
-  // to get inspectable content into a tab for this harness's callers.
-  const frontend = createConnection(coreSocket);
-  await new Promise<void>((resolve, reject) => {
-    frontend.once("connect", () => resolve());
-    frontend.once("error", reject);
-  });
-  writeFrame(frontend, { message: { Hello: { protocol_version: 1 } } });
-  await readFrame(frontend); // Hello ack
-  writeFrame(frontend, { message: { Navigate: { url: fixture.url } } });
-  await readFrame(frontend); // Navigated
-  await readFrame(frontend); // FrameReady
-
+  let frontend: Socket | undefined;
   function cleanup() {
-    frontend.end();
+    frontend?.destroy();
     core.kill();
     adapter.kill();
     stopGatekeeper();
@@ -190,5 +162,30 @@ export async function spawnCoreAndAdapter(label: string): Promise<Harness> {
     rmSync(frameDir, { recursive: true, force: true });
   }
 
-  return { coreSocket, automationSocket: adapterSocket, token, tokenFile, cleanup };
+  try {
+    await waitFor(coreSocket, 5000);
+    await waitFor(coreAutomationSocket, 5000);
+    await waitFor(adapterSocket, 5000);
+    await waitFor(tokenFile, 5000);
+    const token = readFileSync(tokenFile, "utf8");
+
+    // Keep the frontend connected so Core can dispatch automation requests.
+    const stream = createConnection(coreSocket);
+    frontend = stream;
+    stream.setTimeout(5000, () => stream.destroy(new Error("Timed out waiting for Core")));
+    const read = frameReader(stream);
+    const protocolVersion = 2; // blueice_ipc::PROTOCOL_VERSION
+    writeFrame(stream, { message: { Hello: { protocol_version: protocolVersion } } });
+    assert.deepEqual(await read(), { message: { Hello: { protocol_version: protocolVersion } } });
+    writeFrame(stream, { message: { Navigate: { url: fixture.url } } });
+    const navigated = await read() as { message: { Navigated: { url: string } } };
+    assert.equal(navigated.message.Navigated.url, fixture.url);
+    const frame = await read() as { message: object };
+    assert.ok("FrameReady" in frame.message);
+    stream.setTimeout(0);
+    return { coreSocket, automationSocket: adapterSocket, token, tokenFile, cleanup };
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
 }
