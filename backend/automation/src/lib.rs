@@ -5,7 +5,7 @@
 //! `blueice-automation`: the local, token-authenticated adapter process
 //! `phase-17-automation-devtools-and-ajax/PLAN.md`'s Slice 1 item 3
 //! asks for, alongside `core`'s own internal automation service
-//! ([`blueice_engine::automation_service`], not a dependency of this
+//! (`blueice_engine::automation_service`, not a dependency of this
 //! crate -- the two only ever talk over the real
 //! [`blueice_ipc::automation`] socket, never a Rust API boundary). A
 //! `blueice_ipc::automation` client (the eventual
@@ -35,11 +35,17 @@
 //! `blueice_ipc`'s other per-user socket paths already rely on for
 //! *connecting* at all.
 
-use std::io::{self, Read};
-use std::os::unix::fs::PermissionsExt;
+#![cfg(unix)]
+
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::thread;
+use std::time::Duration;
+
+const MAX_TOKEN_PREAMBLE_BYTES: usize = 4096;
 
 /// A fresh, random, 64-hex-character token. Generated with real
 /// entropy (`/dev/urandom`, not `std::time`/pid-derived pseudo-
@@ -83,8 +89,19 @@ pub fn default_token_path() -> PathBuf {
 /// this file is a bearer credential, so it must never be
 /// group/world-readable, unlike an ordinary socket path.
 pub fn write_token_file(path: &Path, token: &str) -> io::Result<()> {
-    std::fs::write(path, token)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+    let temporary = path.with_file_name(format!(".blueice-token-{}", generate_token()?));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temporary)?;
+    let written = file.write_all(token.as_bytes());
+    drop(file);
+    let result = written.and_then(|()| fs::rename(&temporary, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
 }
 
 /// Constant-time byte comparison -- a token check must not leak how
@@ -109,6 +126,7 @@ pub fn tokens_match(a: &str, b: &str) -> bool {
 /// panicking on attacker-controlled bytes.
 pub fn parse_preamble_token(bytes: &[u8]) -> Option<String> {
     #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
     struct Preamble {
         token: String,
     }
@@ -131,6 +149,12 @@ fn read_frame(r: &mut impl Read) -> io::Result<Vec<u8>> {
     let mut len_bytes = [0u8; 4];
     r.read_exact(&mut len_bytes)?;
     let len = u32::from_le_bytes(len_bytes) as usize;
+    if len > MAX_TOKEN_PREAMBLE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "token preamble is too large",
+        ));
+    }
     let mut buf = vec![0u8; len];
     r.read_exact(&mut buf)?;
     Ok(buf)
@@ -148,9 +172,13 @@ pub fn serve_connection(
     expected_token: &str,
     core_socket: &Path,
 ) -> io::Result<()> {
+    let previous_timeout = client.read_timeout()?;
+    client.set_read_timeout(Some(Duration::from_secs(5)))?;
     let preamble = read_frame(&mut client)?;
-    let presented = parse_preamble_token(&preamble).unwrap_or_default();
-    if !tokens_match(&presented, expected_token) {
+    client.set_read_timeout(previous_timeout)?;
+    if !parse_preamble_token(&preamble)
+        .is_some_and(|presented| tokens_match(&presented, expected_token))
+    {
         return Ok(());
     }
     let core = UnixStream::connect(core_socket)?;
@@ -182,7 +210,7 @@ fn proxy_bidirectionally(client: UnixStream, core: UnixStream) -> io::Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
 
     fn unique_path(label: &str) -> PathBuf {
@@ -229,6 +257,12 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "the-token");
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+        let original = std::fs::File::open(&path).unwrap();
+        write_token_file(&path, "rotated-token").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "rotated-token");
+        let mut previous = String::new();
+        (&original).read_to_string(&mut previous).unwrap();
+        assert_eq!(previous, "the-token");
         let _ = std::fs::remove_file(&path);
     }
 

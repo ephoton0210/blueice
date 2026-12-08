@@ -46,6 +46,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::path::PathBuf;
 
 /// This protocol's own version, independent of [`crate::PROTOCOL_VERSION`]
@@ -365,6 +366,7 @@ pub fn read_automation_event<R: Read>(r: &mut R) -> io::Result<AutomationEvent> 
 /// every other internal protocol's per-user-temp-dir convention in this
 /// crate; production code is the only caller that uses this default
 /// directly, tests thread an explicit path through instead.
+#[cfg(unix)]
 pub fn default_automation_socket_path() -> PathBuf {
     let dir = match std::env::var_os("XDG_RUNTIME_DIR") {
         Some(dir) => PathBuf::from(dir).join("blueice"),
@@ -373,20 +375,12 @@ pub fn default_automation_socket_path() -> PathBuf {
     dir.join("automation.sock")
 }
 
-// Duplicated from `blueice-launcher`'s (and `crate::gatekeeper`'s,
-// `crate::extension`'s) identical helper rather than shared via a
-// common dependency -- see those crates' own docs for why. A direct
-// `extern "C"` declaration of the real POSIX `getuid()`, not a
-// Linux-only `/proc/self/status` parse: that file doesn't exist on
-// every Unix this workspace targets (see `backend/ipc/src/gatekeeper.rs`'s
-// own fix and its regression test for the concrete failure this avoids
-// from the start here -- two processes computing two different,
-// unshared socket paths because a fallback used this process's own PID
-// instead of a real UID).
+#[cfg(unix)]
 extern "C" {
     fn getuid() -> u32;
 }
 
+#[cfg(unix)]
 unsafe fn libc_getuid() -> u32 {
     getuid()
 }

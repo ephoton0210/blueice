@@ -233,7 +233,7 @@ export class Browser {
     return new Browser(channel, helloAck.granted_capabilities);
   }
 
-  /** Creates a fresh, isolated browser context -- `TabManager`'s `BrowserContextId -> TabId -> Page` layer. */
+  /** Creates an isolated browser context while holding the controller lease. */
   async newContext(): Promise<BrowserContext> {
     const reply = await this.#channel.request("CreateContext");
     const { context_id } = (reply as { ContextCreated: { context_id: number } }).ContextCreated;
@@ -282,14 +282,14 @@ export class BrowserContext {
     this.contextId = contextId;
   }
 
-  /** Opens a new, blank page under this context. */
+  /** Opens a blank page in this context while holding the controller lease. */
   async newPage(): Promise<Page> {
     const reply = await this.#channel.request({ OpenTab: { context_id: this.contextId } });
     const { tab_id } = (reply as { TabOpened: { tab_id: number } }).TabOpened;
     return new Page(this.#channel, tab_id);
   }
 
-  /** Closes this context and every page under it. */
+  /** Closes the context and its pages while holding the controller lease. */
   async close(): Promise<void> {
     await this.#channel.request({ CloseContext: { context_id: this.contextId } });
   }

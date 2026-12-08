@@ -74,17 +74,21 @@ impl AutomationConnectionIdAllocator {
 /// -- each request still carries its own one-shot reply channel, so
 /// replies always route back to the request that made them regardless
 /// of how many connections share the queue.
-#[derive(Clone)]
 pub struct AutomationRequestSender {
     connection: AutomationConnectionId,
-    sender: mpsc::Sender<AutomationRequestEnvelope>,
+    sender: mpsc::Sender<AutomationQueueMessage>,
 }
 
 /// Receiver owned by the core session thread. Exactly one exists per
 /// process -- every accepted automation connection's
 /// [`AutomationRequestSender`] feeds the same one, via
 /// [`AutomationRequestSenderFactory`].
-pub struct AutomationRequestReceiver(mpsc::Receiver<AutomationRequestEnvelope>);
+pub struct AutomationRequestReceiver(mpsc::Receiver<AutomationQueueMessage>);
+
+enum AutomationQueueMessage {
+    Request(AutomationRequestEnvelope),
+    Disconnected(AutomationConnectionId),
+}
 
 struct AutomationRequestEnvelope {
     connection: AutomationConnectionId,
@@ -101,7 +105,7 @@ struct AutomationRequestEnvelope {
 /// shared mutable state.
 #[derive(Clone)]
 pub struct AutomationRequestSenderFactory {
-    sender: mpsc::Sender<AutomationRequestEnvelope>,
+    sender: mpsc::Sender<AutomationQueueMessage>,
 }
 
 impl AutomationRequestSenderFactory {
@@ -132,11 +136,11 @@ impl AutomationRequestSender {
     pub fn request(&self, request: AutomationRequest) -> io::Result<AutomationReply> {
         let (reply_sender, reply_receiver) = mpsc::sync_channel(1);
         self.sender
-            .send(AutomationRequestEnvelope {
+            .send(AutomationQueueMessage::Request(AutomationRequestEnvelope {
                 connection: self.connection,
                 request,
                 reply: reply_sender,
-            })
+            }))
             .map_err(|_| {
                 io::Error::new(io::ErrorKind::BrokenPipe, "core automation session ended")
             })?;
@@ -146,6 +150,14 @@ impl AutomationRequestSender {
                 "core automation reply unavailable",
             )
         })
+    }
+}
+
+impl Drop for AutomationRequestSender {
+    fn drop(&mut self) {
+        let _ = self
+            .sender
+            .send(AutomationQueueMessage::Disconnected(self.connection));
     }
 }
 
@@ -211,11 +223,7 @@ impl AutomationServiceState {
 /// Bundles the two pieces of automation wiring `session.rs`'s poll loop
 /// needs each tick -- the shared receiver every accepted connection
 /// feeds, and the connection/lease bookkeeping [`handle_automation_request`]
-/// mutates while draining it. A plain tuple would work too; this
-/// exists so `run_session_with_script_and_automation_requests`'s own
-/// signature reads as "the automation wiring", one parameter, not two
-/// more positional ones to keep in order alongside the gatekeeper
-/// socket and script receiver it already takes.
+/// mutates while draining it.
 pub struct AutomationRequests<'a> {
     pub receiver: &'a AutomationRequestReceiver,
     pub state: &'a mut AutomationServiceState,
@@ -231,12 +239,21 @@ impl AutomationRequestReceiver {
     ) -> usize {
         let mut dispatched = 0;
         while dispatched < MAX_AUTOMATION_REQUESTS_PER_SESSION_TICK {
-            let Ok(envelope) = self.0.try_recv() else {
-                break;
-            };
-            let reply =
-                handle_automation_request(tabs, state, envelope.connection, envelope.request);
-            let _ = envelope.reply.send(reply);
+            match self.0.try_recv() {
+                Ok(AutomationQueueMessage::Request(envelope)) => {
+                    let reply = handle_automation_request(
+                        tabs,
+                        state,
+                        envelope.connection,
+                        envelope.request,
+                    );
+                    let _ = envelope.reply.send(reply);
+                }
+                Ok(AutomationQueueMessage::Disconnected(connection)) => {
+                    state.forget_connection(connection);
+                }
+                Err(_) => break,
+            }
             dispatched += 1;
         }
         dispatched
@@ -270,14 +287,14 @@ pub fn handle_automation_request(
             }
         }
         AutomationRequest::CreateContext => {
-            require(state, connection, Capability::Lifecycle, || {
+            require_controller(state, connection, Capability::Lifecycle, || {
                 AutomationReply::ContextCreated {
                     context_id: tabs.create_context(),
                 }
             })
         }
         AutomationRequest::CloseContext { context_id } => {
-            require(state, connection, Capability::Lifecycle, || {
+            require_controller(state, connection, Capability::Lifecycle, || {
                 if tabs.close_context(context_id) {
                     AutomationReply::ContextClosed { context_id }
                 } else {
@@ -286,7 +303,7 @@ pub fn handle_automation_request(
             })
         }
         AutomationRequest::OpenTab { context_id } => {
-            require(state, connection, Capability::Lifecycle, || {
+            require_controller(state, connection, Capability::Lifecycle, || {
                 match tabs.open_tab_in_context(context_id) {
                     Some(tab_id) => AutomationReply::TabOpened {
                         tab_id: tab_id.as_u64(),
@@ -341,14 +358,7 @@ pub fn handle_automation_request(
             }
         }),
         AutomationRequest::Click { tab_id, node_id } => {
-            if !state.has(connection, Capability::Input) {
-                return AutomationReply::Error(AutomationError::CapabilityNotGranted {
-                    capability: Capability::Input,
-                });
-            }
-            if !state.holds_lease(connection) {
-                return AutomationReply::Error(AutomationError::NoControllerLease);
-            }
+            require_controller(state, connection, Capability::Input, || {
             match tabs.get_mut(TabId::from_u64(tab_id)) {
                 Some(page) => {
                     // This slice's Click is a same-page interaction
@@ -364,6 +374,7 @@ pub fn handle_automation_request(
                 }
                 None => AutomationReply::Error(AutomationError::NoSuchTarget),
             }
+            })
         }
         AutomationRequest::Evaluate { .. } => AutomationReply::Error(AutomationError::Unsupported {
             detail: "Evaluate does not run real BlueJS yet -- needs the blueice_ipc::debugger channel (Slice 2)".to_string(),
@@ -408,6 +419,21 @@ fn require(
     } else {
         AutomationReply::Error(AutomationError::CapabilityNotGranted { capability })
     }
+}
+
+fn require_controller(
+    state: &AutomationServiceState,
+    connection: AutomationConnectionId,
+    capability: Capability,
+    on_granted: impl FnOnce() -> AutomationReply,
+) -> AutomationReply {
+    require(state, connection, capability, || {
+        if state.holds_lease(connection) {
+            on_granted()
+        } else {
+            AutomationReply::Error(AutomationError::NoControllerLease)
+        }
+    })
 }
 
 /// Resolves `css_selector` against `page`'s real DOM tree via
@@ -877,7 +903,7 @@ mod tests {
     }
 
     #[test]
-    fn context_lifecycle_requires_the_lifecycle_capability_and_is_visible_via_get_dom() {
+    fn context_lifecycle_requires_both_capability_and_controller_lease() {
         let (mut tabs, _tab) = loaded_tabs();
         let mut state = AutomationServiceState::default();
         let connection = AutomationConnectionId(1);
@@ -899,6 +925,24 @@ mod tests {
             connection,
             &[Capability::Lifecycle, Capability::Inspection],
         );
+        assert_eq!(
+            handle_automation_request(
+                &mut tabs,
+                &mut state,
+                connection,
+                AutomationRequest::CreateContext,
+            ),
+            AutomationReply::Error(AutomationError::NoControllerLease),
+        );
+        assert!(matches!(
+            handle_automation_request(
+                &mut tabs,
+                &mut state,
+                connection,
+                AutomationRequest::AcquireControllerLease,
+            ),
+            AutomationReply::ControllerLeaseGranted { .. }
+        ));
         let AutomationReply::ContextCreated { context_id } = handle_automation_request(
             &mut tabs,
             &mut state,
@@ -955,6 +999,15 @@ mod tests {
         );
 
         hello(&mut state, connection, &[Capability::Lifecycle]);
+        assert!(matches!(
+            handle_automation_request(
+                &mut tabs,
+                &mut state,
+                connection,
+                AutomationRequest::AcquireControllerLease,
+            ),
+            AutomationReply::ControllerLeaseGranted { .. }
+        ));
         let AutomationReply::TabOpened { tab_id } = handle_automation_request(
             &mut tabs,
             &mut state,
@@ -973,6 +1026,15 @@ mod tests {
         let connection = AutomationConnectionId(1);
         hello(&mut state, connection, &[Capability::Lifecycle]);
 
+        assert!(matches!(
+            handle_automation_request(
+                &mut tabs,
+                &mut state,
+                connection,
+                AutomationRequest::AcquireControllerLease,
+            ),
+            AutomationReply::ControllerLeaseGranted { .. }
+        ));
         let bogus_context = BrowserContextId(999_999);
         assert_eq!(
             handle_automation_request(
@@ -1036,10 +1098,13 @@ mod tests {
             })
         });
 
-        let envelope = receiver
+        let AutomationQueueMessage::Request(envelope) = receiver
             .0
             .recv_timeout(Duration::from_secs(1))
-            .expect("worker must enqueue a request without borrowing TabManager");
+            .expect("worker must enqueue a request without borrowing TabManager")
+        else {
+            panic!("worker disconnected before sending its request");
+        };
         assert_eq!(envelope.connection, connection);
         let reply =
             handle_automation_request(&mut tabs, &mut state, envelope.connection, envelope.request);
@@ -1094,11 +1159,18 @@ mod tests {
         // session thread owns -- dispatch whatever has arrived so far,
         // twice, since the two workers race to enqueue.
         let mut seen = HashSet::new();
-        for _ in 0..2 {
-            let envelope = receiver
+        while seen.len() < 2 {
+            let message = receiver
                 .0
                 .recv_timeout(std::time::Duration::from_secs(1))
                 .expect("both connections must enqueue onto the same receiver");
+            let envelope = match message {
+                AutomationQueueMessage::Request(envelope) => envelope,
+                AutomationQueueMessage::Disconnected(connection) => {
+                    state.forget_connection(connection);
+                    continue;
+                }
+            };
             seen.insert(envelope.connection);
             let reply = handle_automation_request(
                 &mut tabs,

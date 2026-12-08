@@ -66,12 +66,19 @@ test("BrowserContext.newPage opens a real, independently-blank tab", async (t) =
   });
   t.after(() => browser.close());
 
+  await assert.rejects(() => browser.newContext(), (error: unknown) => {
+    assert.ok(error instanceof AutomationError);
+    assert.equal(error.detail, "NoControllerLease");
+    return true;
+  });
+  const lease = await browser.acquireControllerLease();
   const context = await browser.newContext();
   const page = await context.newPage();
   assert.notEqual(page.tabId, 1, "a freshly opened tab must not reuse the default tab's ID");
   assert.equal(await page.dom(), "", "a freshly opened, never-navigated tab has an empty DOM");
 
   await context.close();
+  await browser.releaseControllerLease(lease);
   await assert.rejects(() => page.dom());
 });
 

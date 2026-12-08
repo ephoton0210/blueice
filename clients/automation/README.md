@@ -41,6 +41,7 @@ const page = browser.page(1); // the default tab
 console.log(await page.dom());
 console.log(await page.accessibilityTree());
 
+// Mutating context, tab, and input commands require the controller lease.
 const lease = await browser.acquireControllerLease();
 await page.locator("#save").click();
 await browser.releaseControllerLease(lease);
