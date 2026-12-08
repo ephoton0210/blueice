@@ -369,6 +369,45 @@ fn dom_still_caches_a_frame_ready_seen_along_the_way() {
 }
 
 #[test]
+fn representation_caches_a_late_frame_from_an_earlier_navigation() {
+    let (client, server) = UnixStream::pair().unwrap();
+    fake_core(
+        server,
+        vec![
+            Box::new(|msg, _| {
+                assert!(matches!(msg, ClientMessage::Navigate { .. }));
+            }),
+            Box::new(|msg, stream| {
+                assert!(matches!(msg, ClientMessage::GetRepresentation));
+                reply(stream, &ServerMessage::Representation(sample_snapshot(0)));
+                blueice_ipc::write_server_message_with_ids(
+                    stream,
+                    Some(1),
+                    Some(1),
+                    &ServerMessage::FrameReady {
+                        shm_path: "/tmp/late".into(),
+                        width: 4,
+                        height: 4,
+                        generation: 7,
+                    },
+                )
+                .unwrap();
+            }),
+            Box::new(|msg, stream| {
+                assert!(matches!(msg, ClientMessage::GetRepresentation));
+                reply(stream, &ServerMessage::Representation(sample_snapshot(7)));
+            }),
+        ],
+    );
+
+    let mut conn = CoreConnection::new(client);
+    conn.navigate("https://example.com", Some(1)).unwrap();
+    assert!(conn.last_frame(Some(1)).is_none());
+    conn.representation(Some(1)).unwrap();
+    assert_eq!(conn.last_frame(Some(1)).unwrap().generation, 7);
+}
+
+#[test]
 fn representation_alone_still_caches_a_frame_ready_seen_along_the_way() {
     let (client, server) = UnixStream::pair().unwrap();
     fake_core(

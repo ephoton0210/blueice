@@ -18,6 +18,20 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
+// Every `blueice-mcp-server` tool result carrying page-derived content
+// (`navigate`'s snapshot, `get_dom`'s dump) is prefixed with an
+// untrusted-content warning ahead of a fixed marker line
+// (`wrap_untrusted_page_content` in `backend/mcp-server/src/lib.rs`)
+// before the real content, verbatim, with no closing marker. Strip
+// that prefix here, once, rather than in each caller.
+const UNTRUSTED_CONTENT_MARKER = "--- BEGIN UNTRUSTED PAGE CONTENT ---";
+
+function unwrapUntrustedContent(text) {
+  const index = text.indexOf(UNTRUSTED_CONTENT_MARKER);
+  if (index === -1) return text;
+  return text.slice(index + UNTRUSTED_CONTENT_MARKER.length).replace(/^\n/, "");
+}
+
 /**
  * `blueice-mcp-server` lands in the Cargo workspace's shared `target/`
  * dir, same as every other workspace binary. Defaults to the debug
@@ -39,7 +53,14 @@ export class BlueIceClient {
   #transport;
 
   async connect() {
-    this.#transport = new StdioClientTransport({ command: findMcpServerBinary() });
+    const runtimeEnv = {};
+    for (const key of ["XDG_RUNTIME_DIR", "TMPDIR"]) {
+      if (process.env[key] !== undefined) runtimeEnv[key] = process.env[key];
+    }
+    this.#transport = new StdioClientTransport({
+      command: findMcpServerBinary(),
+      env: runtimeEnv,
+    });
     this.#client = new Client({ name: "blueice-differential-testing", version: "0.1.0" });
     await this.#client.connect(this.#transport);
   }
@@ -53,26 +74,54 @@ export class BlueIceClient {
   }
 
   /** Navigates BlueIce to `url`, returning `{ error, snapshot }` (see `blueice_mcp_server::ToolOutcome`). */
-  async navigate(url) {
-    const result = await this.#callTool("navigate", { url });
-    return JSON.parse(result.content[0].text);
+  async navigate(url, tabId) {
+    const result = await this.#callTool("navigate", { url, tab_id: tabId });
+    return JSON.parse(unwrapUntrustedContent(result.content[0].text));
   }
 
   /** The full, unfiltered DOM tree dump (`blueice_dom::dump`'s format). */
   async getDom() {
     const result = await this.#callTool("get_dom");
-    return result.content[0].text;
+    return unwrapUntrustedContent(result.content[0].text);
+  }
+
+  /** The current page's AI-facing snapshot, without performing any action. */
+  async getPageRepresentation(tabId) {
+    const result = await this.#callTool("get_page_representation", { tab_id: tabId });
+    return JSON.parse(unwrapUntrustedContent(result.content[0].text));
   }
 
   /** A PNG screenshot of the most recently rendered frame, as a `Buffer`. */
-  async screenshotPng() {
-    const result = await this.#callTool("screenshot");
+  async screenshotPng(tabId) {
+    const result = await this.#callTool("screenshot", { tab_id: tabId });
     const image = result.content.find((c) => c.type === "image");
     if (!image) throw new Error('screenshot tool did not return an "image" content block');
     return Buffer.from(image.data, "base64");
   }
 
+  /** Captures a URL in a fresh tab and closes it even if navigation fails. */
+  async capturePng(url, timeoutMs = 5000) {
+    const response = await this.#callTool("open_tab");
+    const { tab_id: tabId } = JSON.parse(unwrapUntrustedContent(response.content[0].text));
+    try {
+      const { error } = await this.navigate(url, tabId);
+      if (error) throw new Error(error);
+
+      // Gated navigation can finish after navigate returns. The snapshot
+      // identifies the requested page, and reading it drains its frame.
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const snapshot = await this.getPageRepresentation(tabId);
+        if (snapshot.url === url) return await this.screenshotPng(tabId);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      throw new Error(`Timed out waiting for ${url} to render`);
+    } finally {
+      await this.#callTool("close_tab", { tab_id: tabId });
+    }
+  }
+
   async close() {
-    await this.#client.close();
+    await this.#client?.close();
   }
 }
