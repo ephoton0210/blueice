@@ -302,21 +302,21 @@ dependencies = [
 ]
 
 [[package]]
-name = "blueice-avif"
-version = "0.1.0"
-dependencies = [
- "avif-parse",
- "libc",
- "rav1d",
-]
-
-[[package]]
 name = "blueice-automation"
 version = "0.1.0"
 dependencies = [
  "blueice-ipc",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "blueice-avif"
+version = "0.1.0"
+dependencies = [
+ "avif-parse",
+ "libc",
+ "rav1d",
 ]
 
 [[package]]
@@ -420,7 +420,7 @@ dependencies = [
 name = "blueice-engine"
 version = "0.1.0"
 dependencies = [
- "base64",
+ "base64 0.23.1",
  "blueice-ai-assistant",
  "blueice-ai-gatekeeper",
  "blueice-assistant-settings",
