@@ -14,6 +14,7 @@ on:
         default: navigation
         options:
           - navigation
+          - workspace
 
 permissions:
   contents: read
@@ -40,8 +41,10 @@ jobs:
       - name: Verify formatting
         run: cargo fmt --all -- --check
       - name: Build launcher prerequisites
+        if: inputs.check == 'navigation'
         run: cargo build --locked -p blueice-launcher --bins
       - name: Repeat the core navigation regression
+        if: inputs.check == 'navigation'
         shell: bash
         run: |
           set -euo pipefail
@@ -52,4 +55,39 @@ jobs:
               -- --exact --nocapture
           done
       - name: Run the core subprocess suite
+        if: inputs.check == 'navigation'
         run: cargo test --locked -p blueice-engine --test core_binary -- --nocapture
+      - name: Checkout pinned Test262 corpus
+        if: inputs.check == 'workspace'
+        uses: actions/checkout@v4
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+        with:
+          repository: tc39/test262
+          ref: 72faf8ec1445c55149615e8b35187830783aba1a
+          path: development/browser_core/reference/test262
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        if: inputs.check == 'workspace'
+        with:
+          node-version: 24
+      - name: Fetch the WPT tree-construction corpus
+        if: inputs.check == 'workspace'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none --sparse --depth 1 https://github.com/web-platform-tests/wpt.git development/browser_core/reference/wpt
+          git -C development/browser_core/reference/wpt sparse-checkout set html/syntax/parsing
+      - name: Run the workspace workload
+        if: inputs.check == 'workspace'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --workspace --all-targets
+          cargo test --locked --workspace
+          cargo test --locked -p blueice-bluejs --test node_differential number_format_matrix_matches_node -- --ignored
+          cargo test --locked -p blueice-bluejs --test node_differential number_format_range_matrix_matches_node -- --ignored
+          cargo test --locked -p blueice-bluejs --test node_differential intl_locale_data_matrix_matches_node -- --ignored
+          cargo clippy --locked --workspace --all-targets -- -D warnings
