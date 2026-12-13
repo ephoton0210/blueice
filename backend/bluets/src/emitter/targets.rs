@@ -210,21 +210,23 @@ pub(super) fn mapped_edits(previous: EmittedJavaScript, edits: Vec<TextEdit>) ->
         let index = previous
             .provenance
             .partition_point(|mapping| (mapping.generated_line, mapping.generated_column) <= key);
-        if let Some(mapping) = previous.provenance.get(index.saturating_sub(1)) {
-            if !mapping.mapped {
-                segment.mapped = false;
-                continue;
-            }
-            let column = if mapping.generated_line == segment.source_line {
-                segment
-                    .source_column
-                    .saturating_sub(mapping.generated_column)
-            } else {
-                0
-            };
-            segment.source_line = mapping.source_line;
-            segment.source_column = mapping.source_column.saturating_add(column);
-        }
+        let Some(mapping) = index
+            .checked_sub(1)
+            .and_then(|index| previous.provenance.get(index))
+            .filter(|mapping| mapping.mapped)
+        else {
+            segment.mapped = false;
+            continue;
+        };
+        let column = if mapping.generated_line == segment.source_line {
+            segment
+                .source_column
+                .saturating_sub(mapping.generated_column)
+        } else {
+            0
+        };
+        segment.source_line = mapping.source_line;
+        segment.source_column = mapping.source_column.saturating_add(column);
     }
     next
 }

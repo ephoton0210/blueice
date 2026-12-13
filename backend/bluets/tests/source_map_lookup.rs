@@ -5,7 +5,7 @@
 //! Public, bounded lookup for debugger-facing generated JavaScript positions.
 
 use blueice_bluets::{
-    compile, CompilerOptions, EcmaTarget, MapLoader, ModuleKind, ModuleSource,
+    compile, CompilerOptions, EcmaTarget, MapLoader, ModuleKind, ModuleSource, NewLine,
     SourceMapLookupError, SourceMapOriginalPosition,
 };
 
@@ -292,35 +292,39 @@ fn public_lookup_keeps_non_decorator_helpers_and_system_scaffolding_unmapped() {
     );
 
     let system_source = include_str!("fixtures/k11_source_maps/system_wrapper.ts");
-    let system = compile(
-        module,
-        &MapLoader::from([ModuleSource::new(module, system_source)]),
-        CompilerOptions {
-            module_kind: ModuleKind::System,
-            source_map: true,
-            inline_sources: true,
-            ..CompilerOptions::default()
-        },
-    );
-    assert!(!system.has_errors(), "{:#?}", system.diagnostics);
-    let system_output = system.output.unwrap();
-    let artifact = &system_output.artifacts[module];
-    let javascript = &artifact.javascript;
-    let map = artifact.source_map.as_ref().unwrap();
-    assert_eq!(
-        lookup(map, javascript, javascript.find("System.register").unwrap()),
-        None
-    );
-    let (line, column_utf16) = position(system_source, system_source.find("console").unwrap());
-    assert_eq!(
-        lookup(map, javascript, javascript.find("console.log").unwrap()),
-        Some(SourceMapOriginalPosition {
-            source_index: 0,
-            line,
-            column_utf16,
-            name_index: None,
-        })
-    );
+    for new_line in [NewLine::Lf, NewLine::CrLf] {
+        let system = compile(
+            module,
+            &MapLoader::from([ModuleSource::new(module, system_source)]),
+            CompilerOptions {
+                module_kind: ModuleKind::System,
+                source_map: true,
+                inline_sources: true,
+                new_line,
+                ..CompilerOptions::default()
+            },
+        );
+        assert!(!system.has_errors(), "{:#?}", system.diagnostics);
+        let system_output = system.output.unwrap();
+        let artifact = &system_output.artifacts[module];
+        let javascript = &artifact.javascript;
+        let map = artifact.source_map.as_ref().unwrap();
+        assert_eq!(
+            lookup(map, javascript, javascript.find("System.register").unwrap()),
+            None,
+            "the System wrapper stays unmapped with {new_line:?} output"
+        );
+        let (line, column_utf16) = position(system_source, system_source.find("console").unwrap());
+        assert_eq!(
+            lookup(map, javascript, javascript.find("console.log").unwrap()),
+            Some(SourceMapOriginalPosition {
+                source_index: 0,
+                line,
+                column_utf16,
+                name_index: None,
+            })
+        );
+    }
 }
 
 #[test]
