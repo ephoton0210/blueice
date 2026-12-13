@@ -73,28 +73,19 @@ fn navigate_failure_is_reported_but_still_returns_the_current_snapshot() {
 
 #[test]
 fn act_on_click_with_no_navigable_effect_still_returns_cleanly() {
-    // the real ambiguity this design exists to avoid: an ActOn
-    // Click that doesn't land on a link produces zero replies of
-    // its own (blueice_engine::session's documented behavior) --
-    // proven here by never scripting a reply to the ActOn at all,
-    // only to the pipelined GetRepresentation.
     let (client, server) = UnixStream::pair().unwrap();
     fake_core(
         server,
-        vec![
-            Box::new(|msg, s| {
-                assert!(matches!(msg, ClientMessage::GetRepresentation));
-                reply(s, &ServerMessage::Representation(sample_snapshot(0)));
-            }),
-            Box::new(|msg, _s| {
-                assert!(matches!(msg, ClientMessage::ActOn { .. }));
-                // no reply -- matches a Click that hit nothing
-            }),
-            Box::new(|msg, s| {
-                assert!(matches!(msg, ClientMessage::GetRepresentation));
-                reply(s, &ServerMessage::Representation(sample_snapshot(0)));
-            }),
-        ],
+        vec![Box::new(|msg, s| {
+            assert!(matches!(
+                msg,
+                ClientMessage::ActOn {
+                    id: 2,
+                    action: NodeAction::Click
+                }
+            ));
+            reply(s, &ServerMessage::Representation(sample_snapshot(0)));
+        })],
     );
 
     let mut conn = CoreConnection::new(client);
@@ -109,10 +100,6 @@ fn act_on_a_link_waits_for_the_navigated_frame_before_reading_its_snapshot() {
     fake_core(
         server,
         vec![
-            Box::new(|msg, s| {
-                assert!(matches!(msg, ClientMessage::GetRepresentation));
-                reply(s, &ServerMessage::Representation(sample_snapshot(0)));
-            }),
             Box::new(|msg, s| {
                 assert!(matches!(
                     msg,
