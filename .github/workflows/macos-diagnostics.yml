@@ -1,0 +1,55 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+name: macOS diagnostics
+
+on:
+  workflow_dispatch:
+    inputs:
+      check:
+        description: Diagnostic to run
+        type: choice
+        required: true
+        default: navigation
+        options:
+          - navigation
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  diagnostic:
+    runs-on: macos-26-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-diagnostic
+      - name: Verify formatting
+        run: cargo fmt --all -- --check
+      - name: Build launcher prerequisites
+        run: cargo build --locked -p blueice-launcher --bins
+      - name: Repeat the core navigation regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 25); do
+            echo "Navigation diagnostic attempt $attempt"
+            cargo test --locked -p blueice-engine --test core_binary \
+              core_session::real_script_socket_denials_preserve_each_live_dom_across_tabs_navigation_and_core_replacement \
+              -- --exact --nocapture
+          done
+      - name: Run the core subprocess suite
+        run: cargo test --locked -p blueice-engine --test core_binary -- --nocapture
