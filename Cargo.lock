@@ -586,6 +586,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "blueice-assistant-settings",
+ "blueice-bluejs",
  "blueice-bluets",
  "blueice-ecma402",
  "blueice-engine",
