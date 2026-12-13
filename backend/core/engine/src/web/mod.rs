@@ -21,8 +21,10 @@ pub(crate) mod canvas_path;
 pub(crate) mod dom_bridge;
 pub(crate) mod gl_bridge;
 pub(crate) mod net;
+#[cfg(unix)]
 pub mod process_child;
 pub(crate) mod turn;
+#[cfg(unix)]
 pub(crate) mod wire;
 pub(crate) mod worker;
 
