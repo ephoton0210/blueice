@@ -508,7 +508,7 @@ fn checked_finalization_registry_callbacks_run_in_page_browser_turns() {
         &MapLoader::from([ModuleSource::new(ENTRY, "function cleanup(held: string): void { record(held); } const registry = new FinalizationRegistry<string>(cleanup); async function pressure() { return 'x'.repeat(400000); } function poll(): void { registry.register({}, 'cleanup'); pressure(); pressure(); pressure(); } poll();")]),
         CompilerOptions {
             require_declared_global_calls: true,
-            ambient_declaration_modules: vec![ModuleSource::new("memory:///owner.d.ts", "declare function record(value: string): void;")],
+            ambient_declaration_modules: vec![ModuleSource::new("memory:///owner.d.ts", "declare const FinalizationRegistry: FinalizationRegistryConstructor; declare function record(value: string): void;")],
             ..CompilerOptions::default()
         },
     ).unwrap();
