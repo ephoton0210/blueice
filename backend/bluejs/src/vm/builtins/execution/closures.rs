@@ -99,19 +99,13 @@ impl Vm {
         &mut self,
         call: ClosureCall,
     ) -> Result<Value, RuntimeError> {
-        let mut async_root = None;
-        let result = self.call_closure_rooted(call, &mut async_root);
-        if let Some(root) = async_root {
-            self.release_root(root);
-        }
+        let async_root_base = self.async_frame_roots.len();
+        let result = self.call_closure_rooted(call);
+        self.async_frame_roots.truncate(async_root_base);
         result
     }
 
-    fn call_closure_rooted(
-        &mut self,
-        call: ClosureCall,
-        async_root: &mut Option<crate::heap::RootId>,
-    ) -> Result<Value, RuntimeError> {
+    fn call_closure_rooted(&mut self, call: ClosureCall) -> Result<Value, RuntimeError> {
         let ClosureCall {
             code,
             captures,
@@ -182,7 +176,7 @@ impl Vm {
             // The return capability has no heap owner until this call
             // suspends or returns. Keep it live through body allocations,
             // frame restoration and abrupt-completion error creation.
-            *async_root = Some(self.root_new_object(promise));
+            self.async_frame_roots.push(promise);
         }
         let receiver = if construct && code.derived_constructor {
             Value::Undefined

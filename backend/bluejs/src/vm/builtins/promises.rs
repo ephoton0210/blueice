@@ -1073,15 +1073,13 @@ impl Vm {
             }
         }
         // Module/async execution can temporarily replace the operand stack.
-        // A popped job must remain rooted throughout that displacement too.
-        let references: Vec<_> = self.stack[root_base..]
+        // Scoped roots preserve the popped job across that displacement
+        // without drawing from the persistent root ID counter.
+        let references = self.stack[root_base..]
             .iter()
             .filter_map(Value::object_id)
             .collect();
-        let job_roots: Vec<_> = references
-            .into_iter()
-            .map(|id| self.root_new_object(id))
-            .collect();
+        self.heap.push_scoped_roots(references, Vec::new());
         let result: Result<(), RuntimeError> = (|| {
             match job {
                 PromiseJob::Reaction {
@@ -1230,9 +1228,7 @@ impl Vm {
             Ok(())
         })();
         self.stack.truncate(root_base);
-        for root in job_roots {
-            self.release_root(root);
-        }
+        self.heap.pop_scoped_roots();
         result?;
         Ok(true)
     }
