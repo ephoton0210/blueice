@@ -671,13 +671,7 @@ fn run_session_with_script_runtime<S: Read + Write + ReadTimeout>(
                     }
                     ClientMessage::GetRepresentation => match tabs.get_mut(target) {
                         Some(page) => {
-                            let snapshot = page.snapshot(page.frame_generation(), target.as_u64());
-                            blueice_ipc::write_server_message_with_ids(
-                                stream,
-                                reply_tab,
-                                request_id,
-                                &ServerMessage::Representation(snapshot),
-                            )?;
+                            reply_representation(page, stream, target, reply_tab, request_id)?;
                         }
                         None => write_unknown_tab_error(stream, request_id, target)?,
                     },
@@ -812,10 +806,15 @@ fn run_session_with_script_runtime<S: Read + Write + ReadTimeout>(
                                         &completion_tx,
                                         gatekeeper_socket,
                                     )?,
-                                    // A Click that didn't land on a link is a
-                                    // no-op, same as a coordinate Click
-                                    // elsewhere -- no reply.
-                                    None if is_click && prevented.is_none() => {}
+                                    // A tagged click must complete even when it did
+                                    // not navigate, run a listener, or repaint.
+                                    None if is_click && prevented.is_none() => {
+                                        if request_id.is_some() {
+                                            reply_representation(
+                                                page, stream, target, reply_tab, request_id,
+                                            )?;
+                                        }
+                                    }
                                     None if is_click => send_frame(
                                         page, stream, frame_dir, generation, reply_tab, request_id,
                                     )?,
@@ -1739,6 +1738,22 @@ fn reply_hello<S: Write>(
             },
         )
     }
+}
+
+fn reply_representation<S: Write>(
+    page: &Page,
+    stream: &mut S,
+    target: TabId,
+    reply_tab: Option<u64>,
+    request_id: Option<u64>,
+) -> io::Result<()> {
+    let snapshot = page.snapshot(page.frame_generation(), target.as_u64());
+    blueice_ipc::write_server_message_with_ids(
+        stream,
+        reply_tab,
+        request_id,
+        &ServerMessage::Representation(snapshot),
+    )
 }
 
 fn reply_navigated<S: Write>(

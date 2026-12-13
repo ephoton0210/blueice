@@ -177,30 +177,32 @@ fn navigate_reports_gatekeeper_blocked_as_an_error() {
 
 #[test]
 fn act_on_click_with_no_navigable_effect_still_returns_cleanly() {
-    // the real ambiguity this design exists to avoid: an ActOn
-    // Click that doesn't land on a link produces zero replies of
-    // its own (blueice_engine::session's documented behavior) --
-    // proven here by never scripting a reply to the ActOn at all,
-    // only to the pipelined GetRepresentation.
-    let (client, server) = UnixStream::pair().unwrap();
-    fake_core(
-        server,
-        vec![
-            Box::new(|msg, _s| {
-                assert!(matches!(msg, ClientMessage::ActOn { .. }));
-                // no reply -- matches a Click that hit nothing
-            }),
-            Box::new(|msg, s| {
-                assert!(matches!(msg, ClientMessage::GetRepresentation));
-                reply(s, &ServerMessage::Representation(sample_snapshot(0)));
-            }),
-        ],
-    );
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let core = thread::spawn(move || {
+        let (tab, request, message) =
+            blueice_ipc::read_client_message_with_ids(&mut server).unwrap();
+        assert!(matches!(
+            message,
+            ClientMessage::ActOn {
+                id: 2,
+                action: NodeAction::Click
+            }
+        ));
+        assert!(request.is_some());
+        blueice_ipc::write_server_message_with_ids(
+            &mut server,
+            tab,
+            request,
+            &ServerMessage::Representation(sample_snapshot(0)),
+        )
+        .unwrap();
+    });
 
     let mut conn = CoreConnection::new(client);
-    let outcome = conn.act(1, NodeAction::Click, None).unwrap();
+    let outcome = conn.act(2, NodeAction::Click, None).unwrap();
     assert_eq!(outcome.error, None);
     assert_eq!(outcome.snapshot.nodes[0].id, 1);
+    core.join().unwrap();
 }
 
 #[test]

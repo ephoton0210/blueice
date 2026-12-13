@@ -225,25 +225,35 @@ impl<S: Read + Write> CoreConnection<S> {
         }
     }
 
-    pub fn navigate(&mut self, url: &str, tab_id: Option<u64>) -> io::Result<ToolOutcome> {
+    fn send_navigation_and_wait(
+        &mut self,
+        tab_id: Option<u64>,
+        message: ClientMessage,
+    ) -> io::Result<ToolOutcome> {
+        let is_click = matches!(
+            &message,
+            ClientMessage::ActOn {
+                action: NodeAction::Click,
+                ..
+            }
+        );
         let request_id = self.next_request_id();
         blueice_ipc::write_client_message_with_ids(
             &mut self.stream,
             tab_id,
             Some(request_id),
-            &ClientMessage::Navigate {
-                url: url.to_owned(),
-            },
+            &message,
         )?;
 
-        // HTTP navigation completes in the background. Core emits Navigated
-        // followed by its first frame; requesting the snapshot sooner can
-        // return the previous document.
+        // A successful navigation emits Navigated and then a frame. A click
+        // can also complete without navigating, with a frame if it repainted
+        // or a snapshot if the action had no effect.
         let mut navigated = false;
         let error = loop {
             let (reply_tab, reply_id, message) =
                 blueice_ipc::read_server_message_with_ids(&mut self.stream)?;
-            let matches_request = reply_id.is_none_or(|id| id == request_id)
+            let matches_request = (reply_id == Some(request_id)
+                || (!is_click && reply_id.is_none()))
                 && !matches!((tab_id, reply_tab), (Some(requested), Some(resolved)) if requested != resolved);
             match message {
                 ServerMessage::FrameReady {
@@ -261,11 +271,17 @@ impl<S: Read + Write> CoreConnection<S> {
                             generation,
                         },
                     );
-                    if matches_request && navigated {
+                    if matches_request && (navigated || is_click) {
                         break None;
                     }
                 }
                 _ if !matches_request => {}
+                ServerMessage::Representation(snapshot) if is_click => {
+                    return Ok(ToolOutcome {
+                        error: None,
+                        snapshot,
+                    });
+                }
                 ServerMessage::Navigated { .. } => navigated = true,
                 ServerMessage::Error { message } => break Some(message),
                 ServerMessage::GatekeeperBlocked {
@@ -284,13 +300,28 @@ impl<S: Read + Write> CoreConnection<S> {
         Ok(ToolOutcome { error, snapshot })
     }
 
+    pub fn navigate(&mut self, url: &str, tab_id: Option<u64>) -> io::Result<ToolOutcome> {
+        self.send_navigation_and_wait(
+            tab_id,
+            ClientMessage::Navigate {
+                url: url.to_owned(),
+            },
+        )
+    }
+
     pub fn act(
         &mut self,
         id: u64,
         action: NodeAction,
         tab_id: Option<u64>,
     ) -> io::Result<ToolOutcome> {
-        self.send_and_drain(tab_id, &ClientMessage::ActOn { id, action })
+        let is_click = matches!(&action, NodeAction::Click);
+        let message = ClientMessage::ActOn { id, action };
+        if is_click {
+            self.send_navigation_and_wait(tab_id, message)
+        } else {
+            self.send_and_drain(tab_id, &message)
+        }
     }
 
     pub fn highlight(&mut self, id: Option<u64>, tab_id: Option<u64>) -> io::Result<ToolOutcome> {
@@ -330,8 +361,8 @@ impl<S: Read + Write> CoreConnection<S> {
                 }
                 _ if matches!(reply_id, Some(id) if id != request_id) => {}
                 ServerMessage::Representation(snapshot) => return Ok(snapshot),
-                ServerMessage::Error { .. }
-                | ServerMessage::GatekeeperBlocked { .. }
+                ServerMessage::Error { message } => return Err(io::Error::other(message)),
+                ServerMessage::GatekeeperBlocked { .. }
                 | ServerMessage::Navigated { .. }
                 | ServerMessage::Dom(_)
                 | ServerMessage::BlueTsScriptReports(_)
