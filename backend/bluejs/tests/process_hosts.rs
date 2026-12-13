@@ -483,6 +483,15 @@ fn regex_protocol_faults_and_missing_helper_fail_closed() {
             ready.stdout,
             [(payload.len() as u32).to_le_bytes().as_slice(), payload].concat()
         );
+        let replies = adapter(
+            &[
+                json!({"source":"new RegExp('a')", "mode":"sloppy", "regex_timeout_ms":50}),
+                json!({"source":"new RegExp('b')", "mode":"sloppy"}),
+            ],
+            Some(("slow_compile", &script)),
+        );
+        assert_eq!(replies[0]["kind"], "timeout", "{replies:?}");
+        assert_eq!(replies[1]["kind"], "ok", "{replies:?}");
     }
     for mode in [
         "early_exit",
@@ -657,18 +666,16 @@ fn helper_process_reuses_cached_requests_and_exits_after_shutdown() {
 }
 
 #[test]
-fn compilation_deadline_and_transport_limit_are_enforced() {
+fn oversized_regex_requests_are_rejected_without_poisoning_the_worker() {
     let replies = adapter(
         &[
-            json!({"source":"new RegExp('a'.repeat(100000))", "mode":"sloppy", "regex_timeout_ms":1}),
             json!({"source":"new RegExp('漢'.repeat(3000000))", "mode":"sloppy", "string_limit":8000000}),
             json!({"source":"assert(/a/.test('a'))", "mode":"sloppy"}),
         ],
         None,
     );
-    assert_eq!(replies[0]["kind"], "timeout", "{replies:?}");
-    assert_eq!(replies[1]["kind"], "worker_error", "{replies:?}");
-    assert_eq!(replies[2]["kind"], "ok", "{replies:?}");
+    assert_eq!(replies[0]["kind"], "worker_error", "{replies:?}");
+    assert_eq!(replies[1]["kind"], "ok", "{replies:?}");
 }
 
 /// `propertyHelper.js` and `isConstructor.js` reach the adapter as ordinary
