@@ -633,6 +633,40 @@ fn es5_class_method_maps_remain_valid_after_object_spread_helper_insertion() {
 }
 
 #[test]
+fn system_class_assignments_keep_the_original_class_end() {
+    let id = "memory:///system-class.ts";
+    let source = "export class Item {}";
+    let compilation = compile(
+        id,
+        &MapLoader::from([ModuleSource::new(id, source)]),
+        CompilerOptions {
+            module_kind: ModuleKind::System,
+            source_map: true,
+            ..CompilerOptions::default()
+        },
+    );
+    assert!(!compilation.has_errors(), "{:?}", compilation.diagnostics);
+    let artifact = compilation.output.unwrap().artifacts.remove(id).unwrap();
+    let javascript = &artifact.javascript;
+    let start = javascript.find("Item = class Item").unwrap();
+    let assignment = &javascript[start..];
+    let end = start + assignment.find("};").unwrap() + 2;
+    assert!(!javascript[end..].starts_with(';'), "{assignment}");
+    let locations = artifact
+        .source_map
+        .unwrap()
+        .original_positions_at_exact(
+            javascript,
+            &[position(javascript, end)],
+            100_000,
+            16_000_000,
+        )
+        .unwrap();
+    let original = locations[0].expect("the end of the authored class");
+    assert_eq!((original.line, original.column_utf16), (0, source.len()));
+}
+
+#[test]
 fn exported_class_publication_stays_unmapped_through_module_wrappers() {
     let id = "memory:///exported-class-map.ts";
     let source = "export class Handler {fail(): void {\n const face: string='😀';throw 'authored';\n}}const result: number=1;";
