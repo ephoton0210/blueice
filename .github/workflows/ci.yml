@@ -449,16 +449,15 @@ jobs:
           cache: npm
           cache-dependency-path: differential-testing/package-lock.json
       - uses: Swatinem/rust-cache@v2
-      # Install Chrome for Testing explicitly rather than relying on a package
-      # postinstall hook. This keeps the browser revision visible in CI and
-      # works with npm configurations that disallow lifecycle scripts.
+      # The runner's Chrome is installed at the path covered by Ubuntu's
+      # AppArmor profile, so the browser can launch with its sandbox enabled.
       - name: Install differential-test dependencies
         working-directory: differential-testing
         env:
           PUPPETEER_SKIP_DOWNLOAD: "true"
         run: npm ci
-      - name: Install Chrome for Testing
-        run: npm exec --prefix differential-testing puppeteer browsers install chrome
+      - name: Record the runner's Chrome version
+        run: /usr/bin/google-chrome --version
       - name: Build BlueIce subprocesses
         run: cargo build --locked --workspace --bins
       - name: Check harness helpers
@@ -468,6 +467,8 @@ jobs:
       # known MVP rendering gaps are evidence to review, not test failures.
       - name: Capture and compare against Chromium
         working-directory: differential-testing
+        env:
+          PUPPETEER_EXECUTABLE_PATH: /usr/bin/google-chrome
         run: npm run differential
       - name: Publish differential trend
         if: always()

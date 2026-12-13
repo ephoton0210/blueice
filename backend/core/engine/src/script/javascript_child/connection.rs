@@ -117,7 +117,16 @@ impl PageHostConnection {
         };
         let (reply_sender, reply_receiver) = mpsc::sync_channel(1);
         let reader_task = thread::spawn(move || {
-            let _ = reply_sender.send(page_host::read_page_host_reply(&mut reader));
+            let reply = page_host::read_page_host_reply(&mut reader).map_err(|error| {
+                // A blocking Unix socket can report WouldBlock when its
+                // configured receive timeout expires.
+                if error.kind() == io::ErrorKind::WouldBlock {
+                    io::Error::new(io::ErrorKind::TimedOut, error)
+                } else {
+                    error
+                }
+            });
+            let _ = reply_sender.send(reply);
         });
         let result = loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
