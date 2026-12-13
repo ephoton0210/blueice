@@ -19,14 +19,20 @@
 
 use super::dom_bridge::{DomState, NavigationRequest};
 use super::turn::{run_turn, Turn};
+#[cfg(unix)]
 use super::wire::{self, Answer, AnswerWire, ChildDone, FromChild, Query, ToChild};
 use super::WebHost;
 use blueice_css::ComputedStyle;
 use blueice_dom::{Document, NodeId};
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::io;
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
+#[cfg(unix)]
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
@@ -42,6 +48,7 @@ pub(crate) struct Handoff {
     pub rects: Rects,
     /// Whether `rects` is new to the worker (the page has laid out since it last had
     /// them). A thread worker is always sent them.
+    #[cfg(unix)]
     pub rects_changed: bool,
     pub images: Pictures,
     pub viewport: (f64, f64),
@@ -84,6 +91,7 @@ pub(crate) struct Done {
 }
 
 /// What a process worker asks the page while a turn runs.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) trait PageQueries {
     fn computed(&self, node: NodeId, property: &str) -> Option<String>;
     fn image(&self, node: NodeId) -> Option<Arc<blueice_image::RasterImage>>;
@@ -93,6 +101,7 @@ pub(crate) trait PageQueries {
 /// and ends it. The realm's own limits (a callback's wall-clock limit, the
 /// startup budget) come well before this; it is for a process that has stopped
 /// answering at all.
+#[cfg(unix)]
 const HARD_TURN_LIMIT: Duration = Duration::from_secs(90);
 
 /// How many console lines the page's handle keeps.
@@ -103,18 +112,21 @@ struct Job {
     turn: Turn,
 }
 
+#[cfg(unix)]
 enum Event {
     Message(FromChild),
     Closed,
 }
 
 /// How a process's turn stands.
+#[cfg(unix)]
 enum Poll {
     Done(Box<ChildDone>),
     Pending,
     Failed,
 }
 
+#[cfg(unix)]
 struct ProcessLink {
     child: Child,
     stream: UnixStream,
@@ -130,6 +142,7 @@ enum Backend {
         jobs: Sender<Job>,
         done: Receiver<Done>,
     },
+    #[cfg(unix)]
     Process(Box<ProcessLink>),
 }
 
@@ -143,6 +156,7 @@ pub(crate) struct ScriptWorker {
     console: Vec<String>,
 }
 
+#[cfg(unix)]
 impl Drop for ProcessLink {
     fn drop(&mut self) {
         // Whatever the process is doing, the page is done with it.
@@ -246,6 +260,7 @@ impl ScriptWorker {
     /// Starts `exe --page-scripts-child` as a process and builds the realm in it
     /// for `doc`. Fails with the reason when the process cannot be started or
     /// cannot build the realm.
+    #[cfg(unix)]
     pub fn spawn_process(
         exe: &Path,
         doc: &Document,
@@ -321,6 +336,16 @@ impl ScriptWorker {
         Ok(Self::with(Backend::Process(link)))
     }
 
+    #[cfg(not(unix))]
+    pub fn spawn_process(
+        _exe: &Path,
+        _doc: &Document,
+        _url: &str,
+        _viewport: (f64, f64),
+    ) -> Result<Self, String> {
+        Err("the scripts' child transport is only available on Unix".into())
+    }
+
     /// Whether this worker is lent the page's document, styles and boxes for each
     /// turn (a thread) rather than holding the document itself (a process).
     pub fn is_lent_state(&self) -> bool {
@@ -330,6 +355,7 @@ impl ScriptWorker {
     /// The scripts' process ID, for a worker that is one.
     pub fn process_id(&self) -> Option<u32> {
         match &self.backend {
+            #[cfg(unix)]
             Backend::Process(link) => Some(link.child.id()),
             Backend::Thread { .. } => None,
         }
@@ -337,7 +363,11 @@ impl ScriptWorker {
 
     /// Whether the worker has stopped working (its process died or hung).
     pub fn failed(&self) -> bool {
-        matches!(&self.backend, Backend::Process(link) if link.failed)
+        match &self.backend {
+            #[cfg(unix)]
+            Backend::Process(link) => link.failed,
+            Backend::Thread { .. } => false,
+        }
     }
 
     /// Whether a turn is in flight.
@@ -347,6 +377,7 @@ impl ScriptWorker {
 
     /// Tells a process worker the page's document as the page has it now, if the
     /// page changed it since the process last had it. The worker must be idle.
+    #[cfg(unix)]
     pub fn sync_document(&mut self, doc: &Document) {
         let Backend::Process(link) = &mut self.backend else {
             return;
@@ -360,6 +391,9 @@ impl ScriptWorker {
         }
     }
 
+    #[cfg(not(unix))]
+    pub fn sync_document(&mut self, _doc: &Document) {}
+
     /// Starts a turn. The page must not have one in flight.
     pub fn submit(&mut self, handoff: Handoff, turn: Turn) {
         debug_assert!(!self.busy, "one turn at a time");
@@ -368,6 +402,7 @@ impl ScriptWorker {
             Backend::Thread { jobs, .. } => {
                 let _ = jobs.send(Job { handoff, turn });
             }
+            #[cfg(unix)]
             Backend::Process(link) => {
                 if let Some(fonts) = handoff.fonts {
                     if wire::write_frame(&mut link.stream, &ToChild::Fonts(fonts).encode()).is_err()
@@ -406,6 +441,8 @@ impl ScriptWorker {
     /// The in-flight turn's result if it has finished. Answers the scripts'
     /// questions about the page along the way.
     pub fn try_finish(&mut self, page: &dyn PageQueries) -> Option<Done> {
+        #[cfg(not(unix))]
+        let _ = page;
         if !self.busy {
             return None;
         }
@@ -418,6 +455,7 @@ impl ScriptWorker {
                     None
                 }
             },
+            #[cfg(unix)]
             Backend::Process(link) => match Self::poll_link(link, page) {
                 Poll::Done(done) => Some(self.process_done(*done)),
                 Poll::Pending => None,
@@ -432,6 +470,8 @@ impl ScriptWorker {
     /// Waits for the in-flight turn to finish, answering the scripts' questions
     /// about the page meanwhile.
     pub fn wait(&mut self, page: &dyn PageQueries) -> Option<Done> {
+        #[cfg(not(unix))]
+        let _ = page;
         if !self.busy {
             return None;
         }
@@ -443,6 +483,7 @@ impl ScriptWorker {
                     None
                 }
             },
+            #[cfg(unix)]
             Backend::Process(link) => match Self::wait_link(link, page) {
                 Poll::Done(done) => Some(self.process_done(*done)),
                 Poll::Pending | Poll::Failed => {
@@ -454,6 +495,7 @@ impl ScriptWorker {
     }
 
     /// Takes in what the process has said so far, without waiting for more.
+    #[cfg(unix)]
     fn poll_link(link: &mut ProcessLink, page: &dyn PageQueries) -> Poll {
         if link.failed {
             return Poll::Failed;
@@ -487,6 +529,7 @@ impl ScriptWorker {
     }
 
     /// Waits for the process to finish its turn.
+    #[cfg(unix)]
     fn wait_link(link: &mut ProcessLink, page: &dyn PageQueries) -> Poll {
         loop {
             if link.failed {
@@ -510,6 +553,7 @@ impl ScriptWorker {
 
     /// Asks a process worker for its document as it is now, with what changed in
     /// it since the page last had it. The worker must be idle.
+    #[cfg(unix)]
     pub fn fetch_document(
         &mut self,
         page: &dyn PageQueries,
@@ -558,7 +602,16 @@ impl ScriptWorker {
         }
     }
 
+    #[cfg(not(unix))]
+    pub fn fetch_document(
+        &mut self,
+        _page: &dyn PageQueries,
+    ) -> Option<(Document, blueice_dom::Changes)> {
+        None
+    }
+
     /// Handles one thing the process said; returns the turn's result if that was it.
+    #[cfg(unix)]
     fn process_event(
         link: &mut ProcessLink,
         event: Event,
@@ -591,6 +644,7 @@ impl ScriptWorker {
         }
     }
 
+    #[cfg(unix)]
     fn process_done(&mut self, done: ChildDone) -> Done {
         let returned = Returned {
             doc: None,
@@ -675,6 +729,7 @@ impl ScriptWorker {
 
 /// A fresh directory only this user can enter, for the one socket a child
 /// connects back on.
+#[cfg(unix)]
 fn private_dir() -> io::Result<PathBuf> {
     use std::os::unix::fs::DirBuilderExt;
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -686,6 +741,7 @@ fn private_dir() -> io::Result<PathBuf> {
 }
 
 /// Waits for the child to connect, giving up if it exits first or takes too long.
+#[cfg(unix)]
 fn accept_within(
     listener: &UnixListener,
     child: &mut Child,
