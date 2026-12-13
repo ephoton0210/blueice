@@ -226,12 +226,62 @@ impl<S: Read + Write> CoreConnection<S> {
     }
 
     pub fn navigate(&mut self, url: &str, tab_id: Option<u64>) -> io::Result<ToolOutcome> {
-        self.send_and_drain(
+        let request_id = self.next_request_id();
+        blueice_ipc::write_client_message_with_ids(
+            &mut self.stream,
             tab_id,
+            Some(request_id),
             &ClientMessage::Navigate {
-                url: url.to_string(),
+                url: url.to_owned(),
             },
-        )
+        )?;
+
+        // HTTP navigation completes in the background. Core emits Navigated
+        // followed by its first frame; requesting the snapshot sooner can
+        // return the previous document.
+        let mut navigated = false;
+        let error = loop {
+            let (reply_tab, reply_id, message) =
+                blueice_ipc::read_server_message_with_ids(&mut self.stream)?;
+            let matches_request = reply_id.is_none_or(|id| id == request_id)
+                && !matches!((tab_id, reply_tab), (Some(requested), Some(resolved)) if requested != resolved);
+            match message {
+                ServerMessage::FrameReady {
+                    shm_path,
+                    width,
+                    height,
+                    generation,
+                } => {
+                    self.record_frame(
+                        reply_tab,
+                        FrameInfo {
+                            shm_path,
+                            width,
+                            height,
+                            generation,
+                        },
+                    );
+                    if matches_request && navigated {
+                        break None;
+                    }
+                }
+                _ if !matches_request => {}
+                ServerMessage::Navigated { .. } => navigated = true,
+                ServerMessage::Error { message } => break Some(message),
+                ServerMessage::GatekeeperBlocked {
+                    reason,
+                    category,
+                    url,
+                } => {
+                    break Some(format!(
+                        "blocked by the gatekeeper ({category}) for {url}: {reason}"
+                    ));
+                }
+                _ => {}
+            }
+        };
+        let snapshot = self.representation(tab_id)?;
+        Ok(ToolOutcome { error, snapshot })
     }
 
     pub fn act(

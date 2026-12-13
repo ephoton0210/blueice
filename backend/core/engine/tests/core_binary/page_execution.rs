@@ -12,20 +12,19 @@ fn private_page_host_mutates_and_repaints_before_link_navigation() {
     let script_socket = unique_socket_path("dom-script");
     let frame_dir = std::env::temp_dir().join(format!("blueice-dom-frames-{}", std::process::id()));
     let gatekeeper = clearing_gatekeeper("dom-gk");
-    let script_token = "0123456789abcdef".repeat(4);
-    let child_script_token = script_token.clone();
     let child_script_socket = script_socket.clone();
-    let (host_socket, token, host) = spawn_configured_private_bluejs_host("dom", move |host, _| {
-        host.configure_script_dom_capability(
-            child_script_socket,
-            child_script_token,
-            false,
-            false,
-            false,
-            true,
-        )
-        .unwrap();
-    });
+    let (host_socket, token, host) =
+        spawn_configured_private_bluejs_host("dom", move |host, token| {
+            host.configure_script_dom_capability(
+                child_script_socket,
+                token.to_owned(),
+                false,
+                false,
+                false,
+                true,
+            )
+            .unwrap();
+        });
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
     let fixture = thread::spawn(move || {
@@ -62,7 +61,7 @@ fn private_page_host_mutates_and_repaints_before_link_navigation() {
             "--script-socket",
             script_socket.to_str().unwrap(),
             "--script-session-token",
-            &script_token,
+            &token,
             "--out-of-process-bluejs-socket",
             host_socket.to_str().unwrap(),
             "--out-of-process-bluejs-token",

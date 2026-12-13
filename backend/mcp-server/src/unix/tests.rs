@@ -66,13 +66,22 @@ fn reply_tab(stream: &mut UnixStream, tab_id: u64, msg: &ServerMessage) {
 }
 
 #[test]
-fn navigate_pipelines_get_representation_and_returns_the_resulting_snapshot() {
+fn navigate_waits_for_the_frame_and_returns_the_resulting_snapshot() {
     let (client, server) = UnixStream::pair().unwrap();
     fake_core(
         server,
         vec![
             Box::new(|msg, s| {
                 assert!(matches!(msg, ClientMessage::Navigate { .. }));
+                s.set_read_timeout(Some(std::time::Duration::from_millis(50)))
+                    .unwrap();
+                let error = blueice_ipc::read_client_message(s)
+                    .expect_err("the snapshot request must wait for navigation to finish");
+                assert!(matches!(
+                    error.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ));
+                s.set_read_timeout(None).unwrap();
                 reply(
                     s,
                     &ServerMessage::Navigated {
@@ -133,7 +142,7 @@ fn navigate_failure_is_reported_but_still_returns_the_current_snapshot() {
 }
 
 #[test]
-fn send_and_drain_reports_gatekeeper_blocked_as_an_error() {
+fn navigate_reports_gatekeeper_blocked_as_an_error() {
     let (client, server) = UnixStream::pair().unwrap();
     fake_core(
         server,
@@ -369,13 +378,13 @@ fn dom_still_caches_a_frame_ready_seen_along_the_way() {
 }
 
 #[test]
-fn representation_caches_a_late_frame_from_an_earlier_navigation() {
+fn representation_caches_a_late_frame_from_an_earlier_action() {
     let (client, server) = UnixStream::pair().unwrap();
     fake_core(
         server,
         vec![
             Box::new(|msg, _| {
-                assert!(matches!(msg, ClientMessage::Navigate { .. }));
+                assert!(matches!(msg, ClientMessage::Highlight { .. }));
             }),
             Box::new(|msg, stream| {
                 assert!(matches!(msg, ClientMessage::GetRepresentation));
@@ -401,7 +410,7 @@ fn representation_caches_a_late_frame_from_an_earlier_navigation() {
     );
 
     let mut conn = CoreConnection::new(client);
-    conn.navigate("https://example.com", Some(1)).unwrap();
+    conn.highlight(None, Some(1)).unwrap();
     assert!(conn.last_frame(Some(1)).is_none());
     conn.representation(Some(1)).unwrap();
     assert_eq!(conn.last_frame(Some(1)).unwrap().generation, 7);
@@ -688,7 +697,7 @@ fn send_and_drain_ignores_a_reply_carrying_a_different_requests_id() {
         server,
         vec![
             Box::new(|msg, s| {
-                assert!(matches!(msg, ClientMessage::Navigate { .. }));
+                assert!(matches!(msg, ClientMessage::Highlight { .. }));
                 // A stray reply tagged with a request_id that
                 // belongs to neither of this call's own two
                 // outgoing messages -- stands in for another
@@ -716,7 +725,7 @@ fn send_and_drain_ignores_a_reply_carrying_a_different_requests_id() {
     );
 
     let mut conn = CoreConnection::new(client);
-    let outcome = conn.navigate("https://example.com", None).unwrap();
+    let outcome = conn.highlight(None, None).unwrap();
     assert_eq!(
         outcome.error, None,
         "the stray, differently-tagged Error must not be attributed to this call"
@@ -1123,11 +1132,21 @@ fn navigate_addresses_the_given_tab_id_on_the_wire() {
                 url: "https://example.com".to_string(),
             },
         );
+        reply_tab(
+            &mut server,
+            7,
+            &ServerMessage::FrameReady {
+                shm_path: "/tmp/addressed".into(),
+                width: 10,
+                height: 10,
+                generation: 1,
+            },
+        );
         let (tab_id, _, msg) = blueice_ipc::read_client_message_with_ids(&mut server).unwrap();
         assert_eq!(
             tab_id,
             Some(7),
-            "the pipelined GetRepresentation must be addressed to the same tab"
+            "GetRepresentation must be addressed to the same tab"
         );
         assert!(matches!(msg, ClientMessage::GetRepresentation));
         reply_tab(

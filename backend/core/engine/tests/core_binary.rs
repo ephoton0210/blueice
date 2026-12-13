@@ -53,7 +53,7 @@ fn spawn_configured_private_bluejs_host(
     // pathname limit once this test's descriptive filename is appended.
     let path =
         PathBuf::from("/tmp").join(format!("blueice-oop-{label}-{}.sock", std::process::id()));
-    let token = "0123456789abcdef0123456789abcdef".to_string();
+    let token = "0123456789abcdef".repeat(4);
     let listener = blueice_launcher::bluejs_host::bind_bluejs_host_socket(&path)
         .expect("test child host must bind its private socket");
     let child_token = token.clone();
