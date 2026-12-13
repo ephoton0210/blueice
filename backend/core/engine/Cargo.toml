@@ -18,7 +18,10 @@ blueice-bluets = { path = "../../bluets" }
 blueice-bluets-bluejs = { path = "../../bluets-bluejs" }
 blueice-bluejs = { path = "../../bluejs" }
 base64 = "0.23"
-ureq = "3"
+# Keep the workspace HTTP client free of transparent decompression. Cargo
+# unifies features with blueice-net, whose ranged downloads must inspect the
+# original Content-Encoding and representation byte offsets.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 url = "2"
 getrandom = "0.3"
 
