@@ -192,7 +192,22 @@ fn narrow_at(
         }
     }
     if let Some((id, path)) = reference(scopes, tokens, depth + 1) {
-        return filter(scopes, state, id, &path, |value| truthy(value, positive));
+        let mut narrowed = filter(scopes, state, id.clone(), &path, |value| {
+            truthy(value, positive)
+        })?;
+        if let [token] = tokens {
+            // A constant alias holds the guarded value independently of its object.
+            if let Some(alias) = scopes.flow_binding(&token.text, token.start) {
+                if let Some(value) = narrowed
+                    .properties
+                    .get(&(id, properties::names(&path)))
+                    .cloned()
+                {
+                    narrowed.insert(alias, value);
+                }
+            }
+        }
+        return Some(narrowed);
     }
     Some(state.clone())
 }
@@ -229,10 +244,11 @@ pub(super) fn reference(
                     if !scopes.mutations.iter().any(|mutation| {
                         alias[0].start < mutation.operator.start
                             && mutation.operator.start < first.start
-                            && scopes
-                                .flow_binding(&root.1, mutation.operator.start)
-                                .as_ref()
-                                == Some(&root)
+                            && mutation.target.first().is_some_and(|target| {
+                                target.text == root.1
+                                    && scopes.flow_binding(&target.text, target.start).as_ref()
+                                        == Some(&root)
+                            })
                     }) {
                         return Some((root, path));
                     }
@@ -247,7 +263,7 @@ pub(super) fn expand(scopes: &ScopeModel<'_>, value: &Type) -> Type {
     let mut budget = TypeExpansionBudget::new(scopes.max_type_expansions);
     let mut visited = HashSet::new();
     let mut result = value.clone();
-    while matches!(result, Type::Named { .. }) {
+    while matches!(result, Type::Named { .. } | Type::Conditional(_)) {
         let Some(next) = instantiate_named(
             &result,
             &scopes.type_definitions,
@@ -275,6 +291,7 @@ pub(super) fn parts(scopes: &ScopeModel<'_>, value: &Type) -> Vec<Type> {
         {
             expand(scopes, value)
         }
+        Type::Conditional(_) => expand(scopes, value),
         _ => value.clone(),
     };
     match expanded {
