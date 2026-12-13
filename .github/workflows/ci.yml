@@ -123,7 +123,8 @@ jobs:
       - name: Install RHEL prerequisites
         if: matrix.family == 'rhel'
         run: |
-          dnf install -y git gcc gcc-c++ make tar gzip xz zstd diffutils tzdata findutils openssl-devel
+          # The launcher tests read child process state with ps and pgrep.
+          dnf install -y git gcc gcc-c++ make tar gzip xz zstd diffutils tzdata findutils openssl-devel procps-ng
           command -v curl >/dev/null || dnf install -y curl
       - name: Install SUSE prerequisites
         if: matrix.family == 'suse'
