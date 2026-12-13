@@ -106,17 +106,18 @@ fn fault_child_entry() {
                 } if !injected => Some((*tab_id, *document_generation, *program)),
                 _ => None,
             };
-            let reply = host.handle_request(request);
+            let reply = host.handle_reply(request);
             if let Some((tab_id, document_generation, program)) = inject_at {
                 assert!(
                     matches!(
-                        reply,
+                        reply.as_ref(),
                         PageHostReply::DebuggerEmittedSafePoint {
                             safe_point: Some(_),
                             ..
                         }
                     ),
-                    "the first live lookup must prove an actual mapped safe point: {reply:?}"
+                    "the first live lookup must prove an actual mapped safe point: {:?}",
+                    reply.as_ref()
                 );
                 host.corrupt_retained_emitted_map_for_test(
                     tab_id,
@@ -126,7 +127,7 @@ fn fault_child_entry() {
                 );
                 injected = true;
             }
-            page_host::write_page_host_reply(&mut stream, &reply).unwrap();
+            reply.write(&mut stream).unwrap();
             if shutting_down {
                 return;
             }
