@@ -129,7 +129,8 @@ jobs:
       - name: Install SUSE prerequisites
         if: matrix.family == 'suse'
         run: |
-          zypper --non-interactive install --no-recommends git-core gcc gcc-c++ make tar gzip xz zstd diffutils timezone findutils curl libopenssl-devel
+          # The launcher tests start their mock assistant with python3.
+          zypper --non-interactive install --no-recommends git-core gcc gcc-c++ make tar gzip xz zstd diffutils timezone findutils curl libopenssl-devel python3
           # These images declare no PATH of their own, so the first entry a
           # later step adds to GITHUB_PATH (rustup's) would become the whole
           # PATH and `bash` would no longer resolve. Pin the default one.
