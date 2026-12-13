@@ -30,6 +30,7 @@ pub fn browser_tag(tag: &str) -> Option<String> {
 }
 
 /// The tags in the macOS `defaults read -g AppleLanguages` property list text.
+#[cfg(any(target_os = "macos", test))]
 pub fn parse_apple_languages(text: &str) -> Vec<String> {
     text.lines()
         .map(|l| l.trim().trim_end_matches(',').trim_matches('"'))
