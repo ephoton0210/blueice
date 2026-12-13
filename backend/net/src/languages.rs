@@ -12,7 +12,12 @@ use std::sync::OnceLock;
 /// A language tag as a browser writes it: a script subtag that a region follows is dropped
 /// (`zh-Hant-TW` is `zh-TW`), and the separator is a hyphen. `None` for the unset `C` locale.
 pub fn browser_tag(tag: &str) -> Option<String> {
-    let tag = tag.split(['.', '@']).next().unwrap_or("").trim().replace('_', "-");
+    let tag = tag
+        .split(['.', '@'])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .replace('_', "-");
     if tag.is_empty() || tag.eq_ignore_ascii_case("c") || tag.eq_ignore_ascii_case("posix") {
         return None;
     }
@@ -85,7 +90,13 @@ pub fn accept_language(languages: &[String]) -> String {
     }
     tags.iter()
         .enumerate()
-        .map(|(i, t)| if i == 0 { t.clone() } else { format!("{t};q={:.1}", (1.0 - 0.1 * i as f64).max(0.1)) })
+        .map(|(i, t)| {
+            if i == 0 {
+                t.clone()
+            } else {
+                format!("{t};q={:.1}", (1.0 - 0.1 * i as f64).max(0.1))
+            }
+        })
         .collect::<Vec<_>>()
         .join(",")
 }
@@ -108,7 +119,10 @@ mod tests {
 
     #[test]
     fn the_apple_languages_list_is_read() {
-        assert_eq!(parse_apple_languages("(\n    \"zh-Hant-TW\",\n    \"en-US\"\n)\n"), ["zh-TW", "en-US"]);
+        assert_eq!(
+            parse_apple_languages("(\n    \"zh-Hant-TW\",\n    \"en-US\"\n)\n"),
+            ["zh-TW", "en-US"]
+        );
         assert!(parse_apple_languages("(\n)\n").is_empty());
     }
 
@@ -122,7 +136,10 @@ mod tests {
     #[test]
     fn accept_language_adds_each_base_language_with_falling_quality() {
         assert_eq!(accept_language(&["zh-TW".into()]), "zh-TW,zh;q=0.9");
-        assert_eq!(accept_language(&["en-US".into(), "fr".into()]), "en-US,en;q=0.9,fr;q=0.8");
+        assert_eq!(
+            accept_language(&["en-US".into(), "fr".into()]),
+            "en-US,en;q=0.9,fr;q=0.8"
+        );
         assert_eq!(accept_language(&["en".into()]), "en");
     }
 

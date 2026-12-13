@@ -121,24 +121,36 @@ impl Writing {
         let up = self == Writing::SidewaysLr;
         let side = |s: &str| -> &'static str {
             match s {
-            "left" => if up { "bottom" } else { "top" },
-            "right" => if up { "top" } else { "bottom" },
-            "top" => {
-                if rl {
-                    "right"
-                } else {
-                    "left"
+                "left" => {
+                    if up {
+                        "bottom"
+                    } else {
+                        "top"
+                    }
                 }
-            }
-            "bottom" => {
-                if rl {
-                    "left"
-                } else {
-                    "right"
+                "right" => {
+                    if up {
+                        "top"
+                    } else {
+                        "bottom"
+                    }
                 }
-            }
-            // Only the four sides reach here.
-            _ => "top",
+                "top" => {
+                    if rl {
+                        "right"
+                    } else {
+                        "left"
+                    }
+                }
+                "bottom" => {
+                    if rl {
+                        "left"
+                    } else {
+                        "right"
+                    }
+                }
+                // Only the four sides reach here.
+                _ => "top",
             }
         };
         Some(match property {
@@ -154,7 +166,8 @@ impl Writing {
                     [family @ ("margin" | "padding"), s @ ("left" | "right" | "top" | "bottom")] => {
                         format!("{family}-{}", side(s))
                     }
-                    ["border", s @ ("left" | "right" | "top" | "bottom"), what @ ("width" | "style" | "color")] => {
+                    ["border", s @ ("left" | "right" | "top" | "bottom"), what @ ("width" | "style" | "color")] =>
+                    {
                         format!("border-{}-{what}", side(s))
                     }
                     _ => return None,
@@ -330,7 +343,10 @@ impl<'a> Ctx<'a> {
 
     /// The style of the box a fragment renders: its own node's, or the generated box's.
     pub fn style_of_fragment(&'a self, f: &crate::fragment::Fragment) -> Style<'a> {
-        let node = f.node.or(f.style_node).unwrap_or_else(|| NodeId::from_u64(0));
+        let node = f
+            .node
+            .or(f.style_node)
+            .unwrap_or_else(|| NodeId::from_u64(0));
         self.style(node)
     }
 
@@ -440,11 +456,15 @@ impl<'a> Style<'a> {
             Value::Keyword(k) if k == "all" => Some(Combine::All),
             Value::Keyword(k) if k == "digits" => Some(Combine::Digits(2)),
             Value::Unparsed(tokens) => {
-                let mut words = tokens.iter().filter(|t| !matches!(t, blueice_css::Token::Whitespace));
+                let mut words = tokens
+                    .iter()
+                    .filter(|t| !matches!(t, blueice_css::Token::Whitespace));
                 match (words.next(), words.next()) {
                     (Some(blueice_css::Token::Ident(w)), n) if w.eq_ignore_ascii_case("digits") => {
                         let n = match n {
-                            Some(blueice_css::Token::Number(n)) if (2.0..=4.0).contains(n) => *n as u32,
+                            Some(blueice_css::Token::Number(n)) if (2.0..=4.0).contains(n) => {
+                                *n as u32
+                            }
                             None => 2,
                             _ => return None,
                         };
@@ -515,7 +535,9 @@ impl<'a> Style<'a> {
     /// `blueice_font::web`).
     pub fn web_face(&self) -> Option<blueice_font::web::WebFontId> {
         match self.raw("-blueice-web-font") {
-            Some(Value::Number(n)) if *n >= 0.0 => Some(blueice_font::web::WebFontId::from_u32(*n as u32)),
+            Some(Value::Number(n)) if *n >= 0.0 => {
+                Some(blueice_font::web::WebFontId::from_u32(*n as u32))
+            }
             _ => None,
         }
     }
@@ -536,7 +558,9 @@ impl<'a> Style<'a> {
         match self.raw("aspect-ratio") {
             Some(Value::Number(r)) if *r > 0.0 => Some((*r, false)),
             Some(Value::List(parts)) => match parts.as_slice() {
-                [Value::Keyword(k), Value::Number(r)] if k == "auto" && *r > 0.0 => Some((*r, true)),
+                [Value::Keyword(k), Value::Number(r)] if k == "auto" && *r > 0.0 => {
+                    Some((*r, true))
+                }
                 _ => None,
             },
             _ => None,
@@ -590,7 +614,9 @@ impl<'a> Style<'a> {
         } else {
             percent_base
         };
-        self.raw(property)?.to_px(&self.length_context(base)).map(layout_unit)
+        self.raw(property)?
+            .to_px(&self.length_context(base))
+            .map(layout_unit)
     }
 
     /// Whether the property is `auto` (an unset property is not).
@@ -654,8 +680,20 @@ impl<'a> Style<'a> {
         match self.keyword("clear") {
             Some("left") => Clear::Left,
             Some("right") => Clear::Right,
-            Some("inline-start") => if rtl { Clear::Right } else { Clear::Left },
-            Some("inline-end") => if rtl { Clear::Left } else { Clear::Right },
+            Some("inline-start") => {
+                if rtl {
+                    Clear::Right
+                } else {
+                    Clear::Left
+                }
+            }
+            Some("inline-end") => {
+                if rtl {
+                    Clear::Left
+                } else {
+                    Clear::Right
+                }
+            }
             Some("both") => Clear::Both,
             _ => Clear::None,
         }
@@ -680,7 +718,9 @@ impl<'a> Style<'a> {
         let layout = |k: &str| matches!(k, "layout" | "content" | "strict");
         match self.raw("contain") {
             Some(Value::Keyword(k)) => layout(k),
-            Some(Value::List(items)) => items.iter().any(|v| matches!(v, Value::Keyword(k) if layout(k))),
+            Some(Value::List(items)) => items
+                .iter()
+                .any(|v| matches!(v, Value::Keyword(k) if layout(k))),
             _ => false,
         }
     }
@@ -705,9 +745,18 @@ impl<'a> Style<'a> {
             && matches!(self.raw("padding-top"), Some(Value::Length(blueice_css::Length::Em(e))) if (*e - 0.25).abs() < 1e-9);
         let side = |name: &str| {
             let v = self.side(name, cb_width).max(0.0);
-            if whole { v.floor() } else { v }
+            if whole {
+                v.floor()
+            } else {
+                v
+            }
         };
-        Edges { top: side("padding-top"), right: side("padding-right"), bottom: side("padding-bottom"), left: side("padding-left") }
+        Edges {
+            top: side("padding-top"),
+            right: side("padding-right"),
+            bottom: side("padding-bottom"),
+            left: side("padding-left"),
+        }
     }
 
     /// Border widths; a side with no style (or `none`/`hidden`) has no width.

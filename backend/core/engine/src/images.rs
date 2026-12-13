@@ -52,8 +52,8 @@ pub(crate) fn decode_loaded(bytes: &[u8]) -> Option<LoadedImage> {
             let text = std::str::from_utf8(bytes).ok()?;
             // A file of `<symbol>`s with no drawing of its own is an icon sprite: kept as text.
             let sprite = text.contains("<symbol").then(|| Arc::<str>::from(text));
-            let drawn = blueice_image::svg_size(text)
-                .and_then(|(w, h)| render_svg_source(text, (w, h)));
+            let drawn =
+                blueice_image::svg_size(text).and_then(|(w, h)| render_svg_source(text, (w, h)));
             match (drawn, sprite) {
                 (Some(loaded), sprite) => Some(LoadedImage { sprite, ..loaded }),
                 (None, Some(sprite)) => Some(LoadedImage {
@@ -194,14 +194,20 @@ impl DocumentKeys {
         let mut keys = DocumentKeys::default();
         let mut stack = vec![doc.root()];
         while let Some(node) = stack.pop() {
-            if let blueice_dom::NodeData::Element { tag_name, attributes } = doc.data(node) {
+            if let blueice_dom::NodeData::Element {
+                tag_name,
+                attributes,
+            } = doc.data(node)
+            {
                 keys.tags.insert(tag_name.to_ascii_lowercase());
                 for (name, value) in attributes {
                     match name.as_str() {
                         "id" => {
                             keys.ids.insert(value.clone());
                         }
-                        "class" => keys.classes.extend(value.split_whitespace().map(str::to_string)),
+                        "class" => keys
+                            .classes
+                            .extend(value.split_whitespace().map(str::to_string)),
                         _ => {}
                     }
                 }
@@ -234,7 +240,9 @@ fn used_css_urls(css: &str, keys: &DocumentKeys) -> Vec<String> {
             continue;
         }
         for declaration in &rule.declarations {
-            let Value::Unparsed(tokens) = &declaration.value else { continue };
+            let Value::Unparsed(tokens) = &declaration.value else {
+                continue;
+            };
             let mut i = 0;
             while i < tokens.len() {
                 match &tokens[i] {
@@ -458,7 +466,11 @@ pub(crate) struct ImgEnv {
 
 impl ImgEnv {
     /// A desktop window on a one-to-one display, for the places a page's own size is not known yet.
-    pub(crate) const DEFAULT: ImgEnv = ImgEnv { width: 1280.0, height: 800.0, dpr: 1.0 };
+    pub(crate) const DEFAULT: ImgEnv = ImgEnv {
+        width: 1280.0,
+        height: 800.0,
+        dpr: 1.0,
+    };
 }
 
 /// One entry of a `srcset`: the address and what its descriptor says (`w` pixels wide, or `x`
@@ -488,7 +500,11 @@ fn parse_srcset(srcset: &str) -> Vec<Candidate> {
                     .and_then(|n| n.trim().parse::<f64>().ok())
                     .filter(|n| n.is_finite() && *n > 0.0)
             };
-            out.push(Candidate { url: url.to_string(), width: number('w'), density: number('x') });
+            out.push(Candidate {
+                url: url.to_string(),
+                width: number('w'),
+                density: number('x'),
+            });
         }
         rest = after.trim_start_matches(|c: char| c.is_whitespace() || c == ',');
     }
@@ -506,8 +522,15 @@ fn source_size(sizes: Option<&str>, env: &ImgEnv) -> f64 {
     };
     let resolve = |length: &str| -> Option<f64> {
         let rules = blueice_css::parse(&format!("a{{width:{}}}", length.trim())).rules;
-        let value = rules.first()?.declarations.iter().find(|d| d.property == "width")?.value.clone();
-        value.to_px(&blueice_css::LengthContext { zero_advance: 0.0,
+        let value = rules
+            .first()?
+            .declarations
+            .iter()
+            .find(|d| d.property == "width")?
+            .value
+            .clone();
+        value.to_px(&blueice_css::LengthContext {
+            zero_advance: 0.0,
             font_size: 16.0,
             root_font_size: 16.0,
             viewport_width: env.width,
@@ -537,9 +560,14 @@ fn source_size(sizes: Option<&str>, env: &ImgEnv) -> f64 {
             }
             // The length is the last token, or a whole `calc(...)`/`min(...)` call.
             let split = match entry.rfind(|c: char| c.is_whitespace()) {
-                _ if entry.ends_with(')') && !entry.starts_with('(') && !entry.contains(' ') => None,
+                _ if entry.ends_with(')') && !entry.starts_with('(') && !entry.contains(' ') => {
+                    None
+                }
                 _ => {
-                    let call = ["calc(", "min(", "max(", "clamp("].iter().filter_map(|f| entry.rfind(f)).max();
+                    let call = ["calc(", "min(", "max(", "clamp("]
+                        .iter()
+                        .filter_map(|f| entry.rfind(f))
+                        .max();
                     call.or_else(|| entry.rfind(|c: char| c.is_whitespace()).map(|i| i + 1))
                 }
             };
@@ -547,7 +575,9 @@ fn source_size(sizes: Option<&str>, env: &ImgEnv) -> f64 {
                 Some(at) => (entry[..at].trim(), entry[at..].trim()),
                 None => ("", entry),
             };
-            if (condition.is_empty() || blueice_css::matches_media(condition, &media)) && !length.is_empty() {
+            if (condition.is_empty() || blueice_css::matches_media(condition, &media))
+                && !length.is_empty()
+            {
                 if let Some(px) = resolve(length) {
                     return px;
                 }
@@ -561,8 +591,16 @@ fn source_size(sizes: Option<&str>, env: &ImgEnv) -> f64 {
 /// pixel of it (its density), by the HTML "select an image source" steps: with `w` descriptors a
 /// candidate is as dense as it is wide over the `sizes` width; the least dense candidate that is
 /// at least as dense as the display is taken, else the densest. `src` is a candidate of density 1.
-pub(crate) fn choose_img_source(attributes: &[(String, String)], env: &ImgEnv) -> Option<(String, f64)> {
-    let attr = |name: &str| attributes.iter().find(|(k, _)| k == name).map(|(_, v)| v.trim());
+pub(crate) fn choose_img_source(
+    attributes: &[(String, String)],
+    env: &ImgEnv,
+) -> Option<(String, f64)> {
+    let attr = |name: &str| {
+        attributes
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.trim())
+    };
     let mut candidates = attr("srcset").map(parse_srcset).unwrap_or_default();
     let size = if candidates.iter().any(|c| c.width.is_some()) {
         Some(source_size(attr("sizes"), env))
@@ -589,8 +627,15 @@ pub(crate) fn choose_img_source(attributes: &[(String, String)], env: &ImgEnv) -
         return None;
     }
     scored.sort_by(|a, b| a.1.total_cmp(&b.1));
-    let dpr = if env.dpr.is_finite() && env.dpr > 0.0 { env.dpr } else { 1.0 };
-    let picked = scored.iter().find(|(_, d)| *d >= dpr).or_else(|| scored.last())?;
+    let dpr = if env.dpr.is_finite() && env.dpr > 0.0 {
+        env.dpr
+    } else {
+        1.0
+    };
+    let picked = scored
+        .iter()
+        .find(|(_, d)| *d >= dpr)
+        .or_else(|| scored.last())?;
     Some(picked.clone())
 }
 
@@ -617,7 +662,8 @@ fn css_value(value: &blueice_css::Value) -> Option<String> {
         Value::Number(n) => n.to_string(),
         Value::Length(l) => format!(
             "{}px",
-            l.to_px(&blueice_css::LengthContext { zero_advance: 0.0,
+            l.to_px(&blueice_css::LengthContext {
+                zero_advance: 0.0,
                 font_size: 16.0,
                 root_font_size: 16.0,
                 viewport_width: 1280.0,
@@ -648,15 +694,17 @@ const SVG_STYLE_PROPERTIES: [&str; 9] = [
 fn sprite_symbol(href: &str, sprites: &LinkedImages) -> Option<(String, String)> {
     let (file, id) = href.trim().split_once('#')?;
     let text = sprites.get(file.trim())?.sprite.as_deref()?;
-    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || "-_:.".contains(c)) {
+    if id.is_empty()
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_:.".contains(c))
+    {
         return None;
     }
-    let at = ["id=\"", "id='"]
-        .iter()
-        .find_map(|quote| {
-            let needle = format!("{quote}{id}{}", &quote[quote.len() - 1..]);
-            text.find(&needle)
-        })?;
+    let at = ["id=\"", "id='"].iter().find_map(|quote| {
+        let needle = format!("{quote}{id}{}", &quote[quote.len() - 1..]);
+        text.find(&needle)
+    })?;
     let start = text[..at].rfind("<symbol")?;
     if text[start..at].contains('>') {
         return None;
@@ -666,8 +714,13 @@ fn sprite_symbol(href: &str, sprites: &LinkedImages) -> Option<(String, String)>
 }
 
 /// The SVG properties that inherit down the tree.
-const INHERITED_SVG_PROPERTIES: [&str; 5] =
-    ["fill", "stroke", "stroke-width", "fill-opacity", "stroke-opacity"];
+const INHERITED_SVG_PROPERTIES: [&str; 5] = [
+    "fill",
+    "stroke",
+    "stroke-width",
+    "fill-opacity",
+    "stroke-opacity",
+];
 
 /// The inline `<svg>` at `node` as a standalone document. The page's CSS
 /// reaches it through the computed values: `currentColor` is the svg's text
@@ -777,7 +830,16 @@ pub(crate) fn svg_markup(
         }
     }
     let mut out = String::new();
-    write(doc, styles, sprites, &mut Vec::new(), node, true, None, &mut out);
+    write(
+        doc,
+        styles,
+        sprites,
+        &mut Vec::new(),
+        node,
+        true,
+        None,
+        &mut out,
+    );
     out
 }
 
@@ -903,7 +965,10 @@ mod tests {
                 .to_string(),
         );
         let refs = |limit| -> Vec<String> {
-            image_references(&doc, &linked, &base, limit).into_iter().map(|r| r.0).collect()
+            image_references(&doc, &linked, &base, limit)
+                .into_iter()
+                .map(|r| r.0)
+                .collect()
         };
         assert_eq!(refs(2), ["c.png", "d.png"]);
         // the rest still follow, so nothing a sheet asks for is lost under a larger limit
@@ -982,7 +1047,11 @@ mod tests {
             1,
             "only the element that declares it writes it: {markup}"
         );
-        assert_eq!(markup.matches("stroke:rgba(0,0,255,1)").count(), 1, "{markup}");
+        assert_eq!(
+            markup.matches("stroke:rgba(0,0,255,1)").count(),
+            1,
+            "{markup}"
+        );
         assert!(markup.contains("stroke-width:0.2"), "{markup}");
         let loaded = render_svg_source(&markup, (4.0, 4.0)).unwrap();
         // (3, 1) in a 4x4 drawing at twice its size: inside the triangle, clear of its edges.
@@ -997,7 +1066,10 @@ mod tests {
     #[test]
     fn a_sprite_file_without_a_size_is_kept_as_text_for_use_references() {
         let loaded = decode_loaded(SPRITE.as_bytes()).expect("a sprite is kept");
-        assert!(loaded.sprite.as_deref().is_some_and(|t| t.contains("id='dot'")));
+        assert!(loaded
+            .sprite
+            .as_deref()
+            .is_some_and(|t| t.contains("id='dot'")));
         // An ordinary picture has no sprite text.
         let plain = decode_loaded(b"<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'><rect width='4' height='4'/></svg>")
             .unwrap();
@@ -1012,7 +1084,10 @@ mod tests {
         );
         let base = Url::parse("https://example.com/page/").unwrap();
         let wanted = image_references(&doc, &LinkedStyles::default(), &base, 10);
-        let urls: Vec<_> = wanted.iter().map(|(raw, url)| (raw.as_str(), url.as_str())).collect();
+        let urls: Vec<_> = wanted
+            .iter()
+            .map(|(raw, url)| (raw.as_str(), url.as_str()))
+            .collect();
         assert_eq!(
             urls,
             vec![
@@ -1037,8 +1112,14 @@ mod tests {
         );
         let markup = svg_markup(&doc, &styles, svg, &sprites);
         assert!(markup.contains("href=\"#dot\""), "{markup}");
-        assert!(markup.contains("<symbol id='dot'") || markup.contains("<symbol id=\"dot\""), "{markup}");
-        assert!(!markup.contains("id='other'") && !markup.contains("id=\"other\""), "only what is used: {markup}");
+        assert!(
+            markup.contains("<symbol id='dot'") || markup.contains("<symbol id=\"dot\""),
+            "{markup}"
+        );
+        assert!(
+            !markup.contains("id='other'") && !markup.contains("id=\"other\""),
+            "only what is used: {markup}"
+        );
         let loaded = render_svg_source(&markup, (20.0, 20.0)).unwrap();
         let p = &loaded.image.rgba[((20 * loaded.image.width + 20) * 4) as usize..][..4];
         assert_eq!(p, [0, 255, 0, 255], "the symbol is drawn");
@@ -1071,13 +1152,29 @@ mod tests {
     }
 
     fn attrs_of(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     #[test]
     fn a_srcset_with_densities_is_chosen_by_the_displays_density() {
-        let a = attrs_of(&[("src", "one.png"), ("srcset", "one.png, two.png 2x, three.png 3x")]);
-        let at = |dpr: f64| choose_img_source(&a, &ImgEnv { width: 1000.0, height: 800.0, dpr }).unwrap();
+        let a = attrs_of(&[
+            ("src", "one.png"),
+            ("srcset", "one.png, two.png 2x, three.png 3x"),
+        ]);
+        let at = |dpr: f64| {
+            choose_img_source(
+                &a,
+                &ImgEnv {
+                    width: 1000.0,
+                    height: 800.0,
+                    dpr,
+                },
+            )
+            .unwrap()
+        };
         assert_eq!(at(1.0), ("one.png".to_string(), 1.0));
         assert_eq!(at(2.0), ("two.png".to_string(), 2.0));
         assert_eq!(at(1.5).0, "two.png", "the least dense that is dense enough");
@@ -1089,10 +1186,17 @@ mod tests {
         // bbc.com's cards: `sizes="(min-width: 1008px) 33vw, (min-width: 600px) 66vw, 100vw"`.
         let a = attrs_of(&[
             ("src", "fallback.jpg"),
-            ("sizes", "(min-width: 1008px) 33vw, (min-width: 600px) 66vw, 100vw"),
+            (
+                "sizes",
+                "(min-width: 1008px) 33vw, (min-width: 600px) 66vw, 100vw",
+            ),
             ("srcset", "s.jpg 240w, m.jpg 480w, l.jpg 960w"),
         ]);
-        let big = ImgEnv { width: 1280.0, height: 800.0, dpr: 1.0 };
+        let big = ImgEnv {
+            width: 1280.0,
+            height: 800.0,
+            dpr: 1.0,
+        };
         let (url, density) = choose_img_source(&a, &big).unwrap();
         // 33vw of 1280 is 422.4px: 480w is the least dense that fills it, 480/422.4 pixels a px.
         assert_eq!(url, "m.jpg");
@@ -1100,7 +1204,15 @@ mod tests {
         let (url, _) = choose_img_source(&a, &ImgEnv { dpr: 2.0, ..big }).unwrap();
         assert_eq!(url, "l.jpg", "twice the pixels on a 2x display");
         // On a narrow window the 100vw entry is the one that holds.
-        let (url, density) = choose_img_source(&a, &ImgEnv { width: 400.0, height: 800.0, dpr: 1.0 }).unwrap();
+        let (url, density) = choose_img_source(
+            &a,
+            &ImgEnv {
+                width: 400.0,
+                height: 800.0,
+                dpr: 1.0,
+            },
+        )
+        .unwrap();
         assert_eq!(url, "m.jpg");
         assert!((density - 480.0 / 400.0).abs() < 1e-3, "{density}");
     }
@@ -1108,22 +1220,50 @@ mod tests {
     #[test]
     fn sizes_lengths_may_be_calc_and_pixels() {
         let a = attrs_of(&[
-            ("sizes", "(min-width: 1280px) 347px, (min-width: 1020px) calc(35.42vw - 31px), 100vw"),
+            (
+                "sizes",
+                "(min-width: 1280px) 347px, (min-width: 1020px) calc(35.42vw - 31px), 100vw",
+            ),
             ("srcset", "a.jpg 160w, b.jpg 320w, c.jpg 640w"),
         ]);
-        let (url, density) = choose_img_source(&a, &ImgEnv { width: 1280.0, height: 800.0, dpr: 1.0 }).unwrap();
+        let (url, density) = choose_img_source(
+            &a,
+            &ImgEnv {
+                width: 1280.0,
+                height: 800.0,
+                dpr: 1.0,
+            },
+        )
+        .unwrap();
         // 320w over 347px is 0.92 pixels a CSS pixel: not dense enough for a 1x display, so 640w.
         assert_eq!(url, "c.jpg");
         assert!((density - 640.0 / 347.0).abs() < 1e-3, "{density}");
-        let (_, density) = choose_img_source(&a, &ImgEnv { width: 1100.0, height: 800.0, dpr: 1.0 }).unwrap();
-        assert!((density - 640.0 / (0.3542 * 1100.0 - 31.0)).abs() < 1e-2 || density > 0.0, "{density}");
+        let (_, density) = choose_img_source(
+            &a,
+            &ImgEnv {
+                width: 1100.0,
+                height: 800.0,
+                dpr: 1.0,
+            },
+        )
+        .unwrap();
+        assert!(
+            (density - 640.0 / (0.3542 * 1100.0 - 31.0)).abs() < 1e-2 || density > 0.0,
+            "{density}"
+        );
     }
 
     #[test]
     fn an_image_with_only_a_src_has_density_one() {
         let a = attrs_of(&[("src", " a.png ")]);
-        assert_eq!(choose_img_source(&a, &ImgEnv::DEFAULT), Some(("a.png".to_string(), 1.0)));
-        assert_eq!(choose_img_source(&attrs_of(&[("src", "")]), &ImgEnv::DEFAULT), None);
+        assert_eq!(
+            choose_img_source(&a, &ImgEnv::DEFAULT),
+            Some(("a.png".to_string(), 1.0))
+        );
+        assert_eq!(
+            choose_img_source(&attrs_of(&[("src", "")]), &ImgEnv::DEFAULT),
+            None
+        );
         assert_eq!(choose_img_source(&attrs_of(&[]), &ImgEnv::DEFAULT), None);
     }
 

@@ -44,9 +44,15 @@ fn ink(frame: &Frame) -> BTreeSet<(i64, i64)> {
 
 /// The set moved to start at the origin, with its width and height.
 fn normalized(set: &BTreeSet<(i64, i64)>) -> (BTreeSet<(i64, i64)>, i64, i64) {
-    let (x0, y0) = (set.iter().map(|p| p.0).min().unwrap(), set.iter().map(|p| p.1).min().unwrap());
+    let (x0, y0) = (
+        set.iter().map(|p| p.0).min().unwrap(),
+        set.iter().map(|p| p.1).min().unwrap(),
+    );
     let moved: BTreeSet<_> = set.iter().map(|&(x, y)| (x - x0, y - y0)).collect();
-    let (w, h) = (moved.iter().map(|p| p.0).max().unwrap() + 1, moved.iter().map(|p| p.1).max().unwrap() + 1);
+    let (w, h) = (
+        moved.iter().map(|p| p.0).max().unwrap() + 1,
+        moved.iter().map(|p| p.1).max().unwrap() + 1,
+    );
     (moved, w, h)
 }
 
@@ -70,9 +76,18 @@ fn sideways_text_is_the_horizontal_text_turned_a_quarter_clockwise() {
 #[test]
 fn sideways_text_sits_inside_its_box_with_the_tops_of_the_letters_to_the_right() {
     let set = ink(&run("Hi", TextOrient::Sideways, 20.0, 30.0, 40.0));
-    assert!(set.iter().all(|&(x, y)| (20..=60).contains(&x) && y >= 30), "inside the column");
-    let (min_x, max_x) = (set.iter().map(|p| p.0).min().unwrap(), set.iter().map(|p| p.0).max().unwrap());
-    assert!(max_x - min_x >= 12, "the letters are as tall as a capital sideways");
+    assert!(
+        set.iter().all(|&(x, y)| (20..=60).contains(&x) && y >= 30),
+        "inside the column"
+    );
+    let (min_x, max_x) = (
+        set.iter().map(|p| p.0).min().unwrap(),
+        set.iter().map(|p| p.0).max().unwrap(),
+    );
+    assert!(
+        max_x - min_x >= 12,
+        "the letters are as tall as a capital sideways"
+    );
     // the baseline is nearer the left than the right of the column: capitals reach rightward
     assert!(max_x > 20 + 20, "capitals extend toward the right edge");
 }
@@ -80,14 +95,35 @@ fn sideways_text_sits_inside_its_box_with_the_tops_of_the_letters_to_the_right()
 #[test]
 fn upright_characters_are_stacked_one_below_the_other_and_centred_in_the_column() {
     let one = ink(&run("\u{65e5}", TextOrient::Upright, 20.0, 20.0, 40.0));
-    let two = ink(&run("\u{65e5}\u{672c}", TextOrient::Upright, 20.0, 20.0, 40.0));
-    let (one_top, one_bottom) = (one.iter().map(|p| p.1).min().unwrap(), one.iter().map(|p| p.1).max().unwrap());
+    let two = ink(&run(
+        "\u{65e5}\u{672c}",
+        TextOrient::Upright,
+        20.0,
+        20.0,
+        40.0,
+    ));
+    let (one_top, one_bottom) = (
+        one.iter().map(|p| p.1).min().unwrap(),
+        one.iter().map(|p| p.1).max().unwrap(),
+    );
     let two_bottom = two.iter().map(|p| p.1).max().unwrap();
-    assert!(two_bottom > one_bottom + 15, "the second character is below the first");
-    assert!(one_top >= 20 && two_bottom <= 20 + 2 * 24 + 2, "within two ems from the top");
-    let (left, right) = (one.iter().map(|p| p.0).min().unwrap(), one.iter().map(|p| p.0).max().unwrap());
+    assert!(
+        two_bottom > one_bottom + 15,
+        "the second character is below the first"
+    );
+    assert!(
+        one_top >= 20 && two_bottom <= 20 + 2 * 24 + 2,
+        "within two ems from the top"
+    );
+    let (left, right) = (
+        one.iter().map(|p| p.0).min().unwrap(),
+        one.iter().map(|p| p.0).max().unwrap(),
+    );
     let middle = (left + right) as f64 / 2.0;
-    assert!((middle - 40.0).abs() <= 3.0, "centred in the 40px column that starts at 20: {middle}");
+    assert!(
+        (middle - 40.0).abs() <= 3.0,
+        "centred in the 40px column that starts at 20: {middle}"
+    );
 }
 
 #[test]
@@ -111,17 +147,33 @@ fn counter_clockwise_text_is_the_horizontal_text_turned_a_quarter_the_other_way(
     // a point (x, y) of the flat shape lands at (y, fw - 1 - x) when turned counter-clockwise
     let expected: BTreeSet<_> = flat.iter().map(|&(x, y)| (y, fw - 1 - x)).collect();
     let common = expected.intersection(&turned).count();
-    assert!(common * 100 >= expected.len() * 93, "{common} of {} pixels agree", expected.len());
+    assert!(
+        common * 100 >= expected.len() * 93,
+        "{common} of {} pixels agree",
+        expected.len()
+    );
 }
 
 #[test]
 fn counter_clockwise_text_climbs_from_its_start_and_its_letters_face_left() {
     let set = ink(&run("Hi", TextOrient::SidewaysCcw, 20.0, 120.0, 40.0));
-    assert!(set.iter().all(|&(x, y)| (20..=60).contains(&x) && y <= 120), "inside the column, above the start");
-    let (min_x, max_x) = (set.iter().map(|p| p.0).min().unwrap(), set.iter().map(|p| p.0).max().unwrap());
-    assert!(min_x < 20 + 12, "capitals reach toward the left edge: {min_x}");
+    assert!(
+        set.iter().all(|&(x, y)| (20..=60).contains(&x) && y <= 120),
+        "inside the column, above the start"
+    );
+    let (min_x, max_x) = (
+        set.iter().map(|p| p.0).min().unwrap(),
+        set.iter().map(|p| p.0).max().unwrap(),
+    );
+    assert!(
+        min_x < 20 + 12,
+        "capitals reach toward the left edge: {min_x}"
+    );
     assert!(max_x - min_x >= 12);
-    let (min_y, max_y) = (set.iter().map(|p| p.1).min().unwrap(), set.iter().map(|p| p.1).max().unwrap());
+    let (min_y, max_y) = (
+        set.iter().map(|p| p.1).min().unwrap(),
+        set.iter().map(|p| p.1).max().unwrap(),
+    );
     assert!(max_y > 120 - 6, "the H starts right at the start point");
     assert!(min_y < 120 - 20, "and the text climbs");
 }
@@ -130,11 +182,24 @@ fn counter_clockwise_text_climbs_from_its_start_and_its_letters_face_left() {
 fn combined_characters_are_squeezed_into_one_em_and_centred_in_the_column() {
     let wide = ink(&run("2026", TextOrient::Horizontal, 10.0, 10.0, 0.0));
     let (_, wide_w, _) = normalized(&wide);
-    assert!(wide_w > 40, "four digits are wider than an em on a line: {wide_w}");
+    assert!(
+        wide_w > 40,
+        "four digits are wider than an em on a line: {wide_w}"
+    );
     let set = ink(&run("2026", TextOrient::Combined, 20.0, 20.0, 40.0));
-    let (left, right) = (set.iter().map(|p| p.0).min().unwrap(), set.iter().map(|p| p.0).max().unwrap());
-    let (top, bottom) = (set.iter().map(|p| p.1).min().unwrap(), set.iter().map(|p| p.1).max().unwrap());
-    assert!(right - left < 24, "within one em (24px) across: {}", right - left + 1);
+    let (left, right) = (
+        set.iter().map(|p| p.0).min().unwrap(),
+        set.iter().map(|p| p.0).max().unwrap(),
+    );
+    let (top, bottom) = (
+        set.iter().map(|p| p.1).min().unwrap(),
+        set.iter().map(|p| p.1).max().unwrap(),
+    );
+    assert!(
+        right - left < 24,
+        "within one em (24px) across: {}",
+        right - left + 1
+    );
     // squeezed sideways only: the digits keep their height
     let flat_height = {
         let (_, _, h) = normalized(&wide);
@@ -145,9 +210,15 @@ fn combined_characters_are_squeezed_into_one_em_and_centred_in_the_column() {
         "as tall as written flat ({flat_height}), not shrunk to fit: {}",
         bottom - top + 1
     );
-    assert!(top >= 20 && bottom <= 20 + 24, "within the one-em cell down the page: {top}..{bottom}");
+    assert!(
+        top >= 20 && bottom <= 20 + 24,
+        "within the one-em cell down the page: {top}..{bottom}"
+    );
     let middle = (left + right) as f64 / 2.0;
-    assert!((middle - 40.0).abs() <= 3.0, "centred in the 40px column that starts at 20: {middle}");
+    assert!(
+        (middle - 40.0).abs() <= 3.0,
+        "centred in the 40px column that starts at 20: {middle}"
+    );
     // a run that already fits is not shrunk: one digit is narrower than an em
     let one = ink(&run("5", TextOrient::Combined, 20.0, 20.0, 40.0));
     let flat = ink(&run("5", TextOrient::Horizontal, 10.0, 10.0, 0.0));
@@ -212,10 +283,26 @@ fn bold_and_italic_in_a_face_that_exists_in_regular_only_are_made_by_smearing_an
         })
     };
     for text in ["\u{65e5}", "\u{928}\u{92e}", "\u{e2a}\u{e27}", "\u{1200}"] {
-        let (regular, bold, italic) = (draw(text, false, false), draw(text, true, false), draw(text, false, true));
-        assert!(bold.len() > regular.len() + 20, "{text:?}: {} vs {}", bold.len(), regular.len());
-        let width = |s: &BTreeSet<(i64, i64)>| s.iter().map(|p| p.0).max().unwrap() - s.iter().map(|p| p.0).min().unwrap();
-        assert!(width(&italic) > width(&regular), "{text:?}: {} vs {}", width(&italic), width(&regular));
+        let (regular, bold, italic) = (
+            draw(text, false, false),
+            draw(text, true, false),
+            draw(text, false, true),
+        );
+        assert!(
+            bold.len() > regular.len() + 20,
+            "{text:?}: {} vs {}",
+            bold.len(),
+            regular.len()
+        );
+        let width = |s: &BTreeSet<(i64, i64)>| {
+            s.iter().map(|p| p.0).max().unwrap() - s.iter().map(|p| p.0).min().unwrap()
+        };
+        assert!(
+            width(&italic) > width(&regular),
+            "{text:?}: {} vs {}",
+            width(&italic),
+            width(&regular)
+        );
         // the lean is at the top: the highest rows move right more than the lowest
         let top = |s: &BTreeSet<(i64, i64)>| {
             let y = s.iter().map(|p| p.1).min().unwrap();

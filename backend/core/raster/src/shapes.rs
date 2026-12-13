@@ -314,7 +314,14 @@ impl Canvas<'_> {
 
     /// A conic gradient, evaluated per pixel into a picture the shape is then filled from
     /// (the rasterizer has no sweep shader). Pictures past 4096 pixels a side are skipped.
-    fn conic(&mut self, rect: Rect, path: &sk::Path, gradient: &Gradient, (from, cx, cy): (f64, f64, f64), clip: Clip) {
+    fn conic(
+        &mut self,
+        rect: Rect,
+        path: &sk::Path,
+        gradient: &Gradient,
+        (from, cx, cy): (f64, f64, f64),
+        clip: Clip,
+    ) {
         let (w, h) = (rect.width.ceil() as u32, rect.height.ceil() as u32);
         if w == 0 || h == 0 || w > 4096 || h > 4096 {
             return;
@@ -327,7 +334,14 @@ impl Canvas<'_> {
         };
         let (ox, oy) = (rect.width * cx, rect.height * cy);
         let from = from.to_radians();
-        let premultiplied = |c: sk::Color| [c.red() * c.alpha(), c.green() * c.alpha(), c.blue() * c.alpha(), c.alpha()];
+        let premultiplied = |c: sk::Color| {
+            [
+                c.red() * c.alpha(),
+                c.green() * c.alpha(),
+                c.blue() * c.alpha(),
+                c.alpha(),
+            ]
+        };
         let width = picture.width() as usize;
         for (i, pixel) in picture.data_mut().chunks_exact_mut(4).enumerate() {
             let (px, py) = ((i % width) as f64 + 0.5 - ox, (i / width) as f64 + 0.5 - oy);
@@ -340,7 +354,11 @@ impl Canvas<'_> {
                 premultiplied(stops[stops.len() - 1].1)
             } else {
                 let ((p0, c0), (p1, c1)) = (stops[at - 1], stops[at]);
-                let t = if p1 > p0 { (turn - p0) / (p1 - p0) } else { 1.0 };
+                let t = if p1 > p0 {
+                    (turn - p0) / (p1 - p0)
+                } else {
+                    1.0
+                };
                 let (a, b) = (premultiplied(c0), premultiplied(c1));
                 [0, 1, 2, 3].map(|k| a[k] + (b[k] - a[k]) * t)
             };
@@ -355,9 +373,19 @@ impl Canvas<'_> {
             1.0,
             sk::Transform::from_translate(rect.x as f32, rect.y as f32),
         );
-        let paint = sk::Paint { shader: pattern, anti_alias: true, ..sk::Paint::default() };
+        let paint = sk::Paint {
+            shader: pattern,
+            anti_alias: true,
+            ..sk::Paint::default()
+        };
         self.with(clip, |pm, mask| {
-            pm.fill_path(path, &paint, sk::FillRule::Winding, sk::Transform::identity(), mask)
+            pm.fill_path(
+                path,
+                &paint,
+                sk::FillRule::Winding,
+                sk::Transform::identity(),
+                mask,
+            )
         });
     }
 
@@ -472,7 +500,12 @@ impl Canvas<'_> {
 
 /// Stops with every position resolved to `0..=1` along a line of `length` px.
 fn stops(gradient: &Gradient, length: f64) -> Option<Vec<sk::GradientStop>> {
-    Some(resolved_stops(gradient, length)?.into_iter().map(|(p, c)| sk::GradientStop::new(p, c)).collect())
+    Some(
+        resolved_stops(gradient, length)?
+            .into_iter()
+            .map(|(p, c)| sk::GradientStop::new(p, c))
+            .collect(),
+    )
 }
 
 fn resolved_stops(gradient: &Gradient, length: f64) -> Option<Vec<(f32, sk::Color)>> {
@@ -520,9 +553,7 @@ fn resolved_stops(gradient: &Gradient, length: f64) -> Option<Vec<(f32, sk::Colo
         .stops
         .iter()
         .zip(at)
-        .map(|(s, p)| {
-            Some((p?.clamp(0.0, 1.0) as f32, color(s.color)?))
-        })
+        .map(|(s, p)| Some((p?.clamp(0.0, 1.0) as f32, color(s.color)?)))
         .collect()
 }
 

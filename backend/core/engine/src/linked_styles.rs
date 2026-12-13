@@ -355,7 +355,10 @@ mod tests {
             .collect();
         let sheets = fetch(&html, &format!("{origin}/"), &allow_all);
         assert_eq!(sheets.len(), 20);
-        assert!(sheets.contains_key("/s19.css"), "the 20th link is fetched too");
+        assert!(
+            sheets.contains_key("/s19.css"),
+            "the 20th link is fetched too"
+        );
     }
 
     #[test]

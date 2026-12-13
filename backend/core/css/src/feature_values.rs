@@ -44,14 +44,19 @@ impl FeatureValues {
     /// they come to for the shaper (`-blueice-alternates`). A name nobody defined contributes
     /// nothing.
     pub fn resolve(&self, style: &mut ComputedStyle) {
-        let Some(Value::Unparsed(tokens)) = style.other.get("font-variant-alternates").cloned() else {
+        let Some(Value::Unparsed(tokens)) = style.other.get("font-variant-alternates").cloned()
+        else {
             style.other.remove("-blueice-alternates");
             return;
         };
         let families = style.font_family.clone().unwrap_or_default();
         let defs = families
             .split(',')
-            .map(|f| f.trim().trim_matches(|c| c == '"' || c == '\'').to_ascii_lowercase())
+            .map(|f| {
+                f.trim()
+                    .trim_matches(|c| c == '"' || c == '\'')
+                    .to_ascii_lowercase()
+            })
             .find_map(|f| self.families.get(&f));
         let Some(defs) = defs else {
             style.other.remove("-blueice-alternates");
@@ -84,7 +89,9 @@ impl FeatureValues {
             if let Some(kind) = kind {
                 for token in &tokens[i + 2..end] {
                     let Token::Ident(name) = token else { continue };
-                    let Some(values) = defs.get(&(kind, name.clone())) else { continue };
+                    let Some(values) = defs.get(&(kind, name.clone())) else {
+                        continue;
+                    };
                     push_settings(kind, values, &mut settings);
                 }
             }
@@ -102,7 +109,10 @@ impl FeatureValues {
             }
             text.push_str(&format!("\"{}\" {value}", String::from_utf8_lossy(tag)));
         }
-        style.other.insert("-blueice-alternates".to_string(), Value::Unparsed(tokenize(&text)));
+        style.other.insert(
+            "-blueice-alternates".to_string(),
+            Value::Unparsed(tokenize(&text)),
+        );
     }
 }
 
@@ -149,7 +159,10 @@ fn push_settings(kind: Kind, values: &[u32], out: &mut Vec<([u8; 4], u32)>) {
         Kind::CharacterVariant => {
             if let Some(&n) = values.first() {
                 if (1..=99).contains(&n) {
-                    out.push((tag(format!("cv{n:02}")), values.get(1).copied().unwrap_or(1)));
+                    out.push((
+                        tag(format!("cv{n:02}")),
+                        values.get(1).copied().unwrap_or(1),
+                    ));
                 }
             }
         }
@@ -171,7 +184,10 @@ pub fn font_feature_values(css: &str) -> FeatureValues {
             i += 1;
             continue;
         }
-        let Some(open) = tokens[i..].iter().position(|t| matches!(t, Token::LeftBrace)) else {
+        let Some(open) = tokens[i..]
+            .iter()
+            .position(|t| matches!(t, Token::LeftBrace))
+        else {
             break;
         };
         let open = i + open;
@@ -229,8 +245,19 @@ fn prelude_families(tokens: &[Token]) -> Option<Vec<String>> {
         if lower.is_empty()
             || matches!(
                 lower.as_str(),
-                "serif" | "sans-serif" | "monospace" | "cursive" | "fantasy" | "system-ui" | "emoji" | "math"
-                    | "fangsong" | "ui-serif" | "ui-sans-serif" | "ui-monospace" | "ui-rounded"
+                "serif"
+                    | "sans-serif"
+                    | "monospace"
+                    | "cursive"
+                    | "fantasy"
+                    | "system-ui"
+                    | "emoji"
+                    | "math"
+                    | "fangsong"
+                    | "ui-serif"
+                    | "ui-sans-serif"
+                    | "ui-monospace"
+                    | "ui-rounded"
             )
         {
             return None;
@@ -249,7 +276,10 @@ fn block_definitions(tokens: &[Token]) -> HashMap<(Kind, String), Vec<u32>> {
             i += 1;
             continue;
         };
-        let Some(open) = tokens[i..].iter().position(|t| matches!(t, Token::LeftBrace)) else {
+        let Some(open) = tokens[i..]
+            .iter()
+            .position(|t| matches!(t, Token::LeftBrace))
+        else {
             break;
         };
         let open = i + open;
@@ -269,13 +299,20 @@ fn block_definitions(tokens: &[Token]) -> HashMap<(Kind, String), Vec<u32>> {
                 let Some(colon) = declaration.iter().position(|t| matches!(t, Token::Colon)) else {
                     continue;
                 };
-                let names: Vec<&Token> = declaration[..colon].iter().filter(|t| !matches!(t, Token::Whitespace)).collect();
-                let [Token::Ident(feature_name)] = names.as_slice() else { continue };
+                let names: Vec<&Token> = declaration[..colon]
+                    .iter()
+                    .filter(|t| !matches!(t, Token::Whitespace))
+                    .collect();
+                let [Token::Ident(feature_name)] = names.as_slice() else {
+                    continue;
+                };
                 let mut numbers = Vec::new();
                 let mut valid = true;
                 for t in &declaration[colon + 1..] {
                     match t {
-                        Token::Number(n) if *n >= 0.0 && n.fract() == 0.0 => numbers.push(*n as u32),
+                        Token::Number(n) if *n >= 0.0 && n.fract() == 0.0 => {
+                            numbers.push(*n as u32)
+                        }
                         Token::Whitespace => {}
                         _ => valid = false,
                     }
@@ -302,7 +339,10 @@ mod tests {
     fn style(family: &str, alternates: &str) -> ComputedStyle {
         let mut style = ComputedStyle::initial();
         style.font_family = Some(family.to_string());
-        style.other.insert("font-variant-alternates".into(), Value::Unparsed(tokenize(alternates)));
+        style.other.insert(
+            "font-variant-alternates".into(),
+            Value::Unparsed(tokenize(alternates)),
+        );
         style
     }
 
@@ -324,28 +364,60 @@ mod tests {
 
     #[test]
     fn names_resolve_to_the_features_the_spec_gives_them() {
-        assert_eq!(resolved(CSS, "Noble Script", "swash(flowing)"), [("swsh".to_string(), 2), ("cswh".to_string(), 2)]);
-        assert_eq!(resolved(CSS, "Noble Script", "stylistic(fancy)"), [("salt".to_string(), 3)]);
-        assert_eq!(resolved(CSS, "Noble Script", "styleset(nice-style)"), [("ss12".to_string(), 1)]);
+        assert_eq!(
+            resolved(CSS, "Noble Script", "swash(flowing)"),
+            [("swsh".to_string(), 2), ("cswh".to_string(), 2)]
+        );
+        assert_eq!(
+            resolved(CSS, "Noble Script", "stylistic(fancy)"),
+            [("salt".to_string(), 3)]
+        );
+        assert_eq!(
+            resolved(CSS, "Noble Script", "styleset(nice-style)"),
+            [("ss12".to_string(), 1)]
+        );
         assert_eq!(
             resolved(CSS, "Noble Script", "styleset(double, nice-style)"),
-            [("ss01".to_string(), 1), ("ss02".to_string(), 1), ("ss03".to_string(), 1), ("ss12".to_string(), 1)]
+            [
+                ("ss01".to_string(), 1),
+                ("ss02".to_string(), 1),
+                ("ss03".to_string(), 1),
+                ("ss12".to_string(), 1)
+            ]
         );
         // one value is the feature; two are the feature and its value
-        assert_eq!(resolved(CSS, "Noble Script", "character-variant(alt-a)"), [("cv01".to_string(), 1)]);
-        assert_eq!(resolved(CSS, "Noble Script", "character-variant(alt-b)"), [("cv02".to_string(), 3)]);
-        assert_eq!(resolved(CSS, "Noble Script", "ornaments(bullet) annotation(circled)"), [("ornm".to_string(), 4), ("nalt".to_string(), 1)]);
+        assert_eq!(
+            resolved(CSS, "Noble Script", "character-variant(alt-a)"),
+            [("cv01".to_string(), 1)]
+        );
+        assert_eq!(
+            resolved(CSS, "Noble Script", "character-variant(alt-b)"),
+            [("cv02".to_string(), 3)]
+        );
+        assert_eq!(
+            resolved(CSS, "Noble Script", "ornaments(bullet) annotation(circled)"),
+            [("ornm".to_string(), 4), ("nalt".to_string(), 1)]
+        );
         // historical-forms needs no name
-        assert_eq!(resolved(CSS, "Noble Script", "historical-forms"), [("hist".to_string(), 1)]);
+        assert_eq!(
+            resolved(CSS, "Noble Script", "historical-forms"),
+            [("hist".to_string(), 1)]
+        );
     }
 
     #[test]
     fn a_name_nobody_defined_a_family_that_has_none_and_wrong_case_do_nothing() {
         assert!(resolved(CSS, "Noble Script", "swash(unknown)").is_empty());
-        assert!(resolved(CSS, "Noble Script", "swash(FLOWING)").is_empty(), "names are case-sensitive");
+        assert!(
+            resolved(CSS, "Noble Script", "swash(FLOWING)").is_empty(),
+            "names are case-sensitive"
+        );
         assert!(resolved(CSS, "Other Family", "swash(flowing)").is_empty());
         // the family is matched without regard to case, and the first family that has values is used
-        assert_eq!(resolved(CSS, "Fallback, \"noble script\"", "stylistic(fancy)"), [("salt".to_string(), 3)]);
+        assert_eq!(
+            resolved(CSS, "Fallback, \"noble script\"", "stylistic(fancy)"),
+            [("salt".to_string(), 3)]
+        );
         // a number is not a name
         assert!(resolved(CSS, "Noble Script", "stylistic(2)").is_empty());
     }
@@ -353,8 +425,14 @@ mod tests {
     #[test]
     fn rules_for_the_same_family_merge_and_the_last_definition_wins() {
         let css = "@font-feature-values A { @swash { s: 1; } } @font-feature-values a, B { @swash { s: 2; t: 5; } }";
-        assert_eq!(resolved(css, "A", "swash(s)"), [("swsh".to_string(), 2), ("cswh".to_string(), 2)]);
-        assert_eq!(resolved(css, "b", "swash(t)"), [("swsh".to_string(), 5), ("cswh".to_string(), 5)]);
+        assert_eq!(
+            resolved(css, "A", "swash(s)"),
+            [("swsh".to_string(), 2), ("cswh".to_string(), 2)]
+        );
+        assert_eq!(
+            resolved(css, "b", "swash(t)"),
+            [("swsh".to_string(), 5), ("cswh".to_string(), 5)]
+        );
     }
 
     #[test]
@@ -363,9 +441,17 @@ mod tests {
         assert!(font_feature_values("@font-feature-values serif { @swash { s: 1; } }").is_empty());
         // a declaration with too many values, a negative or fractional one, and an unknown block
         let css = "@font-feature-values F { @character-variant { a: 1 2 3; b: 2; } @swash { c: -1; d: 1.5; e: 2; } @bogus { f: 1; } }";
-        assert_eq!(resolved(css, "F", "character-variant(a)"), Vec::<(String, u32)>::new());
-        assert_eq!(resolved(css, "F", "character-variant(b)"), [("cv02".to_string(), 1)]);
-        assert!(resolved(css, "F", "swash(c)").is_empty() && resolved(css, "F", "swash(d)").is_empty());
+        assert_eq!(
+            resolved(css, "F", "character-variant(a)"),
+            Vec::<(String, u32)>::new()
+        );
+        assert_eq!(
+            resolved(css, "F", "character-variant(b)"),
+            [("cv02".to_string(), 1)]
+        );
+        assert!(
+            resolved(css, "F", "swash(c)").is_empty() && resolved(css, "F", "swash(d)").is_empty()
+        );
         assert_eq!(resolved(css, "F", "swash(e)").len(), 2);
     }
 
@@ -374,6 +460,9 @@ mod tests {
         let css = "@font-feature-values F { @styleset { big: 100; zero: 0; ok: 99; } }";
         assert!(resolved(css, "F", "styleset(big)").is_empty());
         assert!(resolved(css, "F", "styleset(zero)").is_empty());
-        assert_eq!(resolved(css, "F", "styleset(ok)"), [("ss99".to_string(), 1)]);
+        assert_eq!(
+            resolved(css, "F", "styleset(ok)"),
+            [("ss99".to_string(), 1)]
+        );
     }
 }

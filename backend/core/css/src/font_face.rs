@@ -157,7 +157,9 @@ fn scan(text: &str, out: &mut Vec<FontFaceRule>, depth: usize) {
     }
     for (prelude, body) in items(text) {
         let Some(body) = body else { continue };
-        let Some(rest) = prelude.strip_prefix('@') else { continue };
+        let Some(rest) = prelude.strip_prefix('@') else {
+            continue;
+        };
         let name_end = rest
             .find(|c: char| c.is_whitespace() || c == '(')
             .unwrap_or(rest.len());
@@ -272,7 +274,11 @@ fn parse_sources(value: &str) -> Vec<FontSource> {
         .filter_map(|entry| {
             let Some(url) = call_args(entry, "url") else {
                 let name = unquote(call_args(entry, "local")?);
-                return (!name.is_empty()).then_some(FontSource { url: String::new(), local: Some(name), format: None });
+                return (!name.is_empty()).then_some(FontSource {
+                    url: String::new(),
+                    local: Some(name),
+                    format: None,
+                });
             };
             Some(FontSource {
                 url: unquote(url),
@@ -295,7 +301,12 @@ pub struct FaceDescriptors {
     pub unicode_ranges: Vec<(u32, u32)>,
 }
 
-pub fn face_descriptors(weight: &str, style: &str, stretch: &str, unicode_range: &str) -> FaceDescriptors {
+pub fn face_descriptors(
+    weight: &str,
+    style: &str,
+    stretch: &str,
+    unicode_range: &str,
+) -> FaceDescriptors {
     let (weight_min, weight_max) = parse_weight(weight);
     let (stretch_min, stretch_max) = parse_stretch(stretch);
     let style = style.trim().to_ascii_lowercase();
@@ -331,7 +342,10 @@ fn parse_weight(value: &str) -> (u16, u16) {
         .filter_map(|word| match word.to_ascii_lowercase().as_str() {
             "normal" => Some(400),
             "bold" => Some(700),
-            other => other.parse::<f64>().ok().map(|n| n.clamp(1.0, 1000.0) as u16),
+            other => other
+                .parse::<f64>()
+                .ok()
+                .map(|n| n.clamp(1.0, 1000.0) as u16),
         })
         .collect();
     match numbers.as_slice() {
@@ -374,9 +388,14 @@ fn parse_ranges(value: &str) -> Vec<(u32, u32)> {
         .into_iter()
         .filter_map(|item| {
             let item = item.trim();
-            let hex = item.strip_prefix("U+").or_else(|| item.strip_prefix("u+"))?;
+            let hex = item
+                .strip_prefix("U+")
+                .or_else(|| item.strip_prefix("u+"))?;
             if let Some((a, b)) = hex.split_once('-') {
-                Some((u32::from_str_radix(a, 16).ok()?, u32::from_str_radix(b, 16).ok()?))
+                Some((
+                    u32::from_str_radix(a, 16).ok()?,
+                    u32::from_str_radix(b, 16).ok()?,
+                ))
             } else if hex.contains('?') {
                 let low = u32::from_str_radix(&hex.replace('?', "0"), 16).ok()?;
                 let high = u32::from_str_radix(&hex.replace('?', "F"), 16).ok()?;
@@ -399,7 +418,9 @@ fn parse_face(body: &str) -> Option<FontFaceRule> {
     let mut unicode_ranges = Vec::new();
     let mut size_adjust: u16 = 1000;
     for declaration in split_top(body, ';') {
-        let Some((name, value)) = declaration.split_once(':') else { continue };
+        let Some((name, value)) = declaration.split_once(':') else {
+            continue;
+        };
         let value = value.trim();
         match name.trim().to_ascii_lowercase().as_str() {
             "font-family" => {

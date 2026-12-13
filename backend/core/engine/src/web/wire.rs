@@ -26,7 +26,10 @@ const MAX_FRAME: usize = 512 * 1024 * 1024;
 /// Sends one message.
 pub(crate) fn write_frame(out: &mut impl Write, payload: &[u8]) -> io::Result<()> {
     if payload.len() > MAX_FRAME {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "message too large"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "message too large",
+        ));
     }
     out.write_all(&(payload.len() as u32).to_le_bytes())?;
     out.write_all(payload)?;
@@ -43,7 +46,10 @@ pub(crate) fn read_frame(input: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
     }
     let len = u32::from_le_bytes(len) as usize;
     if len > MAX_FRAME {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "message too large"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "message too large",
+        ));
     }
     let mut payload = vec![0u8; len];
     input.read_exact(&mut payload)?;
@@ -161,16 +167,20 @@ impl<'a> Dec<'a> {
         }
     }
     fn u32(&mut self) -> Option<u32> {
-        self.take(4).map(|b| u32::from_le_bytes(b.try_into().expect("four")))
+        self.take(4)
+            .map(|b| u32::from_le_bytes(b.try_into().expect("four")))
     }
     fn u64(&mut self) -> Option<u64> {
-        self.take(8).map(|b| u64::from_le_bytes(b.try_into().expect("eight")))
+        self.take(8)
+            .map(|b| u64::from_le_bytes(b.try_into().expect("eight")))
     }
     fn i32(&mut self) -> Option<i32> {
-        self.take(4).map(|b| i32::from_le_bytes(b.try_into().expect("four")))
+        self.take(4)
+            .map(|b| i32::from_le_bytes(b.try_into().expect("four")))
     }
     fn f64(&mut self) -> Option<f64> {
-        self.take(8).map(|b| f64::from_le_bytes(b.try_into().expect("eight")))
+        self.take(8)
+            .map(|b| f64::from_le_bytes(b.try_into().expect("eight")))
     }
     /// A count that cannot exceed what is left, so corrupt input never reserves
     /// more than it holds.
@@ -215,7 +225,9 @@ impl<'a> Dec<'a> {
         let natural = (self.f64()?, self.f64()?);
         let rgba = self.bytes()?;
         // The pixel buffer must be exactly the picture it claims to be.
-        let wanted = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+        let wanted = (width as usize)
+            .checked_mul(height as usize)?
+            .checked_mul(4)?;
         (rgba.len() == wanted).then(|| RasterImage::new(width, height, rgba).with_natural(natural))
     }
 }
@@ -401,7 +413,17 @@ fn get_font(d: &mut Dec) -> Option<crate::fonts::ScriptFont> {
     for _ in 0..m {
         ranges.push((d.u32()?, d.u32()?));
     }
-    Some(crate::fonts::ScriptFont { family, weight_min, weight_max, italic, slant, stretch_min, stretch_max, ranges, bytes: d.bytes()? })
+    Some(crate::fonts::ScriptFont {
+        family,
+        weight_min,
+        weight_max,
+        italic,
+        slant,
+        stretch_min,
+        stretch_max,
+        ranges,
+        bytes: d.bytes()?,
+    })
 }
 
 impl ToChild {
@@ -568,7 +590,10 @@ pub(crate) enum FromChild {
     Query(Query),
     /// The document as it is now, and what changed in it since the page last
     /// had it (a change journal), so the page can restyle incrementally.
-    Doc { doc: Vec<u8>, changes: Vec<u8> },
+    Doc {
+        doc: Vec<u8>,
+        changes: Vec<u8>,
+    },
 }
 
 impl FromChild {
@@ -762,8 +787,12 @@ mod tests {
     use super::*;
 
     fn picture(w: u32, h: u32, seed: u8) -> Arc<RasterImage> {
-        let rgba = (0..w * h * 4).map(|i| (i as u8).wrapping_add(seed)).collect();
-        Arc::new(RasterImage::new(w, h, rgba).with_natural((f64::from(w) / 2.0, f64::from(h) / 2.0)))
+        let rgba = (0..w * h * 4)
+            .map(|i| (i as u8).wrapping_add(seed))
+            .collect();
+        Arc::new(
+            RasterImage::new(w, h, rgba).with_natural((f64::from(w) / 2.0, f64::from(h) / 2.0)),
+        )
     }
 
     fn same_picture(a: &RasterImage, b: &RasterImage) -> bool {
@@ -843,10 +872,20 @@ mod tests {
             ToChild::Doc(vec![]),
             ToChild::FetchDoc,
             ToChild::Fonts(vec![crate::fonts::ScriptFont {
-                family: "x".into(), weight_min: 400, weight_max: 700, italic: false, slant: None, stretch_min: 750, stretch_max: 1250,
-                ranges: vec![(1, 2)], bytes: vec![9, 8, 7],
+                family: "x".into(),
+                weight_min: 400,
+                weight_max: 700,
+                italic: false,
+                slant: None,
+                stretch_min: 750,
+                stretch_max: 1250,
+                ranges: vec![(1, 2)],
+                bytes: vec![9, 8, 7],
             }]),
-            ToChild::Sheets(vec![("https://e.test/a.css".into(), "p { color: red }".into())]),
+            ToChild::Sheets(vec![(
+                "https://e.test/a.css".into(),
+                "p { color: red }".into(),
+            )]),
             ToChild::Answer(AnswerWire(Answer::Text(Some("block".into())))),
             ToChild::Answer(AnswerWire(Answer::Text(None))),
             ToChild::Answer(AnswerWire(Answer::Image(Some(picture(3, 2, 9))))),
@@ -868,9 +907,16 @@ mod tests {
         }
         for message in messages {
             let bytes = message.encode();
-            assert_eq!(ToChild::decode(&bytes), Some(message.clone()), "{message:?}");
+            assert_eq!(
+                ToChild::decode(&bytes),
+                Some(message.clone()),
+                "{message:?}"
+            );
             for cut in 0..bytes.len() {
-                assert!(ToChild::decode(&bytes[..cut]).is_none(), "{message:?} cut at {cut}");
+                assert!(
+                    ToChild::decode(&bytes[..cut]).is_none(),
+                    "{message:?} cut at {cut}"
+                );
             }
             let mut longer = bytes.clone();
             longer.push(0);
@@ -923,17 +969,21 @@ mod tests {
             clock_ms: 99,
             console: vec!["[log] hi".into(), "[error] 失敗".into()],
         };
-        let back = match FromChild::decode(&FromChild::Done(Box::new(done.clone())).encode()).unwrap() {
-            FromChild::Done(back) => back,
-            other => panic!("{other:?}"),
-        };
+        let back =
+            match FromChild::decode(&FromChild::Done(Box::new(done.clone())).encode()).unwrap() {
+                FromChild::Done(back) => back,
+                other => panic!("{other:?}"),
+            };
         assert_eq!(back.dirty, done.dirty);
         assert_eq!(back.navigations, done.navigations);
         assert_eq!(back.script_requests, done.script_requests);
         assert_eq!(back.url, done.url);
         assert_eq!(back.net_jobs, done.net_jobs);
         assert_eq!(back.scroll_to, Some(1234.5));
-        let none = ChildDone { scroll_to: None, ..done.clone() };
+        let none = ChildDone {
+            scroll_to: None,
+            ..done.clone()
+        };
         match FromChild::decode(&FromChild::Done(Box::new(none)).encode()).unwrap() {
             FromChild::Done(back) => assert_eq!(back.scroll_to, None),
             other => panic!("{other:?}"),
@@ -945,9 +995,23 @@ mod tests {
         assert!(same_picture(&back.canvases[0].1, &done.canvases[0].1));
         assert_eq!(back.loaded_images[0].0, "img.png");
         let font = &back.loaded_fonts[0];
-        assert_eq!((font.family.as_str(), font.weight_min, font.weight_max, font.italic), ("Dyn", 300, 700, true));
-        assert_eq!((font.ranges.clone(), font.bytes.clone()), (vec![(0x41, 0x5a), (0x61, 0x61)], vec![1, 2, 3, 4, 5]));
-        assert!(same_picture(&back.loaded_images[0].1, &done.loaded_images[0].1));
+        assert_eq!(
+            (
+                font.family.as_str(),
+                font.weight_min,
+                font.weight_max,
+                font.italic
+            ),
+            ("Dyn", 300, 700, true)
+        );
+        assert_eq!(
+            (font.ranges.clone(), font.bytes.clone()),
+            (vec![(0x41, 0x5a), (0x61, 0x61)], vec![1, 2, 3, 4, 5])
+        );
+        assert!(same_picture(
+            &back.loaded_images[0].1,
+            &done.loaded_images[0].1
+        ));
 
         for message in [
             FromChild::Ready,
@@ -966,7 +1030,10 @@ mod tests {
             let bytes = message.encode();
             assert!(FromChild::decode(&bytes).is_some(), "{message:?}");
             for cut in 0..bytes.len() {
-                assert!(FromChild::decode(&bytes[..cut]).is_none(), "{message:?} cut at {cut}");
+                assert!(
+                    FromChild::decode(&bytes[..cut]).is_none(),
+                    "{message:?} cut at {cut}"
+                );
             }
         }
     }

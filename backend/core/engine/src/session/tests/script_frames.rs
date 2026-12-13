@@ -149,7 +149,10 @@ fn a_scroll_made_by_page_script_is_one_frame_and_the_same_position_in_the_repres
         panic!("expected Representation, got {reply:?}");
     };
     assert_eq!(snapshot.generation, generation, "same render pass");
-    assert_eq!(snapshot.scroll_y, 500.0, "the position the script scrolled to");
+    assert_eq!(
+        snapshot.scroll_y, 500.0,
+        "the position the script scrolled to"
+    );
 
     blueice_ipc::write_client_message(&mut client, &ClientMessage::Shutdown).unwrap();
     let dir = handle.join().unwrap();

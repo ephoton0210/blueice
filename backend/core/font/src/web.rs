@@ -76,7 +76,11 @@ struct FaceEntry {
 
 impl Member {
     fn covers(&self, c: char) -> bool {
-        self.ranges.is_empty() || self.ranges.iter().any(|&(lo, hi)| lo <= c as u32 && c as u32 <= hi)
+        self.ranges.is_empty()
+            || self
+                .ranges
+                .iter()
+                .any(|&(lo, hi)| lo <= c as u32 && c as u32 <= hi)
     }
 }
 
@@ -116,7 +120,9 @@ pub fn register(bytes: &[u8]) -> Option<WebFontId> {
     if bytes.is_empty() || bytes.len() > MAX_FONT_BYTES {
         return None;
     }
-    std::panic::catch_unwind(|| register_unguarded(bytes, true)).ok().flatten()
+    std::panic::catch_unwind(|| register_unguarded(bytes, true))
+        .ok()
+        .flatten()
 }
 
 /// [`register`] for a font file of the operating system itself, which may be larger than a page's
@@ -125,7 +131,9 @@ pub(crate) fn register_system(bytes: &[u8]) -> Option<WebFontId> {
     if bytes.is_empty() || bytes.len() > MAX_SYSTEM_FONT_BYTES {
         return None;
     }
-    std::panic::catch_unwind(|| register_unguarded(bytes, false)).ok().flatten()
+    std::panic::catch_unwind(|| register_unguarded(bytes, false))
+        .ok()
+        .flatten()
 }
 
 /// The largest system font file taken.
@@ -159,8 +167,18 @@ fn register_unguarded(bytes: &[u8], page: bool) -> Option<WebFontId> {
         return None;
     }
     let face = u32::try_from(known.faces.len()).ok()?;
-    known.faces.push(FaceEntry { font: Box::leak(Box::new(font)), variable, bytes: file, adjust: 1.0, page });
-    let members = vec![Member { face, ranges: Vec::new(), var: Variation::NONE }];
+    known.faces.push(FaceEntry {
+        font: Box::leak(Box::new(font)),
+        variable,
+        bytes: file,
+        adjust: 1.0,
+        page,
+    });
+    let members = vec![Member {
+        face,
+        ranges: Vec::new(),
+        var: Variation::NONE,
+    }];
     let id = u32::try_from(known.sets.len()).ok()?;
     known.sets.push(members.clone());
     known.by_members.insert(members, id);
@@ -177,7 +195,10 @@ const MAX_SETS: usize = 4096;
 /// covers, none meaning all. Equal sets are one set; a set of one member with no range is that
 /// member's own id. `None` for no members or past the bound.
 pub fn register_set(members: &[(WebFontId, Vec<(u32, u32)>)]) -> Option<WebFontId> {
-    let varied: Vec<_> = members.iter().map(|(id, r)| (*id, r.clone(), Variation::NONE)).collect();
+    let varied: Vec<_> = members
+        .iter()
+        .map(|(id, r)| (*id, r.clone(), Variation::NONE))
+        .collect();
     register_set_varied(&varied)
 }
 
@@ -202,11 +223,7 @@ pub fn register_set_varied(members: &[VariedMember]) -> Option<WebFontId> {
     }
     if let [only] = resolved.as_slice() {
         if only.ranges.is_empty() && only.var.is_none() {
-            return known
-                .by_members
-                .get(&resolved)
-                .copied()
-                .map(WebFontId);
+            return known.by_members.get(&resolved).copied().map(WebFontId);
         }
     }
     if let Some(&id) = known.by_members.get(&resolved) {
@@ -251,7 +268,9 @@ const MAX_INSTANCES: usize = 512;
 
 /// The driven axes of a registered face (`id` being a face or a set: the first member's face).
 pub fn axes_of(id: WebFontId) -> Vec<Axis> {
-    let Ok(known) = registry().lock() else { return Vec::new() };
+    let Ok(known) = registry().lock() else {
+        return Vec::new();
+    };
     known
         .sets
         .get(id.0 as usize)
@@ -263,7 +282,9 @@ pub fn axes_of(id: WebFontId) -> Vec<Axis> {
 
 /// Whether the face leans by an axis (`slnt` or `ital`), so a page's italic needs no drawing trick.
 pub fn slants_by_axis(id: WebFontId) -> bool {
-    axes_of(id).iter().any(|a| &a.tag == b"slnt" || &a.tag == b"ital")
+    axes_of(id)
+        .iter()
+        .any(|a| &a.tag == b"slnt" || &a.tag == b"ital")
 }
 
 /// The face a set is measured by for line metrics: the first member that covers ordinary Latin
@@ -285,8 +306,15 @@ pub fn set_size_adjust(id: WebFontId, adjust: f64) {
     if !(adjust.is_finite() && adjust > 0.0) {
         return;
     }
-    let Ok(mut known) = registry().lock() else { return };
-    let Some(face) = known.sets.get(id.0 as usize).and_then(|m| m.first()).map(|m| m.face) else {
+    let Ok(mut known) = registry().lock() else {
+        return;
+    };
+    let Some(face) = known
+        .sets
+        .get(id.0 as usize)
+        .and_then(|m| m.first())
+        .map(|m| m.face)
+    else {
         return;
     };
     if let Some(entry) = known.faces.get_mut(face as usize) {
@@ -307,14 +335,24 @@ pub fn is_page_face(id: WebFontId) -> bool {
 fn face_entry_of(id: WebFontId) -> Option<(f64, bool)> {
     let known = registry().lock().ok()?;
     let members = known.sets.get(id.0 as usize)?;
-    let primary = members.iter().find(|m| m.covers('a')).or_else(|| members.first())?;
-    known.faces.get(primary.face as usize).map(|f| (f.adjust, f.page))
+    let primary = members
+        .iter()
+        .find(|m| m.covers('a'))
+        .or_else(|| members.first())?;
+    known
+        .faces
+        .get(primary.face as usize)
+        .map(|f| (f.adjust, f.page))
 }
 
 pub fn get(id: WebFontId) -> Option<Glyphs> {
     let mut known = registry().lock().ok()?;
     let members = known.sets.get(id.0 as usize)?;
-    let primary = members.iter().find(|m| m.covers('a')).or_else(|| members.first())?.clone();
+    let primary = members
+        .iter()
+        .find(|m| m.covers('a'))
+        .or_else(|| members.first())?
+        .clone();
     glyphs_of(&mut known, &primary)
 }
 
@@ -326,7 +364,12 @@ pub fn font_for(id: WebFontId, c: char) -> Option<Glyphs> {
         .get(id.0 as usize)?
         .iter()
         .filter(|m| m.covers(c))
-        .find(|m| known.faces.get(m.face as usize).is_some_and(|f| f.font.has_glyph(c)))?
+        .find(|m| {
+            known
+                .faces
+                .get(m.face as usize)
+                .is_some_and(|f| f.font.has_glyph(c))
+        })?
         .clone();
     glyphs_of(&mut known, &member)
 }

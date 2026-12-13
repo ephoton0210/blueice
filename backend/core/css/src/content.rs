@@ -12,8 +12,14 @@ pub fn background_layers(tokens: &[Token]) -> Vec<&[Token]> {
     let mut layers = Vec::new();
     let (mut depth, mut start) = (0usize, 0usize);
     fn trim(layer: &[Token]) -> &[Token] {
-        let from = layer.iter().position(|t| *t != Token::Whitespace).unwrap_or(layer.len());
-        let to = layer.iter().rposition(|t| *t != Token::Whitespace).map_or(from, |i| i + 1);
+        let from = layer
+            .iter()
+            .position(|t| *t != Token::Whitespace)
+            .unwrap_or(layer.len());
+        let to = layer
+            .iter()
+            .rposition(|t| *t != Token::Whitespace)
+            .map_or(from, |i| i + 1);
         &layer[from..to]
     }
     for (i, token) in tokens.iter().enumerate() {

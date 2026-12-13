@@ -405,9 +405,15 @@ impl Page {
                     if self.container_sizes.get(id) != Some(size) && shown < 4 {
                         shown += 1;
                         let tag = match self.doc.data(*id) {
-                            blueice_dom::NodeData::Element { tag_name, attributes } => format!(
+                            blueice_dom::NodeData::Element {
+                                tag_name,
+                                attributes,
+                            } => format!(
                                 "{tag_name}.{}",
-                                attributes.iter().find(|(k, _)| k == "class").map_or("", |(_, v)| v.as_str())
+                                attributes
+                                    .iter()
+                                    .find(|(k, _)| k == "class")
+                                    .map_or("", |(_, v)| v.as_str())
                             ),
                             _ => String::new(),
                         };
@@ -1553,7 +1559,12 @@ impl Page {
             frame.commands.insert(
                 0,
                 blueice_paint::PaintCommand::Rect {
-                    rect: blueice_paint::Rect { x: 0.0, y: top, width, height: bottom - top },
+                    rect: blueice_paint::Rect {
+                        x: 0.0,
+                        y: top,
+                        width,
+                        height: bottom - top,
+                    },
                     color,
                 },
             );

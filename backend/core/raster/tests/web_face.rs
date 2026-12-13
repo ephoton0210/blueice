@@ -69,14 +69,20 @@ fn the_baseline_comes_from_the_faces_own_ascent() {
     // `H` stands on the baseline: its lowest ink row is the row above `y + ascent`.
     let (_, _, _, bottom) = ink(&text(Some(id.as_u32()), "H"));
     let expected = (4.0 + ascent).round() as i64;
-    assert!((bottom - expected).abs() <= 1, "bottom {bottom}, baseline {expected}");
+    assert!(
+        (bottom - expected).abs() <= 1,
+        "bottom {bottom}, baseline {expected}"
+    );
 }
 
 #[test]
 fn a_character_the_face_lacks_is_still_drawn_from_the_bundled_fonts() {
     let face = blueice_font::web::register(ROBOTO).unwrap().as_u32();
     let (left, _, right, _) = ink(&text(Some(face), "中"));
-    assert!(right > left + 10, "the CJK character is drawn by the fallback: {left}..{right}");
+    assert!(
+        right > left + 10,
+        "the CJK character is drawn by the fallback: {left}..{right}"
+    );
 }
 
 #[test]
@@ -85,7 +91,8 @@ fn a_set_of_faces_is_drawn_character_by_character() {
     let regular = blueice_font::web::register(ROBOTO).unwrap();
     let bold = blueice_font::web::register(BOLD).unwrap();
     // `A` from the bold face, everything else from the regular one.
-    let set = blueice_font::web::register_set(&[(bold, vec![(0x41, 0x41)]), (regular, vec![])]).unwrap();
+    let set =
+        blueice_font::web::register_set(&[(bold, vec![(0x41, 0x41)]), (regular, vec![])]).unwrap();
     let drawn = |face: u32, string: &str| rasterize(&text(Some(face), string));
     // `a` is in no bold range: the set draws it exactly as the regular face does.
     assert_eq!(drawn(set.as_u32(), "a"), drawn(regular.as_u32(), "a"));
@@ -99,20 +106,32 @@ fn a_face_without_bold_or_italic_is_smeared_and_slanted_by_drawing() {
     let id = blueice_font::web::register(ROBOTO).unwrap().as_u32();
     let styled = |bold, italic| {
         let mut frame = text(Some(id), "Hi");
-        if let PaintCommand::Text { bold: b, italic: i, .. } = &mut frame.commands[0] {
+        if let PaintCommand::Text {
+            bold: b, italic: i, ..
+        } = &mut frame.commands[0]
+        {
             (*b, *i) = (bold, italic);
         }
         frame
     };
     let count = |frame: &Frame| {
         let p = rasterize(frame);
-        (0..p.height).flat_map(|y| (0..p.width).map(move |x| (x, y))).filter(|&(x, y)| p.get_pixel(x, y)[0] < 128).count()
+        (0..p.height)
+            .flat_map(|y| (0..p.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| p.get_pixel(x, y)[0] < 128)
+            .count()
     };
     let plain = count(&styled(false, false));
-    assert!(count(&styled(true, false)) > plain + plain / 10, "bold has more ink");
+    assert!(
+        count(&styled(true, false)) > plain + plain / 10,
+        "bold has more ink"
+    );
     // Slanting moves the top of the glyphs right and leaves the baseline row where it was.
     let (l0, _, r0, _) = ink(&styled(false, false));
     let (l1, _, r1, _) = ink(&styled(false, true));
     assert!(r1 > r0 && l1 >= l0, "{l0}..{r0} vs {l1}..{r1}");
-    assert!(count(&styled(false, true)).abs_diff(plain) < plain / 5, "same amount of ink");
+    assert!(
+        count(&styled(false, true)).abs_diff(plain) < plain / 5,
+        "same amount of ink"
+    );
 }

@@ -422,7 +422,11 @@ pub fn fetch_script_request_hop(
     let mut builder = ureq::http::Request::builder()
         .method(method.as_str())
         .uri(request.url.as_str());
-    if !request.headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("accept-language")) {
+    if !request
+        .headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("accept-language"))
+    {
         builder = builder.header("Accept-Language", accept_language_value());
     }
     for (name, value) in &request.headers {
@@ -497,7 +501,10 @@ pub fn fetch_navigation_request_hop(request: &NavigationRequest) -> Result<Fetch
             .header("Accept-Language", accept_language_value())
             .send(request.body())
     } else {
-        agent.get(url).header("Accept-Language", accept_language_value()).call()
+        agent
+            .get(url)
+            .header("Accept-Language", accept_language_value())
+            .call()
     }
     .map_err(|error| FetchError::Request(error.to_string()))?;
     if let Some((location, status)) = redirect_target(url, &response)? {
@@ -564,13 +571,18 @@ mod tests {
             let mut buf = [0u8; 4096];
             let n = stream.read(&mut buf).unwrap();
             stream
-                .write_all(b"HTTP/1.0 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\n\r\nhi")
+                .write_all(
+                    b"HTTP/1.0 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\n\r\nhi",
+                )
                 .unwrap();
             String::from_utf8_lossy(&buf[..n]).to_string()
         });
         fetch(&format!("http://{addr}/")).unwrap();
         let request = seen.join().unwrap().to_ascii_lowercase();
-        let expected = format!("accept-language: {}", accept_language(system_languages()).to_ascii_lowercase());
+        let expected = format!(
+            "accept-language: {}",
+            accept_language(system_languages()).to_ascii_lowercase()
+        );
         assert!(request.contains(&expected), "{request}");
     }
 

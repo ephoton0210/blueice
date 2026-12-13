@@ -103,7 +103,11 @@ fn rounded_clips_nest_with_plain_clips_and_restore_in_order() {
     assert_eq!(pixmap.get_pixel(0, 0), WHITE, "outside both arcs");
     assert_eq!(pixmap.get_pixel(10, 10), [255, 0, 0, 255]);
     assert_eq!(pixmap.get_pixel(30, 10), WHITE, "outside the plain clip");
-    assert_eq!(pixmap.get_pixel(10, 30), WHITE, "outside the inner rounded clip");
+    assert_eq!(
+        pixmap.get_pixel(10, 30),
+        WHITE,
+        "outside the inner rounded clip"
+    );
     // After the inner clips pop, the outer rounded clip still applies to later drawing.
     assert_eq!(pixmap.get_pixel(25, 35), [0, 0, 255, 255]);
     assert_eq!(pixmap.get_pixel(39, 39), WHITE);

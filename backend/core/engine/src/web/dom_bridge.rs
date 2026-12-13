@@ -123,13 +123,13 @@ fn collect_fragment_rects(
 ) {
     let (x, y) = (ox + fragment.x, oy + fragment.y);
     if let Some(node) = fragment.node {
-        out.entry(node).or_insert((x, y, fragment.width, fragment.height));
+        out.entry(node)
+            .or_insert((x, y, fragment.width, fragment.height));
     }
     for child in &fragment.children {
         collect_fragment_rects(child, x, y, out);
     }
 }
-
 
 /// What the author stylesheets are made of: every style element's text and every link's
 /// address, in document order, hashed. Equal signatures mean the same rules.
@@ -138,7 +138,11 @@ fn sheet_signature(doc: &Document) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     let mut stack = vec![doc.root()];
     while let Some(node) = stack.pop() {
-        if let NodeData::Element { tag_name, attributes } = doc.data(node) {
+        if let NodeData::Element {
+            tag_name,
+            attributes,
+        } = doc.data(node)
+        {
             if tag_name == "style" {
                 for child in doc.children(node) {
                     if let NodeData::Text { data: text } = doc.data(child) {
@@ -268,7 +272,11 @@ impl DomState {
     /// Replaces the page's face catalog with the one the page told us of.
     pub(crate) fn set_page_fonts(&mut self, view: &[crate::fonts::ScriptFont]) {
         self.script_fonts = crate::fonts::FontCatalog::from_script_view(view);
-        self.sheet_fonts = view.iter().filter(|f| !self.loaded_fonts.contains(f)).cloned().collect();
+        self.sheet_fonts = view
+            .iter()
+            .filter(|f| !self.loaded_fonts.contains(f))
+            .cloned()
+            .collect();
     }
 
     /// The bytes of a font a script gave: base64 text, or (when that is empty) a `data:` URL.
@@ -429,18 +437,31 @@ impl DomState {
                     .sheet_fonts
                     .iter()
                     .map(|f| {
-                        let ranges: Vec<String> =
-                            f.ranges.iter().map(|(a, b)| format!("{a:X}-{b:X}")).collect();
+                        let ranges: Vec<String> = f
+                            .ranges
+                            .iter()
+                            .map(|(a, b)| format!("{a:X}-{b:X}"))
+                            .collect();
                         // The style as its descriptor text: normal, italic or oblique with its angles.
                         let style = match f.slant {
                             Some((a, b)) if a == b => format!("oblique {}deg", f64::from(a) / 10.0),
-                            Some((a, b)) => format!("oblique {}deg {}deg", f64::from(a) / 10.0, f64::from(b) / 10.0),
+                            Some((a, b)) => format!(
+                                "oblique {}deg {}deg",
+                                f64::from(a) / 10.0,
+                                f64::from(b) / 10.0
+                            ),
                             None if f.italic => "italic".to_string(),
                             None => "normal".to_string(),
                         };
                         format!(
                             "{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                            f.family, f.weight_min, f.weight_max, style, ranges.join(","), f.stretch_min, f.stretch_max
+                            f.family,
+                            f.weight_min,
+                            f.weight_max,
+                            style,
+                            ranges.join(","),
+                            f.stretch_min,
+                            f.stretch_max
                         )
                     })
                     .collect();
@@ -694,7 +715,11 @@ impl DomState {
                 let root = self.node(args.first())?;
                 self.doc.shadow_host(root).map_or(Reply::Null, Reply::from)
             }
-            "assignedNodes" => ids_json(self.doc.assigned_nodes(self.node(args.first())?).into_iter()),
+            "assignedNodes" => ids_json(
+                self.doc
+                    .assigned_nodes(self.node(args.first())?)
+                    .into_iter(),
+            ),
             "assignedSlot" => {
                 let node = self.node(args.first())?;
                 match self.doc.composed_parent(node) {
@@ -944,9 +969,11 @@ impl DomState {
             "computed" => {
                 let id = self.node(args.first())?;
                 let property = text(1);
-                
+
                 let value = if let Some(styles) = self.fresh_styles() {
-                    styles.get(&id).and_then(|style| computed_value_of(style, &property))
+                    styles
+                        .get(&id)
+                        .and_then(|style| computed_value_of(style, &property))
                 } else {
                     match &self.remote {
                         Some(remote) => remote.computed(id, &property),
@@ -969,7 +996,9 @@ impl DomState {
                 }
             }
             "viewport" => format!("[{},{}]", self.viewport.0, self.viewport.1).into(),
-            "languages" => serde_json::to_string(blueice_net::system_languages()).unwrap_or_else(|_| "[\"en-US\"]".into()).into(),
+            "languages" => serde_json::to_string(blueice_net::system_languages())
+                .unwrap_or_else(|_| "[\"en-US\"]".into())
+                .into(),
             "media" => {
                 let env = blueice_css::MediaEnvironment {
                     width: self.viewport.0,
@@ -1333,7 +1362,10 @@ impl DomState {
                 && !sheets_moved
                 && blueice_css::cascade_incremental_report(
                     &self.doc,
-                    &[(blueice_css::Origin::Ua, &fresh.ua), (blueice_css::Origin::Author, &fresh.author)],
+                    &[
+                        (blueice_css::Origin::Ua, &fresh.ua),
+                        (blueice_css::Origin::Author, &fresh.author),
+                    ],
                     width,
                     height,
                     &mut fresh.styles,
@@ -1341,12 +1373,22 @@ impl DomState {
                     &mut Vec::new(),
                 );
             if !done {
-                let environment = blueice_css::MediaEnvironment { width, height, ..Default::default() };
-                fresh.author =
-                    crate::stylesheet::extract_inline_stylesheets_with_linked(&self.doc, &environment, &fresh.linked);
+                let environment = blueice_css::MediaEnvironment {
+                    width,
+                    height,
+                    ..Default::default()
+                };
+                fresh.author = crate::stylesheet::extract_inline_stylesheets_with_linked(
+                    &self.doc,
+                    &environment,
+                    &fresh.linked,
+                );
                 fresh.styles = blueice_css::cascade_with_viewport(
                     &self.doc,
-                    &[(blueice_css::Origin::Ua, &fresh.ua), (blueice_css::Origin::Author, &fresh.author)],
+                    &[
+                        (blueice_css::Origin::Ua, &fresh.ua),
+                        (blueice_css::Origin::Author, &fresh.author),
+                    ],
                     width,
                     height,
                 );
@@ -1372,7 +1414,10 @@ impl DomState {
                 &self.doc,
                 self.doc.root(),
                 &fresh.styles,
-                blueice_layout::Constraints { available_width: width, viewport_height: height },
+                blueice_layout::Constraints {
+                    available_width: width,
+                    viewport_height: height,
+                },
             );
             fresh.rects.clear();
             collect_fragment_rects(&fragment, 0.0, 0.0, &mut fresh.rects);
@@ -1529,7 +1574,8 @@ fn css_text(value: &Value) -> String {
         Value::Percentage(p) => format!("{p}%"),
         Value::Length(l) => format!(
             "{}px",
-            l.to_px(&blueice_css::LengthContext { zero_advance: 0.0,
+            l.to_px(&blueice_css::LengthContext {
+                zero_advance: 0.0,
                 font_size: 16.0,
                 root_font_size: 16.0,
                 viewport_width: 1280.0,
@@ -1647,18 +1693,27 @@ mod tests {
         // python.org's slider: `.flexslider .slides > li { display: none }` starts to match
         // when the constructor adds the class, and the next line asks whether the slide is
         // hidden (jQuery's `fadeIn`). The page's styles from before the turn say "block".
-        let mut s = state("<style>.f li { display: none }</style><div id=d><ul><li id=l>x</li></ul></div>");
+        let mut s =
+            state("<style>.f li { display: none }</style><div id=d><ul><li id=l>x</li></ul></div>");
         s.set_linked_sheets(&[]);
         let d = id_of(s.call("byId", &[text("d")]).unwrap());
         let l = id_of(s.call("byId", &[text("l")]).unwrap());
         s.rects.insert(l, (0.0, 0.0, 100.0, 20.0));
         assert_eq!(s.call("rect", &[n(l)]).unwrap(), text("[0,0,100,20]"));
-        s.call("setAttr", &[n(d), text("class"), text("f")]).unwrap();
-        assert_eq!(s.call("computed", &[n(l), text("display")]).unwrap(), text("none"));
+        s.call("setAttr", &[n(d), text("class"), text("f")])
+            .unwrap();
+        assert_eq!(
+            s.call("computed", &[n(l), text("display")]).unwrap(),
+            text("none")
+        );
         assert_eq!(s.call("rect", &[n(l)]).unwrap(), text("[0,0,0,0]"));
         s.begin_turn();
         s.styles = Default::default();
-        assert_eq!(s.call("rect", &[n(l)]).unwrap(), text("[0,0,100,20]"), "a new turn starts from the page's own");
+        assert_eq!(
+            s.call("rect", &[n(l)]).unwrap(),
+            text("[0,0,100,20]"),
+            "a new turn starts from the page's own"
+        );
     }
 
     #[test]

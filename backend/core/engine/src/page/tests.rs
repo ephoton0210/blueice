@@ -1376,7 +1376,6 @@ fn publishing_a_frame_clears_the_unpublished_script_change() {
     );
 }
 
-
 /// The width of the first element with `id` in `html`, laid out in an 800 px page.
 #[cfg(test)]
 fn width_of_id(html: &str, id: &str) -> f64 {
@@ -1429,7 +1428,6 @@ fn a_utility_css_button_is_as_wide_as_its_label_and_padding() {
     );
 }
 
-
 /// Developer tool, not a test: loads a page and its style sheets saved by `BI_SAVE`
 /// (`BI_SAVED_DIR`), measures the box with id `BI_ID`, and then removes each of its classes
 /// in turn to show which ones decide its width.
@@ -1448,17 +1446,27 @@ fn bisect_a_saved_pages_width() {
         .unwrap()
         .filter_map(|e| {
             let name = e.ok()?.file_name().into_string().ok()?;
-            let n: usize = name.strip_prefix("sheet")?.strip_suffix(".css")?.parse().ok()?;
+            let n: usize = name
+                .strip_prefix("sheet")?
+                .strip_suffix(".css")?
+                .parse()
+                .ok()?;
             let text = std::fs::read_to_string(format!("{dir}/{name}")).ok()?;
             let (first, rest) = text.split_once('\n')?;
-            let href = first.trim_start_matches("/* ").trim_end_matches(" */").to_string();
+            let href = first
+                .trim_start_matches("/* ")
+                .trim_end_matches(" */")
+                .to_string();
             Some((n, href, rest.to_string()))
         })
         .collect();
     sheets.sort();
     let measure = |html: &str| -> f64 {
         let mut page = Page::new(1280.0, 900.0);
-        page.pending_linked_styles = sheets.iter().map(|(_, h, c)| (h.clone(), c.clone())).collect();
+        page.pending_linked_styles = sheets
+            .iter()
+            .map(|(_, h, c)| (h.clone(), c.clone()))
+            .collect();
         page.load_html_str(html, Some("https://www.cloudflare.com/".into()));
         let mut found = None;
         let mut stack = vec![page.doc.root()];
@@ -1485,8 +1493,18 @@ fn bisect_a_saved_pages_width() {
     let base = measure(&html);
     eprintln!("BISECT {id}: {} classes, width {base}", classes.len());
     for (i, class) in classes.iter().enumerate() {
-        let kept: Vec<&str> = classes.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, c)| *c).collect();
-        let new_tag = format!("{}{}{}", &tag[..class_at], kept.join(" "), &tag[class_end..]);
+        let kept: Vec<&str> = classes
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .map(|(_, c)| *c)
+            .collect();
+        let new_tag = format!(
+            "{}{}{}",
+            &tag[..class_at],
+            kept.join(" "),
+            &tag[class_end..]
+        );
         let variant = html.replacen(tag, &new_tag, 1);
         let width = measure(&variant);
         if (width - base).abs() > 1.0 {
@@ -1501,7 +1519,11 @@ fn the_root_background_paints_the_whole_viewport_not_only_the_content() {
         let mut page = Page::new(320.0, 200.0);
         page.load_html_str(html, None);
         let pixels = page.render_visible();
-        (pixels.get_pixel(5, 5), pixels.get_pixel(160, 195), pixels.get_pixel(315, 100))
+        (
+            pixels.get_pixel(5, 5),
+            pixels.get_pixel(160, 195),
+            pixels.get_pixel(315, 100),
+        )
     };
     let red = [255, 0, 0, 255];
     // short content on a root background: the rest of the window carries it too
@@ -1568,7 +1590,11 @@ fn container_query_units_and_rules_follow_the_containers_laid_out_size() {
         Some("about:blank".to_string()),
     );
     let red = rects_of_color(&mut page, (255, 0, 0));
-    assert_eq!(red.len(), 1, "the container query matched once its width was known");
+    assert_eq!(
+        red.len(),
+        1,
+        "the container query matched once its width was known"
+    );
     assert_eq!(red[0].width, 200.0, "50cqw of a 400px container");
     assert!(rects_of_color(&mut page, (0, 255, 0)).is_empty());
 }
@@ -1605,7 +1631,10 @@ fn a_container_sized_by_its_own_query_result_settles() {
     );
     let red = rects_of_color(&mut page, (255, 0, 0));
     assert_eq!(red.len(), 1);
-    assert_eq!(red[0].width, 123.0, "25cqw of 492px (50% of 984px, inside the body margins)");
+    assert_eq!(
+        red[0].width, 123.0,
+        "25cqw of 492px (50% of 984px, inside the body margins)"
+    );
 }
 
 #[test]

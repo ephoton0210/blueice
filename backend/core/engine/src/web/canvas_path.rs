@@ -76,7 +76,11 @@ fn disk(centre: Point, radius: f64) -> Vec<Point> {
 
 /// The polygons that fill `paths`: each subpath is closed implicitly.
 pub(crate) fn fill_polygons(paths: &[Subpath]) -> Vec<Vec<Point>> {
-    paths.iter().filter(|p| p.points.len() >= 3).map(|p| p.points.clone()).collect()
+    paths
+        .iter()
+        .filter(|p| p.points.len() >= 3)
+        .map(|p| p.points.clone())
+        .collect()
 }
 
 /// The most dashes one stroke is cut into, so a tiny pattern on a long path stays cheap.
@@ -86,7 +90,10 @@ const MAX_DASHES: usize = 100_000;
 /// `offset` into the pattern. An odd-length pattern is repeated; an empty one, one with a
 /// negative or non-finite length, or one of no total length leaves the paths solid.
 pub(crate) fn dash_paths(paths: &[Subpath], pattern: &[f64], offset: f64) -> Vec<Subpath> {
-    if pattern.is_empty() || pattern.iter().any(|d| !d.is_finite() || *d < 0.0) || !offset.is_finite() {
+    if pattern.is_empty()
+        || pattern.iter().any(|d| !d.is_finite() || *d < 0.0)
+        || !offset.is_finite()
+    {
         return paths.to_vec();
     }
     let mut items: Vec<f64> = pattern.to_vec();
@@ -123,7 +130,10 @@ pub(crate) fn dash_paths(paths: &[Subpath], pattern: &[f64], offset: f64) -> Vec
         let mut current: Vec<Point> = Vec::new();
         let flush = |current: &mut Vec<Point>, item: f64, out: &mut Vec<Subpath>| {
             if current.len() >= 2 || (current.len() == 1 && item == 0.0) {
-                out.push(Subpath { points: std::mem::take(current), closed: false });
+                out.push(Subpath {
+                    points: std::mem::take(current),
+                    closed: false,
+                });
             }
             current.clear();
         };
@@ -179,11 +189,17 @@ pub(crate) fn stroke_polygons(paths: &[Subpath], style: &StrokeStyle) -> Vec<Vec
         // Drop repeated points: a zero-length segment has no direction.
         let mut pts: Vec<Point> = Vec::new();
         for &p in &path.points {
-            if pts.last().is_none_or(|l| (l.0 - p.0).hypot(l.1 - p.1) > 1e-9) {
+            if pts
+                .last()
+                .is_none_or(|l| (l.0 - p.0).hypot(l.1 - p.1) > 1e-9)
+            {
                 pts.push(p);
             }
         }
-        if path.closed && pts.len() > 1 && (pts[0].0 - pts[pts.len() - 1].0).hypot(pts[0].1 - pts[pts.len() - 1].1) <= 1e-9 {
+        if path.closed
+            && pts.len() > 1
+            && (pts[0].0 - pts[pts.len() - 1].0).hypot(pts[0].1 - pts[pts.len() - 1].1) <= 1e-9
+        {
             pts.pop();
         }
         if pts.len() == 1 {
@@ -192,7 +208,12 @@ pub(crate) fn stroke_polygons(paths: &[Subpath], style: &StrokeStyle) -> Vec<Vec
                 Cap::Round => out.push(disk(pts[0], half)),
                 Cap::Square => {
                     let (x, y) = pts[0];
-                    out.push(vec![(x - half, y - half), (x + half, y - half), (x + half, y + half), (x - half, y + half)]);
+                    out.push(vec![
+                        (x - half, y - half),
+                        (x + half, y - half),
+                        (x + half, y + half),
+                        (x - half, y + half),
+                    ]);
                 }
                 Cap::Butt => {}
             }
@@ -201,7 +222,11 @@ pub(crate) fn stroke_polygons(paths: &[Subpath], style: &StrokeStyle) -> Vec<Vec
         if pts.len() < 2 {
             continue;
         }
-        let count = if path.closed { pts.len() } else { pts.len() - 1 };
+        let count = if path.closed {
+            pts.len()
+        } else {
+            pts.len() - 1
+        };
         let seg = |i: usize| (pts[i], pts[(i + 1) % pts.len()]);
         for i in 0..count {
             let (a, b) = seg(i);
@@ -219,14 +244,23 @@ pub(crate) fn stroke_polygons(paths: &[Subpath], style: &StrokeStyle) -> Vec<Vec
                     b = (b.0 + ux * half, b.1 + uy * half);
                 }
             }
-            out.push(upright(vec![(a.0 + nx, a.1 + ny), (b.0 + nx, b.1 + ny), (b.0 - nx, b.1 - ny), (a.0 - nx, a.1 - ny)]));
+            out.push(upright(vec![
+                (a.0 + nx, a.1 + ny),
+                (b.0 + nx, b.1 + ny),
+                (b.0 - nx, b.1 - ny),
+                (a.0 - nx, a.1 - ny),
+            ]));
         }
         if !path.closed && style.cap == Cap::Round {
             out.push(disk(pts[0], half));
             out.push(disk(pts[pts.len() - 1], half));
         }
         // Joins at every vertex where two segments meet.
-        let joins: Vec<usize> = if path.closed { (0..pts.len()).collect() } else { (1..pts.len() - 1).collect() };
+        let joins: Vec<usize> = if path.closed {
+            (0..pts.len()).collect()
+        } else {
+            (1..pts.len() - 1).collect()
+        };
         for v in joins {
             let prev = pts[(v + pts.len() - 1) % pts.len()];
             let (p, next) = (pts[v], pts[(v + 1) % pts.len()]);
@@ -262,9 +296,19 @@ pub(crate) fn stroke_polygons(paths: &[Subpath], style: &StrokeStyle) -> Vec<Vec
 }
 
 /// The coverage of `polygons` (device space), clipped to a `width` by `height` bitmap.
-pub(crate) fn rasterize(polygons: &[Vec<Point>], even_odd: bool, width: u32, height: u32) -> Option<Mask> {
+pub(crate) fn rasterize(
+    polygons: &[Vec<Point>],
+    even_odd: bool,
+    width: u32,
+    height: u32,
+) -> Option<Mask> {
     let mut edges: Vec<(Point, Point)> = Vec::new();
-    let (mut min_x, mut min_y, mut max_x, mut max_y) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    );
     for poly in polygons {
         for i in 0..poly.len() {
             let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
@@ -309,7 +353,11 @@ pub(crate) fn rasterize(polygons: &[Vec<Point>], even_odd: bool, width: u32, hei
             let mut winding = 0;
             for pair in crossings.windows(2) {
                 winding += pair[0].1;
-                let inside = if even_odd { (winding & 1) != 0 } else { winding != 0 };
+                let inside = if even_odd {
+                    (winding & 1) != 0
+                } else {
+                    winding != 0
+                };
                 if !inside {
                     continue;
                 }
@@ -326,8 +374,17 @@ pub(crate) fn rasterize(polygons: &[Vec<Point>], even_odd: bool, width: u32, hei
             }
         }
     }
-    let coverage = acc.iter().map(|&c| (c.clamp(0.0, 1.0) * 255.0).round() as u8).collect();
-    Some(Mask { x: x0, y: y0, w, h, coverage })
+    let coverage = acc
+        .iter()
+        .map(|&c| (c.clamp(0.0, 1.0) * 255.0).round() as u8)
+        .collect();
+    Some(Mask {
+        x: x0,
+        y: y0,
+        w,
+        h,
+        coverage,
+    })
 }
 
 #[cfg(test)]
@@ -335,7 +392,10 @@ mod tests {
     use super::*;
 
     fn square(x: f64, y: f64, s: f64) -> Subpath {
-        Subpath { points: vec![(x, y), (x + s, y), (x + s, y + s), (x, y + s)], closed: true }
+        Subpath {
+            points: vec![(x, y), (x + s, y), (x + s, y + s), (x, y + s)],
+            closed: true,
+        }
     }
 
     fn at(m: &Mask, x: i64, y: i64) -> u8 {
@@ -352,7 +412,11 @@ mod tests {
         assert_eq!(at(&m, 1, 3), 0);
         assert_eq!(at(&m, 6, 3), 0);
         let half = rasterize(&fill_polygons(&[square(2.5, 2.0, 4.0)]), false, 20, 20).unwrap();
-        assert!((i32::from(at(&half, 2, 3)) - 128).abs() <= 2, "{}", at(&half, 2, 3));
+        assert!(
+            (i32::from(at(&half, 2, 3)) - 128).abs() <= 2,
+            "{}",
+            at(&half, 2, 3)
+        );
         assert!((i32::from(at(&half, 6, 3)) - 128).abs() <= 2);
         assert_eq!(at(&half, 4, 3), 255);
     }
@@ -373,90 +437,214 @@ mod tests {
     }
 
     fn style(width: f64, cap: Cap, join: Join) -> StrokeStyle {
-        StrokeStyle { width, cap, join, miter_limit: 10.0 }
+        StrokeStyle {
+            width,
+            cap,
+            join,
+            miter_limit: 10.0,
+        }
     }
 
     #[test]
     fn a_stroked_line_is_as_wide_as_the_line_width_and_caps_change_its_ends() {
-        let line = [Subpath { points: vec![(4.0, 10.0), (14.0, 10.0)], closed: false }];
-        let cover = |cap| rasterize(&stroke_polygons(&line, &style(4.0, cap, Join::Miter)), false, 30, 30).unwrap();
+        let line = [Subpath {
+            points: vec![(4.0, 10.0), (14.0, 10.0)],
+            closed: false,
+        }];
+        let cover = |cap| {
+            rasterize(
+                &stroke_polygons(&line, &style(4.0, cap, Join::Miter)),
+                false,
+                30,
+                30,
+            )
+            .unwrap()
+        };
         let butt = cover(Cap::Butt);
-        assert_eq!((at(&butt, 8, 7), at(&butt, 8, 8), at(&butt, 8, 11), at(&butt, 8, 12)), (0, 255, 255, 0));
+        assert_eq!(
+            (
+                at(&butt, 8, 7),
+                at(&butt, 8, 8),
+                at(&butt, 8, 11),
+                at(&butt, 8, 12)
+            ),
+            (0, 255, 255, 0)
+        );
         assert_eq!(at(&butt, 3, 10), 0);
         assert_eq!(at(&butt, 14, 10), 0);
         let square = cover(Cap::Square);
-        assert_eq!(at(&square, 3, 10), 255, "a square cap goes half a line past the end");
+        assert_eq!(
+            at(&square, 3, 10),
+            255,
+            "a square cap goes half a line past the end"
+        );
         assert_eq!(at(&square, 15, 10), 255);
         let round = cover(Cap::Round);
         assert_eq!(at(&round, 3, 10), 255);
-        assert!(at(&round, 2, 8) < 128 && at(&square, 2, 8) == 255, "a round cap has no corner, a square one does");
+        assert!(
+            at(&round, 2, 8) < 128 && at(&square, 2, 8) == 255,
+            "a round cap has no corner, a square one does"
+        );
     }
 
     #[test]
     fn joins_fill_the_outside_of_a_corner_by_the_join_style() {
-        let corner = [Subpath { points: vec![(5.0, 20.0), (5.0, 5.0), (20.0, 5.0)], closed: false }];
-        let join = |j| rasterize(&stroke_polygons(&corner, &style(6.0, Cap::Butt, j)), false, 30, 30).unwrap();
+        let corner = [Subpath {
+            points: vec![(5.0, 20.0), (5.0, 5.0), (20.0, 5.0)],
+            closed: false,
+        }];
+        let join = |j| {
+            rasterize(
+                &stroke_polygons(&corner, &style(6.0, Cap::Butt, j)),
+                false,
+                30,
+                30,
+            )
+            .unwrap()
+        };
         // The outer corner pixel lies at (2, 2): inside a miter, outside a bevel.
         assert_eq!(at(&join(Join::Miter), 2, 2), 255);
         assert_eq!(at(&join(Join::Bevel), 2, 2), 0);
         let round = at(&join(Join::Round), 2, 2);
         assert!(round < 255, "a round join cuts the corner: {round}");
         // A sharp turn is beveled when it passes the miter limit.
-        let sharp = [Subpath { points: vec![(5.0, 5.0), (25.0, 8.0), (5.0, 11.0)], closed: false }];
-        let limited = StrokeStyle { width: 4.0, cap: Cap::Butt, join: Join::Miter, miter_limit: 2.0 };
+        let sharp = [Subpath {
+            points: vec![(5.0, 5.0), (25.0, 8.0), (5.0, 11.0)],
+            closed: false,
+        }];
+        let limited = StrokeStyle {
+            width: 4.0,
+            cap: Cap::Butt,
+            join: Join::Miter,
+            miter_limit: 2.0,
+        };
         let m = rasterize(&stroke_polygons(&sharp, &limited), false, 40, 20).unwrap();
         assert_eq!(at(&m, 28, 8), 0, "the tip past the limit is not drawn");
     }
 
     #[test]
     fn a_closed_stroke_joins_its_ends_and_a_point_is_a_dot_only_with_a_cap() {
-        let closed = stroke_polygons(&[square(5.0, 5.0, 10.0)], &style(2.0, Cap::Butt, Join::Miter));
+        let closed = stroke_polygons(
+            &[square(5.0, 5.0, 10.0)],
+            &style(2.0, Cap::Butt, Join::Miter),
+        );
         let m = rasterize(&closed, false, 30, 30).unwrap();
         assert_eq!(at(&m, 5, 5), 255, "the start corner is joined");
         assert_eq!(at(&m, 10, 10), 0, "the inside is empty");
-        let dot = [Subpath { points: vec![(10.0, 10.0)], closed: false }];
+        let dot = [Subpath {
+            points: vec![(10.0, 10.0)],
+            closed: false,
+        }];
         assert!(stroke_polygons(&dot, &style(6.0, Cap::Butt, Join::Miter)).is_empty());
-        let round = rasterize(&stroke_polygons(&dot, &style(6.0, Cap::Round, Join::Miter)), false, 20, 20).unwrap();
+        let round = rasterize(
+            &stroke_polygons(&dot, &style(6.0, Cap::Round, Join::Miter)),
+            false,
+            20,
+            20,
+        )
+        .unwrap();
         assert_eq!(at(&round, 10, 10), 255);
     }
 
     #[test]
     fn degenerate_input_makes_no_mask() {
         assert!(rasterize(&[], false, 10, 10).is_none());
-        assert!(rasterize(&fill_polygons(&[square(-50.0, -50.0, 10.0)]), false, 10, 10).is_none(), "wholly outside");
-        assert!(stroke_polygons(&[square(0.0, 0.0, 5.0)], &style(0.0, Cap::Butt, Join::Miter)).is_empty());
-        assert!(stroke_polygons(&[square(0.0, 0.0, 5.0)], &style(f64::NAN, Cap::Butt, Join::Miter)).is_empty());
-        assert!(rasterize(&[vec![(0.0, 0.0), (f64::NAN, 1.0), (2.0, 2.0)]], false, 10, 10).is_none());
+        assert!(
+            rasterize(&fill_polygons(&[square(-50.0, -50.0, 10.0)]), false, 10, 10).is_none(),
+            "wholly outside"
+        );
+        assert!(stroke_polygons(
+            &[square(0.0, 0.0, 5.0)],
+            &style(0.0, Cap::Butt, Join::Miter)
+        )
+        .is_empty());
+        assert!(stroke_polygons(
+            &[square(0.0, 0.0, 5.0)],
+            &style(f64::NAN, Cap::Butt, Join::Miter)
+        )
+        .is_empty());
+        assert!(rasterize(
+            &[vec![(0.0, 0.0), (f64::NAN, 1.0), (2.0, 2.0)]],
+            false,
+            10,
+            10
+        )
+        .is_none());
     }
 
     #[test]
     fn dashing_cuts_a_line_into_the_pieces_the_pattern_asks_for() {
-        let line = [Subpath { points: vec![(0.0, 10.0), (20.0, 10.0)], closed: false }];
-        let xs = |d: &[Subpath]| d.iter().map(|s| (s.points[0].0, s.points[s.points.len() - 1].0)).collect::<Vec<_>>();
-        assert_eq!(xs(&dash_paths(&line, &[4.0, 2.0], 0.0)), vec![(0.0, 4.0), (6.0, 10.0), (12.0, 16.0), (18.0, 20.0)]);
-        assert_eq!(xs(&dash_paths(&line, &[4.0, 2.0], 3.0)), vec![(0.0, 1.0), (3.0, 7.0), (9.0, 13.0), (15.0, 19.0)]);
-        assert_eq!(xs(&dash_paths(&line, &[5.0], 0.0)), vec![(0.0, 5.0), (10.0, 15.0)], "a one-item pattern is dash and gap alike");
-        assert_eq!(dash_paths(&line, &[], 0.0), line.to_vec(), "no pattern is a solid line");
-        assert_eq!(dash_paths(&line, &[0.0, 0.0], 0.0), line.to_vec(), "a pattern with no length is a solid line");
+        let line = [Subpath {
+            points: vec![(0.0, 10.0), (20.0, 10.0)],
+            closed: false,
+        }];
+        let xs = |d: &[Subpath]| {
+            d.iter()
+                .map(|s| (s.points[0].0, s.points[s.points.len() - 1].0))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            xs(&dash_paths(&line, &[4.0, 2.0], 0.0)),
+            vec![(0.0, 4.0), (6.0, 10.0), (12.0, 16.0), (18.0, 20.0)]
+        );
+        assert_eq!(
+            xs(&dash_paths(&line, &[4.0, 2.0], 3.0)),
+            vec![(0.0, 1.0), (3.0, 7.0), (9.0, 13.0), (15.0, 19.0)]
+        );
+        assert_eq!(
+            xs(&dash_paths(&line, &[5.0], 0.0)),
+            vec![(0.0, 5.0), (10.0, 15.0)],
+            "a one-item pattern is dash and gap alike"
+        );
+        assert_eq!(
+            dash_paths(&line, &[], 0.0),
+            line.to_vec(),
+            "no pattern is a solid line"
+        );
+        assert_eq!(
+            dash_paths(&line, &[0.0, 0.0], 0.0),
+            line.to_vec(),
+            "a pattern with no length is a solid line"
+        );
     }
 
     #[test]
     fn a_dash_follows_a_corner_and_a_closed_path_is_dashed_all_the_way_round() {
-        let corner = [Subpath { points: vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)], closed: false }];
+        let corner = [Subpath {
+            points: vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)],
+            closed: false,
+        }];
         let d = dash_paths(&corner, &[15.0, 100.0], 0.0);
         assert_eq!(d.len(), 1);
-        assert_eq!(d[0].points, vec![(0.0, 0.0), (10.0, 0.0), (10.0, 5.0)], "the dash bends round the corner");
+        assert_eq!(
+            d[0].points,
+            vec![(0.0, 0.0), (10.0, 0.0), (10.0, 5.0)],
+            "the dash bends round the corner"
+        );
         let d = dash_paths(&[square(0.0, 0.0, 10.0)], &[10.0, 10.0], 0.0);
         assert_eq!(d.len(), 2, "a perimeter of 40 holds two 10-long dashes");
-        let m = rasterize(&stroke_polygons(&d, &style(2.0, Cap::Butt, Join::Miter)), false, 20, 20).unwrap();
+        let m = rasterize(
+            &stroke_polygons(&d, &style(2.0, Cap::Butt, Join::Miter)),
+            false,
+            20,
+            20,
+        )
+        .unwrap();
         assert_eq!(at(&m, 5, 0), 255);
-        assert_eq!(at(&m, 5, 10), 255, "the third quarter of the perimeter is a dash");
+        assert_eq!(
+            at(&m, 5, 10),
+            255,
+            "the third quarter of the perimeter is a dash"
+        );
         assert_eq!(at(&m, 10, 5), 0, "and the second a gap");
     }
 
     #[test]
     fn a_pattern_of_tiny_dashes_is_bounded() {
-        let long = [Subpath { points: vec![(0.0, 0.0), (1.0e7, 0.0)], closed: false }];
+        let long = [Subpath {
+            points: vec![(0.0, 0.0), (1.0e7, 0.0)],
+            closed: false,
+        }];
         assert!(dash_paths(&long, &[0.01, 0.01], 0.0).len() <= 100_000);
         assert!(dash_paths(&long, &[f64::NAN, 1.0], 0.0) == long.to_vec());
     }

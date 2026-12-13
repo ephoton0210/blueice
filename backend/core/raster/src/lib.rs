@@ -29,7 +29,6 @@ mod shapes;
 use blueice_font::{font_for_char_in, web::WebFontId};
 use blueice_paint::{Color, Frame, PaintCommand};
 
-
 /// Where an upright character's baseline is in its cell, as a fraction of the font size: the
 /// em box of an ideograph hangs from the top of the cell.
 const UPRIGHT_ASCENT_RATIO: f64 = 0.86;
@@ -215,7 +214,8 @@ impl Pixmap {
         };
         // A page's own face puts the baseline where its own ascent says (layout aligned the
         // line with the same figure); the bundled fonts keep the assumed ratio.
-        let ascent = blueice_font::baseline_offset(run.font_size_px, run.bold, run.italic, run.face);
+        let ascent =
+            blueice_font::baseline_offset(run.font_size_px, run.bold, run.italic, run.face);
         let baseline_y = run.y + ascent;
         // The glyphs themselves are drawn at the size the face's `size-adjust` makes of it.
         let mut run = run;
@@ -240,8 +240,12 @@ impl Pixmap {
             let mut pen_x = run.x;
             for glyph in glyphs {
                 let (smear, slant) = run.synthesized_style(glyph.font);
-                let (metrics, bitmap) = glyph.font.rasterize_indexed(glyph.id, run.font_size_px as f32);
-                let bitmap_top = baseline_y - f64::from(glyph.dy) - (metrics.ymin as f64 + metrics.height as f64);
+                let (metrics, bitmap) = glyph
+                    .font
+                    .rasterize_indexed(glyph.id, run.font_size_px as f32);
+                let bitmap_top = baseline_y
+                    - f64::from(glyph.dy)
+                    - (metrics.ymin as f64 + metrics.height as f64);
                 let bitmap_left = pen_x + f64::from(glyph.dx) + metrics.xmin as f64;
                 for row in 0..metrics.height {
                     for col in 0..metrics.width {
@@ -343,10 +347,14 @@ impl Pixmap {
                     for dc in 0..dest_width {
                         let from = dc as f64 * metrics.width as f64 / dest_width as f64;
                         let to = (dc + 1) as f64 * metrics.width as f64 / dest_width as f64;
-                        let (first, last) = (from.floor() as usize, (to.ceil() as usize).min(metrics.width));
+                        let (first, last) = (
+                            from.floor() as usize,
+                            (to.ceil() as usize).min(metrics.width),
+                        );
                         let mut sum = 0.0;
                         for col in first..last {
-                            let overlap = (to.min((col + 1) as f64) - from.max(col as f64)).max(0.0);
+                            let overlap =
+                                (to.min((col + 1) as f64) - from.max(col as f64)).max(0.0);
                             sum += overlap * f64::from(bitmap[row * metrics.width + col]);
                         }
                         let coverage = (sum / (to - from)).round() as u32;
@@ -354,7 +362,9 @@ impl Pixmap {
                             continue;
                         }
                         let px = (left + dc as f64).round() as i64;
-                        let py = (baseline - (metrics.ymin as f64 + metrics.height as f64) + row as f64).round() as i64;
+                        let py = (baseline - (metrics.ymin as f64 + metrics.height as f64)
+                            + row as f64)
+                            .round() as i64;
                         for extra in 0..=smear {
                             self.set_pixel_blended(
                                 px + extra,
@@ -393,7 +403,11 @@ impl Pixmap {
         // right edge and the text runs down from the top of the box; turned the other way the
         // tops face left, the baseline is `ascent` inside the left edge and the text climbs from
         // the bottom (`run.y`).
-        let baseline_x = if ccw { run.x + ascent } else { run.x + run.breadth - ascent };
+        let baseline_x = if ccw {
+            run.x + ascent
+        } else {
+            run.x + run.breadth - ascent
+        };
         // Upright text is set as a whole from the font's vertical layout: its `vert` alternates,
         // pair kerning (`vkrn`), proportional widths (`vpal`) and per-glyph offsets.
         if !sideways {
@@ -420,8 +434,10 @@ impl Pixmap {
                             }
                             let dx = metrics.xmin as f64 + col as f64;
                             let up = (metrics.ymin as f64 + metrics.height as f64) - row as f64;
-                            let (px, py) =
-                                ((origin_x + dx).round() as i64, (origin_y - up).round() as i64);
+                            let (px, py) = (
+                                (origin_x + dx).round() as i64,
+                                (origin_y - up).round() as i64,
+                            );
                             for extra in 0..=smear {
                                 self.set_pixel_blended(
                                     px + extra,
@@ -495,11 +511,20 @@ impl Pixmap {
                     let dx = metrics.xmin as f64 + col as f64;
                     let up = (metrics.ymin as f64 + metrics.height as f64) - row as f64;
                     let (px, py) = if ccw {
-                        ((origin_x - up).round() as i64, (origin_y - dx - 1.0).round() as i64)
+                        (
+                            (origin_x - up).round() as i64,
+                            (origin_y - dx - 1.0).round() as i64,
+                        )
                     } else if sideways {
-                        ((origin_x + up - 1.0).round() as i64, (origin_y + dx).round() as i64)
+                        (
+                            (origin_x + up - 1.0).round() as i64,
+                            (origin_y + dx).round() as i64,
+                        )
                     } else {
-                        ((origin_x + dx).round() as i64, (origin_y - up).round() as i64)
+                        (
+                            (origin_x + dx).round() as i64,
+                            (origin_y - up).round() as i64,
+                        )
                     };
                     for extra in 0..=smear {
                         self.set_pixel_blended(
@@ -645,15 +670,26 @@ impl Layer {
         draw_commands(&mut over_black, group);
         draw_commands(&mut over_white, group);
         let mut data = Vec::with_capacity(width as usize * height as usize * 4);
-        for (black, white) in over_black.pixels.chunks_exact(4).zip(over_white.pixels.chunks_exact(4)) {
-            let spread: f32 = (0..3).map(|k| f32::from(white[k]) - f32::from(black[k])).sum::<f32>() / (3.0 * 255.0);
+        for (black, white) in over_black
+            .pixels
+            .chunks_exact(4)
+            .zip(over_white.pixels.chunks_exact(4))
+        {
+            let spread: f32 = (0..3)
+                .map(|k| f32::from(white[k]) - f32::from(black[k]))
+                .sum::<f32>()
+                / (3.0 * 255.0);
             let alpha = (1.0 - spread).clamp(0.0, 1.0);
             for &c in &black[..3] {
                 data.push(f32::from(c) / 255.0);
             }
             data.push(alpha);
         }
-        Layer { width: width as usize, height: height as usize, data }
+        Layer {
+            width: width as usize,
+            height: height as usize,
+            data,
+        }
     }
 
     /// A Gaussian blur of standard deviation `sigma` pixels, over all four channels.
@@ -764,13 +800,26 @@ fn draw_masked(
     let mut combined: Option<Vec<f32>> = None;
     for gradient in layers {
         let mut pixels = vec![0u8; w as usize * h as usize * 4];
-        shapes::Canvas { width: w, height: h, pixels: &mut pixels }.gradient(
+        shapes::Canvas {
+            width: w,
+            height: h,
+            pixels: &mut pixels,
+        }
+        .gradient(
             rect,
             &[(0.0, 0.0); 4],
             gradient,
-            shapes::Clip { left: 0, top: 0, right: i64::from(w), bottom: i64::from(h) },
+            shapes::Clip {
+                left: 0,
+                top: 0,
+                right: i64::from(w),
+                bottom: i64::from(h),
+            },
         );
-        let alpha: Vec<f32> = pixels.chunks_exact(4).map(|p| f32::from(p[3]) / 255.0).collect();
+        let alpha: Vec<f32> = pixels
+            .chunks_exact(4)
+            .map(|p| f32::from(p[3]) / 255.0)
+            .collect();
         combined = Some(match combined {
             None => alpha,
             Some(below) => below
@@ -811,20 +860,51 @@ fn draw_commands_clipped(pixmap: &mut Pixmap, group: &[PaintCommand], clip: Pixe
 
 /// Draws `group` through `matrix` onto `pixmap`, carrying its pixels across with a bilinear
 /// sample (see [`Layer`]).
-fn draw_transformed(pixmap: &mut Pixmap, group: &[PaintCommand], matrix: [f64; 6], clip: PixelClip) {
+fn draw_transformed(
+    pixmap: &mut Pixmap,
+    group: &[PaintCommand],
+    matrix: [f64; 6],
+    clip: PixelClip,
+) {
     let [a, b, c, d, e, f] = matrix;
     let det = a * d - b * c;
-    if group.is_empty() || !det.is_finite() || det.abs() < 1e-9 || clip.right <= clip.left || clip.bottom <= clip.top {
+    if group.is_empty()
+        || !det.is_finite()
+        || det.abs() < 1e-9
+        || clip.right <= clip.left
+        || clip.bottom <= clip.top
+    {
         return;
     }
     let (w, h) = (f64::from(pixmap.width), f64::from(pixmap.height));
     let layer = Layer::render(pixmap.width, pixmap.height, group);
     // The destination pixels the source rectangle can reach.
-    let corners = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)].map(|(x, y)| (a * x + c * y + e, b * x + d * y + f));
-    let min_x = corners.iter().map(|p| p.0).fold(f64::INFINITY, f64::min).floor().max(clip.left as f64) as i64;
-    let max_x = corners.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max).ceil().min(clip.right as f64) as i64;
-    let min_y = corners.iter().map(|p| p.1).fold(f64::INFINITY, f64::min).floor().max(clip.top as f64) as i64;
-    let max_y = corners.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max).ceil().min(clip.bottom as f64) as i64;
+    let corners = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)]
+        .map(|(x, y)| (a * x + c * y + e, b * x + d * y + f));
+    let min_x = corners
+        .iter()
+        .map(|p| p.0)
+        .fold(f64::INFINITY, f64::min)
+        .floor()
+        .max(clip.left as f64) as i64;
+    let max_x = corners
+        .iter()
+        .map(|p| p.0)
+        .fold(f64::NEG_INFINITY, f64::max)
+        .ceil()
+        .min(clip.right as f64) as i64;
+    let min_y = corners
+        .iter()
+        .map(|p| p.1)
+        .fold(f64::INFINITY, f64::min)
+        .floor()
+        .max(clip.top as f64) as i64;
+    let max_y = corners
+        .iter()
+        .map(|p| p.1)
+        .fold(f64::NEG_INFINITY, f64::max)
+        .ceil()
+        .min(clip.bottom as f64) as i64;
     let (ia, ib, ic, id) = (d / det, -b / det, -c / det, a / det);
     let (ie, i_f) = (-(ia * e + ic * f), -(ib * e + id * f));
     for y in min_y..max_y {
@@ -873,9 +953,25 @@ fn draw_commands(pixmap: &mut Pixmap, commands: &[PaintCommand]) {
                 index = end + 1;
             }
             PaintCommand::PopTransform | PaintCommand::PopBlur | PaintCommand::PopMask => {}
-            PaintCommand::PushMask { rect, layers, intersect } => {
-                let end = matching_pop(commands, index - 1, |c| matches!(c, PaintCommand::PushMask { .. }), |c| matches!(c, PaintCommand::PopMask));
-                draw_masked(pixmap, &commands[index..end], *rect, layers, *intersect, clip);
+            PaintCommand::PushMask {
+                rect,
+                layers,
+                intersect,
+            } => {
+                let end = matching_pop(
+                    commands,
+                    index - 1,
+                    |c| matches!(c, PaintCommand::PushMask { .. }),
+                    |c| matches!(c, PaintCommand::PopMask),
+                );
+                draw_masked(
+                    pixmap,
+                    &commands[index..end],
+                    *rect,
+                    layers,
+                    *intersect,
+                    clip,
+                );
                 index = end + 1;
             }
             PaintCommand::PushBlur { radius } => {
@@ -1040,12 +1136,18 @@ fn rasterize_viewport_culled(
             PaintCommand::PopTransform => PaintCommand::PopTransform,
             PaintCommand::PopBlur => PaintCommand::PopBlur,
             PaintCommand::PopMask => PaintCommand::PopMask,
-            PaintCommand::PushMask { rect: r, layers, intersect } => PaintCommand::PushMask {
+            PaintCommand::PushMask {
+                rect: r,
+                layers,
+                intersect,
+            } => PaintCommand::PushMask {
                 rect: rect(r),
                 layers,
                 intersect,
             },
-            PaintCommand::PushBlur { radius } => PaintCommand::PushBlur { radius: radius * scale },
+            PaintCommand::PushBlur { radius } => PaintCommand::PushBlur {
+                radius: radius * scale,
+            },
             PaintCommand::PushTransform { matrix } => {
                 // Page space -> viewport pixels is `p' = scale * (p - (0, scroll_y))`; the
                 // matrix must act the same way on the already mapped points.
@@ -1292,7 +1394,15 @@ mod tests {
     }
 
     fn rect_cmd(x: f64, y: f64, w: f64, h: f64, color: Color) -> PaintCommand {
-        PaintCommand::Rect { rect: Rect { x, y, width: w, height: h }, color }
+        PaintCommand::Rect {
+            rect: Rect {
+                x,
+                y,
+                width: w,
+                height: h,
+            },
+            color,
+        }
     }
 
     #[test]
@@ -1311,10 +1421,26 @@ mod tests {
             ],
         );
         let p = rasterize(&f);
-        assert_eq!(p.get_pixel(30, 10), [255, 0, 0, 255], "inside the turned bar");
-        assert_eq!(p.get_pixel(30, 40), [255, 0, 0, 255], "inside the turned bar");
-        assert_eq!(p.get_pixel(15, 25), BACKGROUND, "where the unturned bar was");
-        assert_eq!(p.get_pixel(45, 25), BACKGROUND, "where the unturned bar was");
+        assert_eq!(
+            p.get_pixel(30, 10),
+            [255, 0, 0, 255],
+            "inside the turned bar"
+        );
+        assert_eq!(
+            p.get_pixel(30, 40),
+            [255, 0, 0, 255],
+            "inside the turned bar"
+        );
+        assert_eq!(
+            p.get_pixel(15, 25),
+            BACKGROUND,
+            "where the unturned bar was"
+        );
+        assert_eq!(
+            p.get_pixel(45, 25),
+            BACKGROUND,
+            "where the unturned bar was"
+        );
     }
 
     #[test]
@@ -1323,7 +1449,9 @@ mod tests {
             40.0,
             40.0,
             vec![
-                PaintCommand::PushTransform { matrix: [2.0, 0.0, 0.0, 2.0, 0.0, 0.0] },
+                PaintCommand::PushTransform {
+                    matrix: [2.0, 0.0, 0.0, 2.0, 0.0, 0.0],
+                },
                 rect_cmd(5.0, 5.0, 5.0, 5.0, Color::Rgba(0, 0, 255, 255)),
                 PaintCommand::PopTransform,
             ],
@@ -1341,14 +1469,19 @@ mod tests {
             20.0,
             vec![
                 rect_cmd(0.0, 0.0, 20.0, 20.0, Color::Rgba(0, 0, 0, 255)),
-                PaintCommand::PushTransform { matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] },
+                PaintCommand::PushTransform {
+                    matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                },
                 rect_cmd(5.0, 5.0, 10.0, 10.0, Color::Rgba(255, 255, 255, 128)),
                 PaintCommand::PopTransform,
             ],
         );
         let p = rasterize(&f);
         let [r, ..] = p.get_pixel(10, 10);
-        assert!((120..=136).contains(&r), "half white over black is mid grey, got {r}");
+        assert!(
+            (120..=136).contains(&r),
+            "half white over black is mid grey, got {r}"
+        );
         assert_eq!(p.get_pixel(2, 2), [0, 0, 0, 255]);
     }
 
@@ -1386,10 +1519,16 @@ mod tests {
         let [outside, ..] = p.get_pixel(18, 30);
         let [far, ..] = p.get_pixel(5, 30);
         assert!(centre < 10, "the middle stays dark, got {centre}");
-        assert!(outside < 250 && outside > 5, "the edge has bled outwards, got {outside}");
+        assert!(
+            outside < 250 && outside > 5,
+            "the edge has bled outwards, got {outside}"
+        );
         assert_eq!(far, 255, "far away is untouched");
         let [on_edge, ..] = p.get_pixel(20, 30);
-        assert!((100..=155).contains(&on_edge), "a blurred edge is half way, got {on_edge}");
+        assert!(
+            (100..=155).contains(&on_edge),
+            "a blurred edge is half way, got {on_edge}"
+        );
     }
 
     #[test]
@@ -1415,7 +1554,11 @@ mod tests {
             position: Some(blueice_css::StopPosition::Percent(at)),
         };
         let g = blueice_css::Gradient {
-            kind: blueice_css::GradientKind::Conic { from: 0.0, x: 0.5, y: 0.5 },
+            kind: blueice_css::GradientKind::Conic {
+                from: 0.0,
+                x: 0.5,
+                y: 0.5,
+            },
             // Hard stops: each quarter is one colour.
             stops: vec![
                 stop(255, 0, 0, 0.0),
@@ -1432,7 +1575,12 @@ mod tests {
             40.0,
             40.0,
             vec![PaintCommand::Gradient {
-                rect: Rect { x: 0.0, y: 0.0, width: 40.0, height: 40.0 },
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 40.0,
+                    height: 40.0,
+                },
                 radii: [(0.0, 0.0); 4],
                 gradient: g,
             }],
@@ -1440,7 +1588,17 @@ mod tests {
         let p = rasterize(&f);
         let dominant = |x, y| {
             let [r, g, b, _] = p.get_pixel(x, y);
-            if r > 200 && g < 60 && b < 60 { "red" } else if b > 200 && r < 60 && g < 60 { "blue" } else if g > 100 && r < 60 && b < 60 { "green" } else if r > 200 && g > 200 && b < 80 { "yellow" } else { "other" }
+            if r > 200 && g < 60 && b < 60 {
+                "red"
+            } else if b > 200 && r < 60 && g < 60 {
+                "blue"
+            } else if g > 100 && r < 60 && b < 60 {
+                "green"
+            } else if r > 200 && g > 200 && b < 80 {
+                "yellow"
+            } else {
+                "other"
+            }
         };
         assert_eq!(dominant(30, 8), "red", "top right quarter");
         assert_eq!(dominant(30, 30), "blue", "bottom right quarter");
@@ -1455,16 +1613,31 @@ mod tests {
         let g = blueice_css::Gradient {
             kind: blueice_css::GradientKind::Linear(blueice_css::LinearDirection::Angle(90.0)),
             stops: vec![
-                blueice_css::ColorStop { color: Color::Rgba(0, 0, 0, 255), position: None },
-                blueice_css::ColorStop { color: Color::Rgba(0, 0, 0, 0), position: None },
+                blueice_css::ColorStop {
+                    color: Color::Rgba(0, 0, 0, 255),
+                    position: None,
+                },
+                blueice_css::ColorStop {
+                    color: Color::Rgba(0, 0, 0, 0),
+                    position: None,
+                },
             ],
         };
-        let rect = Rect { x: 0.0, y: 0.0, width: 100.0, height: 10.0 };
+        let rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 10.0,
+        };
         let f = frame(
             100.0,
             10.0,
             vec![
-                PaintCommand::PushMask { rect, layers: vec![g], intersect: false },
+                PaintCommand::PushMask {
+                    rect,
+                    layers: vec![g],
+                    intersect: false,
+                },
                 rect_cmd(0.0, 0.0, 100.0, 10.0, Color::Rgba(0, 0, 0, 255)),
                 PaintCommand::PopMask,
             ],
@@ -1474,7 +1647,10 @@ mod tests {
         let [middle, ..] = p.get_pixel(50, 5);
         let [right, ..] = p.get_pixel(97, 5);
         assert!(left < 30, "opaque end stays dark, got {left}");
-        assert!((90..=165).contains(&middle), "half way is mid grey, got {middle}");
+        assert!(
+            (90..=165).contains(&middle),
+            "half way is mid grey, got {middle}"
+        );
         assert!(right > 225, "transparent end shows the page, got {right}");
     }
 
@@ -1483,25 +1659,48 @@ mod tests {
         let solid = |a| blueice_css::Gradient {
             kind: blueice_css::GradientKind::Linear(blueice_css::LinearDirection::Angle(90.0)),
             stops: vec![
-                blueice_css::ColorStop { color: Color::Rgba(0, 0, 0, a), position: Some(blueice_css::StopPosition::Percent(0.0)) },
-                blueice_css::ColorStop { color: Color::Rgba(0, 0, 0, a), position: Some(blueice_css::StopPosition::Percent(100.0)) },
+                blueice_css::ColorStop {
+                    color: Color::Rgba(0, 0, 0, a),
+                    position: Some(blueice_css::StopPosition::Percent(0.0)),
+                },
+                blueice_css::ColorStop {
+                    color: Color::Rgba(0, 0, 0, a),
+                    position: Some(blueice_css::StopPosition::Percent(100.0)),
+                },
             ],
         };
-        let rect = Rect { x: 0.0, y: 0.0, width: 20.0, height: 20.0 };
+        let rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 20.0,
+            height: 20.0,
+        };
         let run = |intersect| {
             let f = frame(
                 20.0,
                 20.0,
                 vec![
-                    PaintCommand::PushMask { rect, layers: vec![solid(255), solid(0)], intersect },
+                    PaintCommand::PushMask {
+                        rect,
+                        layers: vec![solid(255), solid(0)],
+                        intersect,
+                    },
                     rect_cmd(0.0, 0.0, 20.0, 20.0, Color::Rgba(0, 0, 0, 255)),
                     PaintCommand::PopMask,
                 ],
             );
             rasterize(&f).get_pixel(10, 10)
         };
-        assert_eq!(run(false), [0, 0, 0, 255], "added: an opaque layer is enough");
-        assert_eq!(run(true), BACKGROUND, "intersected: a transparent layer removes everything");
+        assert_eq!(
+            run(false),
+            [0, 0, 0, 255],
+            "added: an opaque layer is enough"
+        );
+        assert_eq!(
+            run(true),
+            BACKGROUND,
+            "intersected: a transparent layer removes everything"
+        );
     }
 
     #[test]

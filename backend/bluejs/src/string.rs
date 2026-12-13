@@ -437,8 +437,14 @@ mod interning_tests {
         assert_eq!(first, plain);
         assert_eq!(first.len(), plain.len());
         // What a holder is charged for does not depend on whether the buffer was shared.
-        assert_eq!(first.owned_heap_payload_bytes(), plain.owned_heap_payload_bytes());
-        assert_eq!(second.owned_heap_payload_bytes(), plain.owned_heap_payload_bytes());
+        assert_eq!(
+            first.owned_heap_payload_bytes(),
+            plain.owned_heap_payload_bytes()
+        );
+        assert_eq!(
+            second.owned_heap_payload_bytes(),
+            plain.owned_heap_payload_bytes()
+        );
     }
 
     #[test]

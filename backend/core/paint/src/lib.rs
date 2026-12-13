@@ -240,12 +240,22 @@ pub fn dump_frame(frame: &Frame) -> String {
             PaintCommand::PopClip => out.push_str("endclip\n"),
             PaintCommand::PushTransform { matrix } => out.push_str(&format!(
                 "transform {}\n",
-                matrix.iter().map(|v| fmt_num(*v)).collect::<Vec<_>>().join(",")
+                matrix
+                    .iter()
+                    .map(|v| fmt_num(*v))
+                    .collect::<Vec<_>>()
+                    .join(",")
             )),
             PaintCommand::PopTransform => out.push_str("endtransform\n"),
-            PaintCommand::PushBlur { radius } => out.push_str(&format!("blur {}\n", fmt_num(*radius))),
+            PaintCommand::PushBlur { radius } => {
+                out.push_str(&format!("blur {}\n", fmt_num(*radius)))
+            }
             PaintCommand::PopBlur => out.push_str("endblur\n"),
-            PaintCommand::PushMask { rect, layers, intersect } => out.push_str(&format!(
+            PaintCommand::PushMask {
+                rect,
+                layers,
+                intersect,
+            } => out.push_str(&format!(
                 "mask {} {} layers{}\n",
                 fmt_rect(*rect),
                 layers.len(),
@@ -347,7 +357,8 @@ const BORDER_SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
 /// A border width in pixels: any length unit resolves against the element's own
 /// font size (`1px`, `0.1em`, `calc(...)`).
 fn length_px(value: &Value, font_size: f64) -> Option<f64> {
-    value.to_px(&blueice_css::LengthContext { zero_advance: 0.0,
+    value.to_px(&blueice_css::LengthContext {
+        zero_advance: 0.0,
         font_size,
         root_font_size: 16.0,
         viewport_width: 1280.0,
@@ -845,7 +856,9 @@ fn paint_fragment(
     if let Some(command) = mask {
         out.push(command);
     }
-    paint_fragment_untransformed(fragment, offset_x, offset_y, styles, images, inherited, band, out);
+    paint_fragment_untransformed(
+        fragment, offset_x, offset_y, styles, images, inherited, band, out,
+    );
     if masked {
         out.push(PaintCommand::PopMask);
     }
@@ -867,7 +880,11 @@ fn gradient_mask(style: &ComputedStyle) -> Option<(Vec<blueice_css::Gradient>, b
     };
     let mut layers = Vec::new();
     let (mut depth, mut start) = (0usize, 0usize);
-    for (i, token) in tokens.iter().enumerate().chain(std::iter::once((tokens.len(), &Token::Comma))) {
+    for (i, token) in tokens
+        .iter()
+        .enumerate()
+        .chain(std::iter::once((tokens.len(), &Token::Comma)))
+    {
         match token {
             Token::LeftParen => depth += 1,
             Token::RightParen => depth = depth.saturating_sub(1),
@@ -886,8 +903,12 @@ fn gradient_mask(style: &ComputedStyle) -> Option<(Vec<blueice_css::Gradient>, b
     }
     let intersect = match style.other.get("mask-composite") {
         Some(Value::Keyword(k)) => k.eq_ignore_ascii_case("intersect"),
-        Some(Value::Unparsed(t)) => t.iter().any(|t| matches!(t, Token::Ident(k) if k.eq_ignore_ascii_case("intersect"))),
-        Some(Value::List(v)) => v.iter().any(|v| matches!(v, Value::Keyword(k) if k.eq_ignore_ascii_case("intersect"))),
+        Some(Value::Unparsed(t)) => t
+            .iter()
+            .any(|t| matches!(t, Token::Ident(k) if k.eq_ignore_ascii_case("intersect"))),
+        Some(Value::List(v)) => v
+            .iter()
+            .any(|v| matches!(v, Value::Keyword(k) if k.eq_ignore_ascii_case("intersect"))),
         _ => false,
     };
     Some((layers, intersect))
@@ -899,7 +920,9 @@ fn blur_radius(tokens: &[blueice_css::Token]) -> Option<f64> {
     let at = tokens
         .iter()
         .position(|t| matches!(t, Token::Ident(name) if name.eq_ignore_ascii_case("blur")))?;
-    let mut rest = tokens[at + 1..].iter().filter(|t| !matches!(t, Token::Whitespace));
+    let mut rest = tokens[at + 1..]
+        .iter()
+        .filter(|t| !matches!(t, Token::Whitespace));
     if !matches!(rest.next(), Some(Token::LeftParen)) {
         return None;
     }
@@ -997,21 +1020,37 @@ fn paint_fragment_untransformed(
                     let key = fragment.style_node.or(fragment.node);
                     for (index, layer) in layers.iter().enumerate().rev() {
                         let Value::List(parts) = layer else { continue };
-                        let [Value::Unparsed(image_tokens), repeat, position, size] = parts.as_slice() else { continue };
+                        let [Value::Unparsed(image_tokens), repeat, position, size] =
+                            parts.as_slice()
+                        else {
+                            continue;
+                        };
                         if let Some(mut gradient) = blueice_css::background_layers(image_tokens)
                             .into_iter()
                             .find_map(blueice_css::parse_gradient)
                         {
                             for stop in &mut gradient.stops {
-                                let color = if stop.color == Color::CurrentColor { style.color } else { stop.color };
+                                let color = if stop.color == Color::CurrentColor {
+                                    style.color
+                                } else {
+                                    stop.color
+                                };
                                 stop.color = apply_opacity(color, opacity);
                             }
-                            out.push(PaintCommand::Gradient { rect, radii, gradient });
-                        } else if let Some(image) = key.and_then(|n| images.layers.get(&(n, index))) {
+                            out.push(PaintCommand::Gradient {
+                                rect,
+                                radii,
+                                gradient,
+                            });
+                        } else if let Some(image) = key.and_then(|n| images.layers.get(&(n, index)))
+                        {
                             let mut own = style.clone();
-                            own.other.insert("background-repeat".to_string(), repeat.clone());
-                            own.other.insert("background-position".to_string(), position.clone());
-                            own.other.insert("background-size".to_string(), size.clone());
+                            own.other
+                                .insert("background-repeat".to_string(), repeat.clone());
+                            own.other
+                                .insert("background-position".to_string(), position.clone());
+                            own.other
+                                .insert("background-size".to_string(), size.clone());
                             paint_background_image(&own, rect, image, opacity, false, out);
                         }
                     }
@@ -1037,7 +1076,11 @@ fn paint_fragment_untransformed(
                     }
                 }
                 if layers.is_none() {
-                    if let Some(image) = fragment.style_node.or(fragment.node).and_then(|n| images.background.get(&n)) {
+                    if let Some(image) = fragment
+                        .style_node
+                        .or(fragment.node)
+                        .and_then(|n| images.background.get(&n))
+                    {
                         paint_background_image(style, rect, image, opacity, masked, out);
                     }
                 }
@@ -1126,7 +1169,11 @@ fn paint_fragment_untransformed(
                 let (orient, breadth) = (fragment.orient, fragment.width);
                 let spacing = spacing.filter(|_| orient == TextOrient::Horizontal);
                 // Text that runs up the page starts at the bottom of its box.
-                let y = if orient == TextOrient::SidewaysCcw { y + fragment.height } else { y };
+                let y = if orient == TextOrient::SidewaysCcw {
+                    y + fragment.height
+                } else {
+                    y
+                };
                 // Half-leading: a line taller than the glyphs' own extent puts the extra above
                 // and below them, so the glyphs sit in the middle of the line box.
                 let y = if orient == TextOrient::Horizontal {
@@ -1143,8 +1190,13 @@ fn paint_fragment_untransformed(
                 };
                 let features = {
                     let face_id = face.map(blueice_font::web::WebFontId::from_u32);
-                    let supports = |tag: [u8; 4]| blueice_font::face_supports_feature(bold, italic, face_id, tag);
-                    blueice_font::register_features(&blueice_css::text_features(style, &supports).features).as_u32()
+                    let supports = |tag: [u8; 4]| {
+                        blueice_font::face_supports_feature(bold, italic, face_id, tag)
+                    };
+                    blueice_font::register_features(
+                        &blueice_css::text_features(style, &supports).features,
+                    )
+                    .as_u32()
                 };
                 // Synthesized small capitals are smaller text on the same baseline.
                 let font_size_px = style.font_size_px * fragment.size_scale;
@@ -1496,7 +1548,12 @@ pub fn canvas_background(
     // The first fragment with an element behind it is the root element; its first such child is
     // the body.
     let root = first_with_node(fragment)?;
-    colour_of(root).or_else(|| root.children.iter().find(|c| c.node.is_some()).and_then(colour_of))
+    colour_of(root).or_else(|| {
+        root.children
+            .iter()
+            .find(|c| c.node.is_some())
+            .and_then(colour_of)
+    })
 }
 
 /// Builds the paint command list for `fragment` (as produced by
@@ -1641,18 +1698,37 @@ mod tests {
             })
             .collect();
         assert_eq!(kinds, ["push", "rect", "rect", "pop"], "{kinds:?}");
-        let PaintCommand::PushTransform { matrix } = &f.commands[0] else { unreachable!() };
+        let PaintCommand::PushTransform { matrix } = &f.commands[0] else {
+            unreachable!()
+        };
         // About the box's centre (20, 10): that point stays, the top-left goes to the top-right.
-        let at = |x: f64, y: f64| (matrix[0] * x + matrix[2] * y + matrix[4], matrix[1] * x + matrix[3] * y + matrix[5]);
+        let at = |x: f64, y: f64| {
+            (
+                matrix[0] * x + matrix[2] * y + matrix[4],
+                matrix[1] * x + matrix[3] * y + matrix[5],
+            )
+        };
         let (cx, cy) = at(20.0, 10.0);
-        assert!((cx - 20.0).abs() < 1e-6 && (cy - 10.0).abs() < 1e-6, "{:?}", (cx, cy));
+        assert!(
+            (cx - 20.0).abs() < 1e-6 && (cy - 10.0).abs() < 1e-6,
+            "{:?}",
+            (cx, cy)
+        );
         let (tx, ty) = at(0.0, 0.0);
-        assert!((tx - 30.0).abs() < 1e-6 && (ty + 10.0).abs() < 1e-6, "{:?}", (tx, ty));
+        assert!(
+            (tx - 30.0).abs() < 1e-6 && (ty + 10.0).abs() < 1e-6,
+            "{:?}",
+            (tx, ty)
+        );
     }
 
     #[test]
     fn a_blurred_box_is_painted_inside_a_blur_group() {
-        let f = paint_html("<div></div>", "div { width: 40px; height: 20px; background-color: red; filter: blur(5px) }", 320.0);
+        let f = paint_html(
+            "<div></div>",
+            "div { width: 40px; height: 20px; background-color: red; filter: blur(5px) }",
+            320.0,
+        );
         let kinds: Vec<String> = f
             .commands
             .iter()
@@ -1678,7 +1754,9 @@ mod tests {
             .commands
             .iter()
             .map(|c| match c {
-                PaintCommand::PushMask { layers, intersect, .. } => format!("mask{}{}", layers.len(), if *intersect { "i" } else { "" }),
+                PaintCommand::PushMask {
+                    layers, intersect, ..
+                } => format!("mask{}{}", layers.len(), if *intersect { "i" } else { "" }),
                 PaintCommand::PopMask => "endmask".into(),
                 PaintCommand::Rect { .. } => "rect".into(),
                 _ => "other".into(),
@@ -1689,22 +1767,41 @@ mod tests {
 
     #[test]
     fn a_picture_mask_is_not_a_gradient_mask() {
-        let f = paint_html("<div></div>", "div { width: 4px; height: 4px; background-color: red; mask-image: url(m.svg) }", 100.0);
-        assert!(!f.commands.iter().any(|c| matches!(c, PaintCommand::PushMask { .. })));
+        let f = paint_html(
+            "<div></div>",
+            "div { width: 4px; height: 4px; background-color: red; mask-image: url(m.svg) }",
+            100.0,
+        );
+        assert!(!f
+            .commands
+            .iter()
+            .any(|c| matches!(c, PaintCommand::PushMask { .. })));
     }
 
     #[test]
     fn filters_that_are_not_a_positive_blur_paint_normally() {
         for css in ["filter: none", "filter: blur(0px)", "filter: grayscale(1)"] {
-            let f = paint_html("<div></div>", &format!("div {{ width: 4px; height: 4px; background-color: red; {css} }}"), 100.0);
-            assert!(!f.commands.iter().any(|c| matches!(c, PaintCommand::PushBlur { .. })), "{css}");
+            let f = paint_html(
+                "<div></div>",
+                &format!("div {{ width: 4px; height: 4px; background-color: red; {css} }}"),
+                100.0,
+            );
+            assert!(
+                !f.commands
+                    .iter()
+                    .any(|c| matches!(c, PaintCommand::PushBlur { .. })),
+                "{css}"
+            );
         }
     }
 
     #[test]
     fn an_untransformed_page_has_no_transform_commands() {
         let f = paint_html("<div></div>", "div { width: 40px; height: 20px; background-color: red; transform: translate(3px, 4px) }", 320.0);
-        assert!(!f.commands.iter().any(|c| matches!(c, PaintCommand::PushTransform { .. } | PaintCommand::PopTransform)));
+        assert!(!f.commands.iter().any(|c| matches!(
+            c,
+            PaintCommand::PushTransform { .. } | PaintCommand::PopTransform
+        )));
     }
 
     #[test]
@@ -1740,7 +1837,10 @@ mod tests {
             &doc,
             doc.root(),
             &styles,
-            Constraints { available_width: 320.0, viewport_height: 720.0 },
+            Constraints {
+                available_width: 320.0,
+                viewport_height: 720.0,
+            },
         );
         canvas_background(&fragment, &styles)
     }
@@ -1752,7 +1852,13 @@ mod tests {
         assert_eq!(canvas("<p>x</p>", "body { background-color: red }"), red);
         // the root's wins over the body's
         let blue = Some(Color::Rgba(0, 0, 255, 255));
-        assert_eq!(canvas("<p>x</p>", "html { background: blue } body { background: red }"), blue);
+        assert_eq!(
+            canvas(
+                "<p>x</p>",
+                "html { background: blue } body { background: red }"
+            ),
+            blue
+        );
         assert_eq!(canvas("<p>x</p>", "p { background: red }"), None);
         assert_eq!(canvas("<p>x</p>", ""), None);
     }
@@ -1760,12 +1866,25 @@ mod tests {
     #[test]
     fn a_gradient_in_a_multi_layer_background_is_painted_whichever_layer_it_is() {
         let gradients = |rule: &str| {
-            let f = paint_html("<div></div>", &format!("div {{ width: 40px; height: 20px; {rule} }}"), 320.0);
-            f.commands.iter().filter(|c| matches!(c, PaintCommand::Gradient { .. })).count()
+            let f = paint_html(
+                "<div></div>",
+                &format!("div {{ width: 40px; height: 20px; {rule} }}"),
+                320.0,
+            );
+            f.commands
+                .iter()
+                .filter(|c| matches!(c, PaintCommand::Gradient { .. }))
+                .count()
         };
         assert_eq!(gradients("background-image: linear-gradient(red, blue)"), 1);
-        assert_eq!(gradients("background-image: url(x.png), linear-gradient(red, blue)"), 1);
-        assert_eq!(gradients("background: url(x.png), linear-gradient(red, blue) no-repeat"), 1);
+        assert_eq!(
+            gradients("background-image: url(x.png), linear-gradient(red, blue)"),
+            1
+        );
+        assert_eq!(
+            gradients("background: url(x.png), linear-gradient(red, blue) no-repeat"),
+            1
+        );
         assert_eq!(gradients("background-image: url(x.png)"), 0);
     }
 
@@ -1829,7 +1948,10 @@ mod tests {
             .collect();
         assert_eq!(
             texts,
-            [("abc".to_string(), false), ("\u{5d0}\u{5d1}\u{5d2}".to_string(), true)]
+            [
+                ("abc".to_string(), false),
+                ("\u{5d0}\u{5d1}\u{5d2}".to_string(), true)
+            ]
         );
     }
 
@@ -1870,16 +1992,29 @@ mod tests {
             .commands
             .iter()
             .filter_map(|c| match c {
-                PaintCommand::Text { text, orient, breadth, y, .. } => {
-                    Some((text.clone(), *orient, *breadth, *y))
-                }
+                PaintCommand::Text {
+                    text,
+                    orient,
+                    breadth,
+                    y,
+                    ..
+                } => Some((text.clone(), *orient, *breadth, *y)),
                 _ => None,
             })
             .collect();
         assert_eq!(runs.len(), 2, "{runs:?}");
-        assert_eq!((runs[0].0.as_str(), runs[0].1), ("\u{65e5}\u{672c}", TextOrient::Upright));
-        assert_eq!((runs[1].0.as_str(), runs[1].1), ("abc", TextOrient::Sideways));
-        assert!(runs.iter().all(|r| (r.2 - 30.0).abs() < 0.5), "a column is a line high: {runs:?}");
+        assert_eq!(
+            (runs[0].0.as_str(), runs[0].1),
+            ("\u{65e5}\u{672c}", TextOrient::Upright)
+        );
+        assert_eq!(
+            (runs[1].0.as_str(), runs[1].1),
+            ("abc", TextOrient::Sideways)
+        );
+        assert!(
+            runs.iter().all(|r| (r.2 - 30.0).abs() < 0.5),
+            "a column is a line high: {runs:?}"
+        );
         assert!(runs[1].3 > runs[0].3, "abc is below the ideographs");
         let horizontal = paint_html("<p>abc</p>", "", 320.0);
         assert!(horizontal.commands.iter().all(|c| !matches!(
@@ -1887,7 +2022,10 @@ mod tests {
             PaintCommand::Text { orient, .. } if *orient != TextOrient::Horizontal
         )));
         let dump = dump_frame(&f);
-        assert!(dump.contains(" upright") && dump.contains(" sideways"), "{dump}");
+        assert!(
+            dump.contains(" upright") && dump.contains(" sideways"),
+            "{dump}"
+        );
     }
 
     #[test]
@@ -1906,7 +2044,10 @@ mod tests {
             })
             .unwrap();
         assert_eq!(orient, TextOrient::SidewaysCcw);
-        assert!((y - 200.0).abs() < 0.01, "the run starts at the bottom of the box: {y}");
+        assert!(
+            (y - 200.0).abs() < 0.01,
+            "the run starts at the bottom of the box: {y}"
+        );
         assert!(dump_frame(&up).contains(" sideways-ccw"));
         let tcy = paint_html(
             "<div>\u{5e73}<span style='text-combine-upright:all'>26</span></div>",
@@ -1931,7 +2072,11 @@ mod tests {
         assert_eq!(features(""), [0], "the font's defaults are set 0");
         let off = features("p { font-kerning: none }");
         assert_ne!(off[0], 0);
-        assert_eq!(features("p { font-feature-settings: \"kern\" 0 }"), off, "the same settings are the same set");
+        assert_eq!(
+            features("p { font-feature-settings: \"kern\" 0 }"),
+            off,
+            "the same settings are the same set"
+        );
         assert_ne!(features("p { font-variant-numeric: tabular-nums }"), off);
     }
 
@@ -1942,7 +2087,12 @@ mod tests {
             .commands
             .iter()
             .filter_map(|c| match c {
-                PaintCommand::Text { text, font_size_px, y, .. } => Some((text.clone(), *font_size_px, *y)),
+                PaintCommand::Text {
+                    text,
+                    font_size_px,
+                    y,
+                    ..
+                } => Some((text.clone(), *font_size_px, *y)),
                 _ => None,
             })
             .collect();
@@ -1951,7 +2101,8 @@ mod tests {
         assert_eq!(runs[1].0, "I");
         assert!((runs[1].1 - 11.2).abs() < 0.01);
         // the baselines agree: each run's top plus its own ascent is the same line
-        let base = |(size, y): (f64, f64)| y + blueice_font::baseline_offset(size, false, false, None);
+        let base =
+            |(size, y): (f64, f64)| y + blueice_font::baseline_offset(size, false, false, None);
         assert!((base((runs[0].1, runs[0].2)) - base((runs[1].1, runs[1].2))).abs() < 0.01);
     }
 
@@ -2039,7 +2190,9 @@ mod tests {
             .commands
             .iter()
             .find_map(|c| match c {
-                PaintCommand::Text { text, color, .. } if text == "Search Wikipedia" => Some(*color),
+                PaintCommand::Text { text, color, .. } if text == "Search Wikipedia" => {
+                    Some(*color)
+                }
                 _ => None,
             })
             .expect("the placeholder is drawn");
@@ -2049,7 +2202,11 @@ mod tests {
     #[test]
     fn text_in_a_tall_line_sits_in_the_middle_of_its_line_box() {
         // half-leading: with `line-height: 100px` the glyphs are centred in the line, not at its top
-        let f = paint_html("<div>hi</div>", "div { line-height: 100px; font-size: 16px }", 320.0);
+        let f = paint_html(
+            "<div>hi</div>",
+            "div { line-height: 100px; font-size: 16px }",
+            320.0,
+        );
         let y = f
             .commands
             .iter()
@@ -2494,8 +2651,14 @@ mod tests {
             [("web".to_string(), Some(7)), ("plain".to_string(), None)]
         );
         let dump = dump_frame(&frame);
-        assert!(dump.contains("\"web\" #000000 16.0 normal normal face=7"), "{dump}");
-        assert!(dump.contains("\"plain\" #000000 16.0 normal normal\n"), "{dump}");
+        assert!(
+            dump.contains("\"web\" #000000 16.0 normal normal face=7"),
+            "{dump}"
+        );
+        assert!(
+            dump.contains("\"plain\" #000000 16.0 normal normal\n"),
+            "{dump}"
+        );
     }
 
     #[test]
@@ -2509,14 +2672,20 @@ mod tests {
         );
         let flags = |w: &str| {
             frame.commands.iter().find_map(|c| match c {
-                PaintCommand::Text { text, bold, italic, .. } if text == w => Some((*bold, *italic)),
+                PaintCommand::Text {
+                    text, bold, italic, ..
+                } if text == w => Some((*bold, *italic)),
                 _ => None,
             })
         };
         assert_eq!(flags("one"), Some((false, false)), "the face covers both");
         assert_eq!(flags("two"), Some((true, false)));
         assert_eq!(flags("three"), Some((false, true)));
-        assert_eq!(flags("four"), Some((true, true)), "no page face: the style's own");
+        assert_eq!(
+            flags("four"),
+            Some((true, true)),
+            "no page face: the style's own"
+        );
     }
 
     #[test]
@@ -2565,7 +2734,11 @@ mod tests {
 
     #[test]
     fn an_underline_runs_across_the_spaces_between_words() {
-        let f = paint_html("<p class=u>one two three</p>", ".u { text-decoration: underline; }", 400.0);
+        let f = paint_html(
+            "<p class=u>one two three</p>",
+            ".u { text-decoration: underline; }",
+            400.0,
+        );
         let mut strokes: Vec<Rect> = rects(&f).into_iter().map(|r| r.0).collect();
         strokes.sort_by(|a, b| a.x.total_cmp(&b.x));
         // joined end to end, with no gap

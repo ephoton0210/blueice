@@ -102,7 +102,13 @@ impl Length {
             Length::Em(n) => n * ctx.font_size,
             Length::Zero => 0.0,
             Length::Rem(n) => n * ctx.root_font_size,
-            Length::Ch(n) => n * if ctx.zero_advance > 0.0 { ctx.zero_advance } else { ctx.font_size * 0.5 },
+            Length::Ch(n) => {
+                n * if ctx.zero_advance > 0.0 {
+                    ctx.zero_advance
+                } else {
+                    ctx.font_size * 0.5
+                }
+            }
             Length::Vw(n) => viewport_units(n, ctx.viewport_width),
             Length::Vh(n) => viewport_units(n, ctx.viewport_height),
             Length::Vmin(n) => viewport_units(n, ctx.viewport_width.min(ctx.viewport_height)),
@@ -232,7 +238,8 @@ mod tests {
 
     #[test]
     fn viewport_units_are_worked_out_in_single_precision_as_webkit_does() {
-        let ctx = LengthContext { zero_advance: 0.0,
+        let ctx = LengthContext {
+            zero_advance: 0.0,
             font_size: 16.0,
             root_font_size: 16.0,
             viewport_width: 1280.0,
@@ -242,7 +249,11 @@ mod tests {
         // 848 / 100 is 8.48 in f32, a hair under; times 25 it is 211.99998 and not 212.
         let vh = Length::Vh(25.0).to_px(&ctx);
         assert!(vh < 212.0 && vh > 211.9999, "{vh}");
-        assert_eq!(Length::Vw(50.0).to_px(&ctx), 640.0, "a viewport that divides exactly stays exact");
+        assert_eq!(
+            Length::Vw(50.0).to_px(&ctx),
+            640.0,
+            "a viewport that divides exactly stays exact"
+        );
         assert!((Length::Vh(100.0).to_px(&ctx) - 848.0).abs() < 1e-3);
     }
 
@@ -274,7 +285,8 @@ mod tests {
     }
 
     fn ctx() -> LengthContext {
-        LengthContext { zero_advance: 0.0,
+        LengthContext {
+            zero_advance: 0.0,
             font_size: 10.0,
             root_font_size: 16.0,
             viewport_width: 800.0,

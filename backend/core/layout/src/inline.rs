@@ -176,7 +176,19 @@ fn is_opening(c: char) -> bool {
 fn is_closing(c: char) -> bool {
     matches!(
         c,
-        '）' | '」' | '』' | '》' | '〉' | '】' | '〕' | '］' | '｝' | '”' | '’' | '〞' | ')' | ']'
+        '）' | '」'
+            | '』'
+            | '》'
+            | '〉'
+            | '】'
+            | '〕'
+            | '］'
+            | '｝'
+            | '”'
+            | '’'
+            | '〞'
+            | ')'
+            | ']'
     )
 }
 
@@ -192,7 +204,19 @@ fn hangs_at_line_end(c: char) -> bool {
 fn no_line_end(c: char) -> bool {
     matches!(
         c,
-        '（' | '「' | '『' | '《' | '〈' | '【' | '〔' | '［' | '｛' | '“' | '‘' | '〝' | '(' | '['
+        '（' | '「'
+            | '『'
+            | '《'
+            | '〈'
+            | '【'
+            | '〔'
+            | '［'
+            | '｛'
+            | '“'
+            | '‘'
+            | '〝'
+            | '('
+            | '['
     )
 }
 
@@ -275,7 +299,9 @@ impl TextProps {
         // What the style asks for given what its face supports: the OpenType features, and
         // capitals made by scaling where the face has none (small, petite and unicase capitals).
         let supports = |tag: [u8; 4]| blueice_font::face_supports_feature(bold, italic, face, tag);
-        let text_features = style.style.map(|s| blueice_css::text_features(s, &supports));
+        let text_features = style
+            .style
+            .map(|s| blueice_css::text_features(s, &supports));
         let synthesized_small_caps = text_features.as_ref().and_then(|t| t.synthesized_caps);
         TextProps {
             font_size: style.font_size(),
@@ -292,8 +318,15 @@ impl TextProps {
                 .map(|t| blueice_font::register_features(&t.features))
                 .unwrap_or_default(),
             trim_features: {
-                let mut list = text_features.as_ref().map(|t| t.features.clone()).unwrap_or_default();
-                let tag = if style.vertical_orientation().is_some() { *b"vhal" } else { *b"halt" };
+                let mut list = text_features
+                    .as_ref()
+                    .map(|t| t.features.clone())
+                    .unwrap_or_default();
+                let tag = if style.vertical_orientation().is_some() {
+                    *b"vhal"
+                } else {
+                    *b"halt"
+                };
                 list.retain(|(t, _)| *t != tag);
                 list.push((tag, 1));
                 blueice_font::register_features(&list)
@@ -354,7 +387,13 @@ impl TextProps {
             // Combined characters take one em along the line between them.
             Some(rule) => crate::vertical::combine_runs(text, rule)
                 .iter()
-                .map(|(run, combined)| if *combined { self.font_size } else { upright_aware(run) })
+                .map(|(run, combined)| {
+                    if *combined {
+                        self.font_size
+                    } else {
+                        upright_aware(run)
+                    }
+                })
                 .sum(),
             None => upright_aware(text),
         }
@@ -362,7 +401,10 @@ impl TextProps {
 
     /// This text with the half-width alternates of punctuation.
     fn trimmed(&self) -> TextProps {
-        TextProps { features: self.trim_features, ..self.clone() }
+        TextProps {
+            features: self.trim_features,
+            ..self.clone()
+        }
     }
 
     /// This text at `scale` times its size.
@@ -424,17 +466,25 @@ impl TextProps {
         // The blank half of fullwidth marks at the edges of a line (`text-spacing-trim`).
         use crate::ctx::SpacingTrim as T;
         let blank = |c: char| {
-            let (full, half) = (self.width(&c.to_string()), self.trimmed().width(&c.to_string()));
+            let (full, half) = (
+                self.width(&c.to_string()),
+                self.trimmed().width(&c.to_string()),
+            );
             (full - half).max(0.0)
         };
         if let Some(c) = word.chars().next() {
-            if trim_class(c) == Some(TrimClass::Opening) && matches!(self.trim_mode, T::TrimStart | T::TrimBoth) {
+            if trim_class(c) == Some(TrimClass::Opening)
+                && matches!(self.trim_mode, T::TrimStart | T::TrimBoth)
+            {
                 hang.start_trim = blank(c);
             }
         }
         if let Some(c) = word.chars().last() {
             if trim_class(c) == Some(TrimClass::Closing)
-                && matches!(self.trim_mode, T::Normal | T::SpaceFirst | T::TrimStart | T::TrimBoth)
+                && matches!(
+                    self.trim_mode,
+                    T::Normal | T::SpaceFirst | T::TrimStart | T::TrimBoth
+                )
             {
                 hang.end_trim = blank(c);
                 hang.end_trim_force = self.trim_mode == T::TrimBoth;
@@ -705,9 +755,13 @@ fn atomic_for(ctx: &Ctx<'_>, node: NodeId, cb_width: f64) -> Atomic {
         let (page_padding, page_border) = (style.padding(cb_width), style.border(cb_width));
         let page_pb_h = page_padding.horizontal() + page_border.horizontal();
         let room = ctx.orth_room.get();
-        let specified = style
-            .px("width", room)
-            .map(|w| if style.is_border_box() { w } else { w + page_pb_h });
+        let specified = style.px("width", room).map(|w| {
+            if style.is_border_box() {
+                w
+            } else {
+                w + page_pb_h
+            }
+        });
         let width = specified.unwrap_or_else(|| {
             let (min_content, max_content) = crate::intrinsic::preferred_widths(ctx, node);
             max_content.min(room.max(min_content))
@@ -927,7 +981,9 @@ fn collect(
             let (opening, closing) = bidi_marks(ctx, node, &style);
             pieces.extend(opening.into_iter().map(Piece::Mark));
             if let Some(parent) = ctx.parent(node) {
-                if !ctx.children(node).is_empty() && text_extent(&style) != text_extent(&ctx.style(parent)) {
+                if !ctx.children(node).is_empty()
+                    && text_extent(&style) != text_extent(&ctx.style(parent))
+                {
                     pieces.push(Piece::Strut(node));
                 }
             }
@@ -1029,10 +1085,7 @@ fn bidi_marks(ctx: &Ctx<'_>, node: NodeId, style: &Style<'_>) -> (Vec<char>, Vec
         Some("embed") => (vec![if rtl { RLE } else { LRE }], vec![PDF]),
         Some("isolate") => (vec![isolate], vec![PDI]),
         Some("bidi-override") => (vec![if rtl { RLO } else { LRO }], vec![PDF]),
-        Some("isolate-override") => (
-            vec![isolate, if rtl { RLO } else { LRO }],
-            vec![PDF, PDI],
-        ),
+        Some("isolate-override") => (vec![isolate, if rtl { RLO } else { LRO }], vec![PDF, PDI]),
         Some("plaintext") => (vec![FSI], vec![PDI]),
         _ => (Vec::new(), Vec::new()),
     }
@@ -1064,8 +1117,10 @@ fn line_height_unsnapped(style: &Style<'_>) -> f64 {
     let font_size = style.font_size();
     match style.style.and_then(|s| s.line_height.as_ref()) {
         Some(blueice_css::Value::Number(n)) => n * font_size,
-        Some(blueice_css::Value::Keyword(_)) | None => blueice_font::normal_line_height_in(font_size, style.web_face())
-            .unwrap_or_else(|| crate::text::default_line_height(font_size)),
+        Some(blueice_css::Value::Keyword(_)) | None => {
+            blueice_font::normal_line_height_in(font_size, style.web_face())
+                .unwrap_or_else(|| crate::text::default_line_height(font_size))
+        }
         Some(other) => other
             .to_px(&style.length_context(font_size))
             .unwrap_or_else(|| crate::text::default_line_height(font_size)),
@@ -1108,7 +1163,12 @@ fn into_chunks(pieces: &[Piece]) -> Vec<Chunk> {
     let mut need_new = false;
     for (i, piece) in pieces.iter().enumerate() {
         match piece {
-            Piece::Space { width, wrap, collapsible, .. } => {
+            Piece::Space {
+                width,
+                wrap,
+                collapsible,
+                ..
+            } => {
                 if *wrap {
                     lead += width;
                     lead_piece = i;
@@ -1208,7 +1268,12 @@ fn into_chunks(pieces: &[Piece]) -> Vec<Chunk> {
         }
         while let Some(&i) = chunk.items.last() {
             match &pieces[i] {
-                Piece::Space { width, wrap: false, collapsible: true, .. } => {
+                Piece::Space {
+                    width,
+                    wrap: false,
+                    collapsible: true,
+                    ..
+                } => {
                     chunk.width -= width;
                     chunk.items.pop();
                 }
@@ -1218,7 +1283,12 @@ fn into_chunks(pieces: &[Piece]) -> Vec<Chunk> {
         // A chunk of nothing but the (zero-width) ends of inline boxes is what follows a last
         // space in `<a> <img> </a>`: that space is at the end of the line and takes no room.
         if chunk.lead > 0.0
-            && chunk.items.iter().all(|&i| matches!(pieces[i], Piece::Edge { .. } | Piece::Strut(_) | Piece::Mark(_)))
+            && chunk.items.iter().all(|&i| {
+                matches!(
+                    pieces[i],
+                    Piece::Edge { .. } | Piece::Strut(_) | Piece::Mark(_)
+                )
+            })
         {
             chunk.lead = 0.0;
         }
@@ -1314,7 +1384,8 @@ fn break_lines(
             Some(Piece::Word { hang, .. }) => pick(hang),
             _ => 0.0,
         };
-        let mut hang = hung(chunk.items.last(), |h| h.end).max(hung(chunk.items.last(), |h| h.end_trim));
+        let mut hang =
+            hung(chunk.items.last(), |h| h.end).max(hung(chunk.items.last(), |h| h.end_trim));
         if chunk_index + 1 == chunk_count {
             hang = hang.max(hung(chunk.items.last(), |h| h.last));
         }
@@ -1329,7 +1400,8 @@ fn break_lines(
             skip_floats!();
         }
         if !line.items.is_empty() && chunk.lead > 0.0 {
-            line.items.push(LineItem::Space(chunk.lead, chunk.lead_piece));
+            line.items
+                .push(LineItem::Space(chunk.lead, chunk.lead_piece));
             line.width += chunk.lead;
         }
         for i in &chunk.items {
@@ -1422,26 +1494,52 @@ fn apply_trimming(ctx: &Ctx<'_>, pieces: Vec<Piece>) -> Vec<Piece> {
     let mut slots: Vec<Option<Slot>> = Vec::new();
     for (i, piece) in pieces.iter().enumerate() {
         match piece {
-            Piece::Word { text, style_node, scale, .. } => {
+            Piece::Word {
+                text,
+                style_node,
+                scale,
+                ..
+            } => {
                 let size = ctx.style(*style_node).font_size() * scale;
                 for (index, c) in text.chars().enumerate() {
-                    slots.push(Some(Slot { piece: i, index, c, size }));
+                    slots.push(Some(Slot {
+                        piece: i,
+                        index,
+                        c,
+                        size,
+                    }));
                 }
             }
             Piece::Space { .. } | Piece::Break | Piece::Atomic(_) => slots.push(None),
             Piece::Gap(_) | Piece::Edge { .. } | Piece::Mark(_) | Piece::Strut(_) => {}
         }
     }
-    let class_at = |k: usize| slots.get(k).and_then(|s| s.as_ref()).and_then(|s| trim_class(s.c));
+    let class_at = |k: usize| {
+        slots
+            .get(k)
+            .and_then(|s| s.as_ref())
+            .and_then(|s| trim_class(s.c))
+    };
     let mut trimmed: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
-    let mut verdicts: std::collections::HashMap<(NodeId, char), bool> = std::collections::HashMap::new();
+    let mut verdicts: std::collections::HashMap<(NodeId, char), bool> =
+        std::collections::HashMap::new();
     for (k, slot) in slots.iter().enumerate() {
         let Some(slot) = slot else { continue };
-        let Some(class) = trim_class(slot.c) else { continue };
-        if !matches!(class, TrimClass::Opening | TrimClass::Closing | TrimClass::MiddleDot) {
+        let Some(class) = trim_class(slot.c) else {
+            continue;
+        };
+        if !matches!(
+            class,
+            TrimClass::Opening | TrimClass::Closing | TrimClass::MiddleDot
+        ) {
             continue;
         }
-        let Piece::Word { style_node, scale, .. } = &pieces[slot.piece] else { continue };
+        let Piece::Word {
+            style_node, scale, ..
+        } = &pieces[slot.piece]
+        else {
+            continue;
+        };
         let mode = ctx.style(*style_node).text_spacing_trim();
         if mode == T::SpaceAll {
             continue;
@@ -1452,7 +1550,12 @@ fn apply_trimming(ctx: &Ctx<'_>, pieces: Vec<Piece>) -> Vec<Piece> {
                 TrimClass::Opening => {
                     let before = neighbour(k.checked_sub(1));
                     before.is_some_and(|p| match trim_class(p.c) {
-                        Some(TrimClass::Opening | TrimClass::MiddleDot | TrimClass::IdeographicSpace | TrimClass::OtherOpen) => true,
+                        Some(
+                            TrimClass::Opening
+                            | TrimClass::MiddleDot
+                            | TrimClass::IdeographicSpace
+                            | TrimClass::OtherOpen,
+                        ) => true,
                         Some(TrimClass::Closing) => p.size >= slot.size,
                         _ => false,
                     })
@@ -1460,7 +1563,12 @@ fn apply_trimming(ctx: &Ctx<'_>, pieces: Vec<Piece>) -> Vec<Piece> {
                 TrimClass::Closing => {
                     let after = neighbour(Some(k + 1));
                     after.is_some_and(|n| match trim_class(n.c) {
-                        Some(TrimClass::Closing | TrimClass::MiddleDot | TrimClass::IdeographicSpace | TrimClass::OtherClose) => true,
+                        Some(
+                            TrimClass::Closing
+                            | TrimClass::MiddleDot
+                            | TrimClass::IdeographicSpace
+                            | TrimClass::OtherClose,
+                        ) => true,
                         Some(TrimClass::Opening) => n.size > slot.size,
                         _ => false,
                     })
@@ -1487,12 +1595,35 @@ fn apply_trimming(ctx: &Ctx<'_>, pieces: Vec<Piece>) -> Vec<Piece> {
     // Words are cut at the trimmed characters into runs of one kind.
     let mut out = Vec::with_capacity(pieces.len() + trimmed.len() * 2);
     for (i, piece) in pieces.into_iter().enumerate() {
-        let Piece::Word { text, style_node, can_break_before, wrap, hang, scale, trim, width } = piece else {
+        let Piece::Word {
+            text,
+            style_node,
+            can_break_before,
+            wrap,
+            hang,
+            scale,
+            trim,
+            width,
+        } = piece
+        else {
             out.push(piece);
             continue;
         };
-        if !text.chars().enumerate().any(|(index, _)| trimmed.contains(&(i, index))) {
-            out.push(Piece::Word { text, width, style_node, can_break_before, wrap, hang, scale, trim });
+        if !text
+            .chars()
+            .enumerate()
+            .any(|(index, _)| trimmed.contains(&(i, index)))
+        {
+            out.push(Piece::Word {
+                text,
+                width,
+                style_node,
+                can_break_before,
+                wrap,
+                hang,
+                scale,
+                trim,
+            });
             continue;
         }
         let base = TextProps::of(&ctx.style(style_node)).scaled(scale);
@@ -1575,7 +1706,12 @@ fn resolve_bidi(ctx: &Ctx<'_>, pieces: Vec<Piece>, base: Base) -> (Vec<Piece>, V
             out.push(piece);
             continue;
         };
-        let level_at = |offset: usize| byte_levels.get(start + offset).copied().unwrap_or(paragraph);
+        let level_at = |offset: usize| {
+            byte_levels
+                .get(start + offset)
+                .copied()
+                .unwrap_or(paragraph)
+        };
         // Where the level changes inside the word.
         let mut cuts = vec![0usize];
         let mut last = level_at(0);
@@ -1602,7 +1738,9 @@ fn resolve_bidi(ctx: &Ctx<'_>, pieces: Vec<Piece>, base: Base) -> (Vec<Piece>, V
         }
         cuts.push(word.len());
         let props = if trim {
-            TextProps::of(&ctx.style(style_node)).scaled(scale).trimmed()
+            TextProps::of(&ctx.style(style_node))
+                .scaled(scale)
+                .trimmed()
         } else {
             TextProps::of(&ctx.style(style_node)).scaled(scale)
         };
@@ -1733,7 +1871,13 @@ pub(crate) fn layout_run_around(
             next: None,
         },
     };
-    let lines = break_lines(&pieces, indent, &room, strut_above + strut_below, first_in_block);
+    let lines = break_lines(
+        &pieces,
+        indent,
+        &room,
+        strut_above + strut_below,
+        first_in_block,
+    );
     let line_count = lines.len();
     let mut y = 0.0f64;
     // Inline boxes still open across lines, with where each starts on the line.
@@ -1800,7 +1944,11 @@ pub(crate) fn layout_run_around(
             };
             // A middle-aligned box is centred, not baseline-shifted by a fixed amount.
             let entry = entry.map(|(above, below, align)| match align {
-                Align::Middle(half_x) => (above, below, Align::Baseline(half_x - (above - below) / 2.0)),
+                Align::Middle(half_x) => (
+                    above,
+                    below,
+                    Align::Baseline(half_x - (above - below) / 2.0),
+                ),
                 other => (above, below, other),
             });
             if let Some((above, below, align)) = entry {
@@ -1896,21 +2044,20 @@ pub(crate) fn layout_run_around(
             }
         }
         let visible = line.width - hang_left - hang_right;
-        let extra_per_space =
-            if line_align == "justify" && (!last_line || align_last.is_some()) {
-                let spaces = line
-                    .items
-                    .iter()
-                    .filter(|i| matches!(i, LineItem::Space(..)))
-                    .count();
-                if spaces > 0 {
-                    ((available - visible).max(0.0)) / spaces as f64
-                } else {
-                    0.0
-                }
+        let extra_per_space = if line_align == "justify" && (!last_line || align_last.is_some()) {
+            let spaces = line
+                .items
+                .iter()
+                .filter(|i| matches!(i, LineItem::Space(..)))
+                .count();
+            if spaces > 0 {
+                ((available - visible).max(0.0)) / spaces as f64
             } else {
                 0.0
-            };
+            }
+        } else {
+            0.0
+        };
         let used_width = line.width
             + extra_per_space
                 * line
@@ -2048,7 +2195,8 @@ pub(crate) fn layout_run_around(
                             Align::Baseline(shift) => baseline - shift - a.baseline,
                             Align::Middle(half_x) => {
                                 let above = a.margin_top + a.baseline;
-                                let below = (a.margin_top + a.fragment.height + a.margin_bottom) - above;
+                                let below =
+                                    (a.margin_top + a.fragment.height + a.margin_bottom) - above;
                                 baseline - (half_x - (above - below) / 2.0) - a.baseline
                             }
                             Align::Top => a.margin_top,
@@ -2192,14 +2340,18 @@ mod tests {
         let own = &f.children[0].children[0];
         let plain = &f.children[1].children[0];
         let t = texts(own);
-        let own_width = |text: &str| blueice_font::measure_text_width_in(text, 16.0, false, false, Some(face));
+        let own_width =
+            |text: &str| blueice_font::measure_text_width_in(text, 16.0, false, false, Some(face));
         assert_eq!(t.len(), 2);
         assert!(
             (t[1].1 - (own_width("Hello") + own_width(" "))).abs() < 0.01,
             "the second word starts where the face's own widths put it: {t:?}"
         );
         assert!((texts(plain)[1].1 - (word_width("Hello") + space())).abs() < 0.01);
-        assert!((t[1].1 - texts(plain)[1].1).abs() > 0.5, "and not where the bundled font does");
+        assert!(
+            (t[1].1 - texts(plain)[1].1).abs() > 0.5,
+            "and not where the bundled font does"
+        );
         // Line boxes follow the face's own ascent and descent.
         let (a, d) = blueice_font::ascent_descent_in(16.0, false, false, Some(face));
         let (ba, bd) = blueice_font::ascent_descent(16.0, false, false);
@@ -2224,7 +2376,11 @@ mod tests {
             _ => panic!("text expected"),
         };
         let plain = blueice_font::measure_text_width_in("Hello", 16.0, false, false, Some(face));
-        assert!((width(1) - plain).abs() < 0.01, "a real bold is measured as it is: {} {plain}", width(1));
+        assert!(
+            (width(1) - plain).abs() < 0.01,
+            "a real bold is measured as it is: {} {plain}",
+            width(1)
+        );
         assert!(
             (width(0) - plain - 5.0 * 16.0 * 0.0278).abs() < 0.05,
             "each glyph advances 0.0278 em further: {} {plain}",
@@ -2281,7 +2437,11 @@ mod tests {
         let lines = &f.children[0].children;
         assert_eq!(lines.len(), 4, "a, b, blank, c");
         assert!(lines[2].children.is_empty());
-        assert_eq!(lines[3].y, 3.0 * 19.1875, "a default line is 19.2px, kept as 19.1875 (a whole number of 1/64)");
+        assert_eq!(
+            lines[3].y,
+            3.0 * 19.1875,
+            "a default line is 19.2px, kept as 19.1875 (a whole number of 1/64)"
+        );
     }
 
     const HE1: &str = "\u{5d0}\u{5d1}\u{5d2}";
@@ -2320,7 +2480,10 @@ mod tests {
         let r = runs(only_line(&f));
         let order: Vec<&str> = r.iter().map(|r| r.0.as_str()).collect();
         assert_eq!(order, ["abc", HE2, HE1, "def"]);
-        assert_eq!(r.iter().map(|r| r.2).collect::<Vec<_>>(), [false, true, true, false]);
+        assert_eq!(
+            r.iter().map(|r| r.2).collect::<Vec<_>>(),
+            [false, true, true, false]
+        );
     }
 
     #[test]
@@ -2328,27 +2491,50 @@ mod tests {
         let f = body("<p>abc def</p>", "p { direction: rtl }", 300.0);
         let line = only_line(&f);
         let r = runs(line);
-        assert_eq!(r.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["abc", "def"]);
-        assert!(r.iter().all(|r| !r.2), "Latin words are still drawn left to right");
+        assert_eq!(
+            r.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
+            ["abc", "def"]
+        );
+        assert!(
+            r.iter().all(|r| !r.2),
+            "Latin words are still drawn left to right"
+        );
         let width = word_width("abc") + space() + word_width("def");
-        assert!((line.x - (300.0 - width)).abs() < 0.01, "start is the right edge");
+        assert!(
+            (line.x - (300.0 - width)).abs() < 0.01,
+            "start is the right edge"
+        );
     }
 
     #[test]
     fn a_right_to_left_block_reads_its_runs_from_the_right() {
-        let f = body(&format!("<p>abc {HE1} def</p>"), "p { direction: rtl }", 300.0);
+        let f = body(
+            &format!("<p>abc {HE1} def</p>"),
+            "p { direction: rtl }",
+            300.0,
+        );
         let r = runs(only_line(&f));
         // abc is read first, so it is the rightmost run; def is read last, leftmost
-        assert_eq!(r.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["def", HE1, "abc"]);
+        assert_eq!(
+            r.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
+            ["def", HE1, "abc"]
+        );
     }
 
     #[test]
     fn digits_in_right_to_left_text_stay_in_reading_order() {
-        let f = body(&format!("<p>{HE1} 123 {HE2}</p>"), "p { direction: rtl }", 300.0);
+        let f = body(
+            &format!("<p>{HE1} 123 {HE2}</p>"),
+            "p { direction: rtl }",
+            300.0,
+        );
         let r = runs(only_line(&f));
         let order: Vec<&str> = r.iter().map(|r| r.0.as_str()).collect();
         assert_eq!(order, [HE2, "123", HE1]);
-        assert_eq!(r.iter().map(|r| r.2).collect::<Vec<_>>(), [true, false, true]);
+        assert_eq!(
+            r.iter().map(|r| r.2).collect::<Vec<_>>(),
+            [true, false, true]
+        );
     }
 
     #[test]
@@ -2365,7 +2551,10 @@ mod tests {
         assert_eq!(x("p { direction: rtl; text-align: end }"), 0.0);
         assert_eq!(x("p { direction: rtl; text-align: left }"), 0.0);
         assert!((x("p { direction: rtl; text-align: right }") - (w - hi)).abs() < 0.01);
-        assert!((x("p { direction: rtl }") - (w - hi)).abs() < 0.01, "start is the default");
+        assert!(
+            (x("p { direction: rtl }") - (w - hi)).abs() < 0.01,
+            "start is the default"
+        );
     }
 
     #[test]
@@ -2373,7 +2562,10 @@ mod tests {
         let f = body(&format!("<p dir=rtl>{HE1} {HE2}</p>"), "", 300.0);
         let line = only_line(&f);
         let r = runs(line);
-        assert_eq!(r[0].0, HE2, "the first word is at the right, so it is last on the line");
+        assert_eq!(
+            r[0].0, HE2,
+            "the first word is at the right, so it is last on the line"
+        );
         let width = word_width(HE1) + space() + word_width(HE2);
         assert!((line.x - (300.0 - width)).abs() < 0.01);
         // an isolated span does not let its neighbours reorder its words
@@ -2399,25 +2591,40 @@ mod tests {
     fn a_bdo_overrides_the_direction_of_what_it_holds() {
         let f = body("<p><bdo dir=rtl>abc def</bdo></p>", "", 300.0);
         let r = runs(only_line(&f));
-        assert_eq!(r.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["def", "abc"]);
-        assert!(r.iter().all(|r| r.2), "overridden Latin is drawn reversed too");
+        assert_eq!(
+            r.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
+            ["def", "abc"]
+        );
+        assert!(
+            r.iter().all(|r| r.2),
+            "overridden Latin is drawn reversed too"
+        );
     }
 
     fn run_texts(f: &Fragment) -> Vec<Vec<String>> {
         f.children[0]
             .children
             .iter()
-            .map(|line| line.children.iter().filter_map(|c| match &c.kind {
-                FragmentKind::Text(t) => Some(t.clone()),
-                _ => None,
-            }).collect())
+            .map(|line| {
+                line.children
+                    .iter()
+                    .filter_map(|c| match &c.kind {
+                        FragmentKind::Text(t) => Some(t.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            })
             .collect()
     }
 
     #[test]
     fn an_opening_bracket_is_not_left_at_the_end_of_a_line() {
         // 3em wide: "あいう（" would put the bracket last; it goes to the next line with え
-        let f = body("<p>\u{3042}\u{3044}\u{3046}\u{ff08}\u{3048}</p>", "p { width: 48px }", 400.0);
+        let f = body(
+            "<p>\u{3042}\u{3044}\u{3046}\u{ff08}\u{3048}</p>",
+            "p { width: 48px }",
+            400.0,
+        );
         let lines = run_texts(&f);
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert_eq!(lines[0].concat(), "\u{3042}\u{3044}\u{3046}");
@@ -2426,7 +2633,11 @@ mod tests {
 
     #[test]
     fn a_dash_or_ellipsis_pair_is_never_split() {
-        let f = body("<p>\u{3042}\u{3044}\u{2014}\u{2014}\u{3046}</p>", "p { width: 48px }", 400.0);
+        let f = body(
+            "<p>\u{3042}\u{3044}\u{2014}\u{2014}\u{3046}</p>",
+            "p { width: 48px }",
+            400.0,
+        );
         let lines = run_texts(&f);
         assert!(
             lines.iter().all(|l| {
@@ -2443,13 +2654,23 @@ mod tests {
         // 4em of text and a stop in a 4em line: without hanging the stop pulls え down with it
         let plain = body(text, "p { width: 64px }", 400.0);
         assert_eq!(run_texts(&plain).len(), 2, "{:?}", run_texts(&plain));
-        let hanging = body(text, "p { width: 64px; hanging-punctuation: allow-end }", 400.0);
+        let hanging = body(
+            text,
+            "p { width: 64px; hanging-punctuation: allow-end }",
+            400.0,
+        );
         let lines = run_texts(&hanging);
         assert_eq!(lines.len(), 1, "{lines:?}");
-        assert_eq!(lines[0].concat(), "\u{3042}\u{3044}\u{3046}\u{3048}\u{3002}");
+        assert_eq!(
+            lines[0].concat(),
+            "\u{3042}\u{3044}\u{3046}\u{3048}\u{3002}"
+        );
         let line = &hanging.children[0].children[0];
         let last = line.children.last().unwrap();
-        assert!(last.x + last.width > 64.0 + 1.0, "the stop is outside the 64px line");
+        assert!(
+            last.x + last.width > 64.0 + 1.0,
+            "the stop is outside the 64px line"
+        );
     }
 
     fn first_line(f: &Fragment) -> &Fragment {
@@ -2461,11 +2682,28 @@ mod tests {
         let w = 100.0;
         let text = "<p>\u{3042}\u{3044}\u{3002}</p>";
         let plain = body(text, "p { text-align: right }", w);
-        assert!((first_line(&plain).x - (w - 48.0)).abs() < 0.01, "three ems, all inside");
-        let force = body(text, "p { text-align: right; hanging-punctuation: force-end }", w);
-        assert!((first_line(&force).x - (w - 32.0)).abs() < 0.01, "the stop is outside the line");
-        let allow = body(text, "p { text-align: right; hanging-punctuation: allow-end }", w);
-        assert!((first_line(&allow).x - (w - 48.0)).abs() < 0.01, "it fits, so it stays inside");
+        assert!(
+            (first_line(&plain).x - (w - 48.0)).abs() < 0.01,
+            "three ems, all inside"
+        );
+        let force = body(
+            text,
+            "p { text-align: right; hanging-punctuation: force-end }",
+            w,
+        );
+        assert!(
+            (first_line(&force).x - (w - 32.0)).abs() < 0.01,
+            "the stop is outside the line"
+        );
+        let allow = body(
+            text,
+            "p { text-align: right; hanging-punctuation: allow-end }",
+            w,
+        );
+        assert!(
+            (first_line(&allow).x - (w - 48.0)).abs() < 0.01,
+            "it fits, so it stays inside"
+        );
     }
 
     #[test]
@@ -2473,14 +2711,25 @@ mod tests {
         let text = "<p>\u{300c}\u{3042}\u{3044}</p><p>\u{300c}\u{3042}</p>";
         let plain = body(text, "p { width: 100px }", 100.0);
         assert_eq!(first_line(&plain).children[0].x, 0.0);
-        let hung = body(text, "p { width: 100px; hanging-punctuation: first }", 100.0);
+        let hung = body(
+            text,
+            "p { width: 100px; hanging-punctuation: first }",
+            100.0,
+        );
         let line = first_line(&hung);
-        assert!((line.x + line.children[0].x + 16.0).abs() < 0.01, "the bracket sits left of the edge");
+        assert!(
+            (line.x + line.children[0].x + 16.0).abs() < 0.01,
+            "the bracket sits left of the edge"
+        );
         // the text after the bracket starts at the edge: one em into that run
         assert!((line.x + line.children[0].x + 16.0 - 0.0).abs() < 0.01);
         // only the first line of the element
         let later = &hung.children[1].children[0];
-        assert_eq!(later.x + later.children[0].x, -16.0, "each paragraph's own first line");
+        assert_eq!(
+            later.x + later.children[0].x,
+            -16.0,
+            "each paragraph's own first line"
+        );
     }
 
     #[test]
@@ -2495,20 +2744,33 @@ mod tests {
         let last = line.children.last().unwrap();
         assert!(last.x + last.width > 32.0 + 1.0, "the bracket is outside");
         // a closing bracket that is not at the end of the last line does not hang
-        let mid = body("<p>\u{3042}\u{300d}\u{3044}\u{3046}</p>", "p { width: 32px; hanging-punctuation: last }", 100.0);
+        let mid = body(
+            "<p>\u{3042}\u{300d}\u{3044}\u{3046}</p>",
+            "p { width: 32px; hanging-punctuation: last }",
+            100.0,
+        );
         assert!(run_texts(&mid).len() >= 2);
     }
 
     #[test]
-    fn a_stop_hangs_past_the_left_end_of_a_right_to_left_line_and_an_opening_bracket_past_the_right() {
+    fn a_stop_hangs_past_the_left_end_of_a_right_to_left_line_and_an_opening_bracket_past_the_right(
+    ) {
         let (gd, ab) = ("\u{5d2}\u{5d3}", "\u{5d0}\u{5d1}");
         let w = blueice_font::measure_text_width(ab, 16.0, false, false)
             + blueice_font::measure_text_width(" ", 16.0, false, false)
             + blueice_font::measure_text_width(gd, 16.0, false, false);
         let stop = blueice_font::measure_text_width(".", 16.0, false, false);
         let text = format!("<p>{gd} {ab}.</p>");
-        let plain = body(&text, &format!("p {{ direction: rtl; width: {w}px }}"), 400.0);
-        assert!(run_texts(&plain).len() >= 2, "the stop does not fit: {:?}", run_texts(&plain));
+        let plain = body(
+            &text,
+            &format!("p {{ direction: rtl; width: {w}px }}"),
+            400.0,
+        );
+        assert!(
+            run_texts(&plain).len() >= 2,
+            "the stop does not fit: {:?}",
+            run_texts(&plain)
+        );
         let hung = body(
             &text,
             &format!("p {{ direction: rtl; width: {w}px; hanging-punctuation: allow-end }}"),
@@ -2517,7 +2779,11 @@ mod tests {
         let lines = run_texts(&hung);
         assert_eq!(lines.len(), 1, "{lines:?}");
         let line = first_line(&hung);
-        let leftmost = line.children.iter().map(|c| c.x).fold(f64::INFINITY, f64::min);
+        let leftmost = line
+            .children
+            .iter()
+            .map(|c| c.x)
+            .fold(f64::INFINITY, f64::min);
         assert!(
             (line.x + leftmost + stop).abs() < 0.01,
             "the stop is just left of the box: {} {leftmost} {stop}",
@@ -2531,15 +2797,31 @@ mod tests {
             400.0,
         );
         let line = first_line(&f);
-        let rightmost = line.children.iter().map(|c| c.x + c.width).fold(0.0, f64::max);
-        assert!(line.x + rightmost > 100.0 + bracket - 0.5, "the bracket is outside on the right: {}", line.x + rightmost);
+        let rightmost = line
+            .children
+            .iter()
+            .map(|c| c.x + c.width)
+            .fold(0.0, f64::max);
+        assert!(
+            line.x + rightmost > 100.0 + bracket - 0.5,
+            "the bracket is outside on the right: {}",
+            line.x + rightmost
+        );
     }
 
     #[test]
     fn hanging_does_not_apply_to_letters_or_without_the_property() {
-        let f = body("<p>aaaa bbbb.</p>", "p { width: 40px; hanging-punctuation: allow-end }", 400.0);
+        let f = body(
+            "<p>aaaa bbbb.</p>",
+            "p { width: 40px; hanging-punctuation: allow-end }",
+            400.0,
+        );
         assert!(run_texts(&f).len() >= 2);
-        let f = body("<p>\u{3042}\u{3044}\u{3046}\u{3048}\u{3002}</p>", "p { width: 64px; hanging-punctuation: none }", 400.0);
+        let f = body(
+            "<p>\u{3042}\u{3044}\u{3046}\u{3048}\u{3002}</p>",
+            "p { width: 64px; hanging-punctuation: none }",
+            400.0,
+        );
         assert_eq!(run_texts(&f).len(), 2);
     }
 
@@ -2563,18 +2845,35 @@ mod tests {
         // without it, Latin words in a right-to-left block stay left to right
         let plain = body("<p>abc def</p>", "p { direction: rtl }", 300.0);
         let r = runs(first_line(&plain));
-        assert_eq!(r.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["abc", "def"]);
+        assert_eq!(
+            r.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
+            ["abc", "def"]
+        );
         assert!(r.iter().all(|r| !r.2));
         // with it, the words come in reverse and are drawn reversed
-        let over = body("<p>abc def</p>", "p { direction: rtl; unicode-bidi: bidi-override }", 300.0);
+        let over = body(
+            "<p>abc def</p>",
+            "p { direction: rtl; unicode-bidi: bidi-override }",
+            300.0,
+        );
         let r = runs(first_line(&over));
-        assert_eq!(r.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["def", "abc"]);
+        assert_eq!(
+            r.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
+            ["def", "abc"]
+        );
         assert!(r.iter().all(|r| r.2), "{r:?}");
         // and the other way round: Hebrew in a left-to-right block overridden stays in order
         let he = "\u{5d0}\u{5d1} \u{5d2}\u{5d3}";
-        let over = body(&format!("<p>{he}</p>"), "p { direction: ltr; unicode-bidi: bidi-override }", 300.0);
+        let over = body(
+            &format!("<p>{he}</p>"),
+            "p { direction: ltr; unicode-bidi: bidi-override }",
+            300.0,
+        );
         let r = runs(first_line(&over));
-        assert_eq!(r.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["\u{5d0}\u{5d1}", "\u{5d2}\u{5d3}"]);
+        assert_eq!(
+            r.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
+            ["\u{5d0}\u{5d1}", "\u{5d2}\u{5d3}"]
+        );
         assert!(r.iter().all(|r| !r.2));
     }
 
@@ -2593,37 +2892,74 @@ mod tests {
     #[test]
     fn small_caps_are_made_of_smaller_capitals_where_the_face_has_none() {
         // the bundled face has no `smcp`
-        let f = body("<p>Hello World</p>", "p { font-variant: small-caps }", 400.0);
+        let f = body(
+            "<p>Hello World</p>",
+            "p { font-variant: small-caps }",
+            400.0,
+        );
         let runs = scaled_runs(&f);
         let texts: Vec<&str> = runs.iter().map(|r| r.0.as_str()).collect();
         assert_eq!(texts, ["H", "ELLO", "W", "ORLD"], "{runs:?}");
-        assert_eq!(runs.iter().map(|r| r.1).collect::<Vec<_>>(), [1.0, 0.7, 1.0, 0.7]);
+        assert_eq!(
+            runs.iter().map(|r| r.1).collect::<Vec<_>>(),
+            [1.0, 0.7, 1.0, 0.7]
+        );
         // the small ones are as wide as capitals at 70% of the size
         let line = first_line(&f);
-        let elo = line.children.iter().find(|c| matches!(&c.kind, FragmentKind::Text(t) if t == "ELLO")).unwrap();
-        assert!((elo.width - word_width_at("ELLO", 16.0 * 0.7)).abs() < 0.01, "{}", elo.width);
+        let elo = line
+            .children
+            .iter()
+            .find(|c| matches!(&c.kind, FragmentKind::Text(t) if t == "ELLO"))
+            .unwrap();
+        assert!(
+            (elo.width - word_width_at("ELLO", 16.0 * 0.7)).abs() < 0.01,
+            "{}",
+            elo.width
+        );
         // all-small-caps makes the capitals small too
         let f = body("<p>Hi</p>", "p { font-variant: all-small-caps }", 400.0);
         assert_eq!(scaled_runs(&f), [("HI".to_string(), 0.7)]);
         // the property turned off, or synthesis refused, leaves the text alone
-        for css in ["p { font-variant: normal }", "p { font-variant: small-caps; font-synthesis: none }", "p { font-variant: small-caps; font-synthesis-small-caps: none }"] {
+        for css in [
+            "p { font-variant: normal }",
+            "p { font-variant: small-caps; font-synthesis: none }",
+            "p { font-variant: small-caps; font-synthesis-small-caps: none }",
+        ] {
             let f = body("<p>Hello</p>", css, 400.0);
             assert_eq!(scaled_runs(&f), [("Hello".to_string(), 1.0)], "{css}");
         }
         // petite capitals without `pcap` are small capitals, and unicase draws the capitals small
         let f = body("<p>Hello</p>", "p { font-variant: petite-caps }", 400.0);
-        assert_eq!(scaled_runs(&f), [("H".to_string(), 1.0), ("ELLO".to_string(), 0.7)]);
+        assert_eq!(
+            scaled_runs(&f),
+            [("H".to_string(), 1.0), ("ELLO".to_string(), 0.7)]
+        );
         let f = body("<p>Hi</p>", "p { font-variant: all-petite-caps }", 400.0);
         assert_eq!(scaled_runs(&f), [("HI".to_string(), 0.7)]);
         let f = body("<p>Hello</p>", "p { font-variant-caps: unicase }", 400.0);
-        assert_eq!(scaled_runs(&f), [("H".to_string(), 0.7), ("ello".to_string(), 1.0)]);
+        assert_eq!(
+            scaled_runs(&f),
+            [("H".to_string(), 0.7), ("ello".to_string(), 1.0)]
+        );
         // titling capitals have no visible effect without the feature, and `smcp` 0 refuses small caps
-        let f = body("<p>Hello</p>", "p { font-variant-caps: titling-caps }", 400.0);
+        let f = body(
+            "<p>Hello</p>",
+            "p { font-variant-caps: titling-caps }",
+            400.0,
+        );
         assert_eq!(scaled_runs(&f), [("Hello".to_string(), 1.0)]);
-        let f = body("<p>Hello</p>", "p { font-variant: small-caps; font-feature-settings: \"smcp\" 0 }", 400.0);
+        let f = body(
+            "<p>Hello</p>",
+            "p { font-variant: small-caps; font-feature-settings: \"smcp\" 0 }",
+            400.0,
+        );
         assert_eq!(scaled_runs(&f), [("Hello".to_string(), 1.0)]);
         // synthesis that lists the other kinds only does not synthesize small caps
-        let f = body("<p>Hello</p>", "p { font-variant: small-caps; font-synthesis: weight style }", 400.0);
+        let f = body(
+            "<p>Hello</p>",
+            "p { font-variant: small-caps; font-synthesis: weight style }",
+            400.0,
+        );
         assert_eq!(scaled_runs(&f), [("Hello".to_string(), 1.0)]);
     }
 
@@ -2646,29 +2982,63 @@ mod tests {
     fn adjacent_fullwidth_punctuation_loses_its_blank_half_unless_space_all() {
         let (open_full, open_half) = full_and_half("\u{300c}");
         let (close_full, close_half) = full_and_half("\u{300d}");
-        assert!(open_half < open_full - 1.0 && close_half < close_full - 1.0, "the face can trim: {open_half} {close_half}");
+        assert!(
+            open_half < open_full - 1.0 && close_half < close_full - 1.0,
+            "the face can trim: {open_half} {close_half}"
+        );
         // a closing mark before an opening one: the opening one is trimmed
         let pair = "<p>\u{300d}\u{300c}</p>";
         assert!((line_width(pair, "") - (close_full + open_half)).abs() < 0.01);
-        assert!((line_width(pair, "p { text-spacing-trim: space-all }") - (close_full + open_full)).abs() < 0.01);
+        assert!(
+            (line_width(pair, "p { text-spacing-trim: space-all }") - (close_full + open_full))
+                .abs()
+                < 0.01
+        );
         // an opening mark after an opening one, a closing mark before a closing one
-        assert!((line_width("<p>\u{ff08}\u{ff08}</p>", "") - (full_and_half("\u{ff08}").0 + full_and_half("\u{ff08}").1)).abs() < 0.01);
-        assert!((line_width("<p>\u{ff09}\u{ff09}</p>", "") - (full_and_half("\u{ff09}").1 + full_and_half("\u{ff09}").0)).abs() < 0.01);
+        assert!(
+            (line_width("<p>\u{ff08}\u{ff08}</p>", "")
+                - (full_and_half("\u{ff08}").0 + full_and_half("\u{ff08}").1))
+                .abs()
+                < 0.01
+        );
+        assert!(
+            (line_width("<p>\u{ff09}\u{ff09}</p>", "")
+                - (full_and_half("\u{ff09}").1 + full_and_half("\u{ff09}").0))
+                .abs()
+                < 0.01
+        );
         // between letters both stay full width
         let framed = "<p>\u{3042}\u{300c}\u{3042}\u{300d}\u{3042}</p>";
         let a = full_and_half("\u{3042}").0;
         assert!((line_width(framed, "") - (3.0 * a + open_full + close_full)).abs() < 0.01);
         // trim-all trims them wherever they are
-        assert!((line_width(framed, "p { text-spacing-trim: trim-all }") - (3.0 * a + open_half + close_half)).abs() < 0.01);
+        assert!(
+            (line_width(framed, "p { text-spacing-trim: trim-all }")
+                - (3.0 * a + open_half + close_half))
+                .abs()
+                < 0.01
+        );
     }
 
     #[test]
     fn a_block_level_picture_with_auto_side_margins_is_centred() {
         let x_of = |css: &str| {
-            let f = body("<img width=44 height=44 alt=x>", &format!("img {{ display: block; {css} }}"), 400.0);
-            f.children.iter().find(|c| c.width == 44.0).map(|c| c.x).unwrap_or(f64::NAN)
+            let f = body(
+                "<img width=44 height=44 alt=x>",
+                &format!("img {{ display: block; {css} }}"),
+                400.0,
+            );
+            f.children
+                .iter()
+                .find(|c| c.width == 44.0)
+                .map(|c| c.x)
+                .unwrap_or(f64::NAN)
         };
-        assert!((x_of("margin: 0 auto") - 178.0).abs() < 0.01, "{}", x_of("margin: 0 auto"));
+        assert!(
+            (x_of("margin: 0 auto") - 178.0).abs() < 0.01,
+            "{}",
+            x_of("margin: 0 auto")
+        );
         assert!((x_of("margin-left: auto") - 356.0).abs() < 0.01);
         assert!((x_of("margin-right: auto") - 0.0).abs() < 0.01);
         assert!((x_of("margin: 0 10px") - 10.0).abs() < 0.01);
@@ -2685,7 +3055,11 @@ mod tests {
         );
         let row = &f.children[0];
         let after = row.children.last().expect("the second item");
-        assert!(after.x < 100.0, "the item after the picture starts at {}", after.x);
+        assert!(
+            after.x < 100.0,
+            "the item after the picture starts at {}",
+            after.x
+        );
     }
 
     #[test]
@@ -2704,8 +3078,14 @@ mod tests {
             placeholders(&f, &mut found);
             found
         };
-        assert_eq!(shown("<input type=search placeholder='Search Wikipedia'>"), ["Search Wikipedia"]);
-        assert_eq!(shown("<textarea placeholder='Notes'></textarea>"), ["Notes"]);
+        assert_eq!(
+            shown("<input type=search placeholder='Search Wikipedia'>"),
+            ["Search Wikipedia"]
+        );
+        assert_eq!(
+            shown("<textarea placeholder='Notes'></textarea>"),
+            ["Notes"]
+        );
         assert!(shown("<input placeholder='Name' value='Ada'>").is_empty());
         assert!(shown("<input type=checkbox placeholder='x'>").is_empty());
         assert!(shown("<input>").is_empty());
@@ -2715,15 +3095,30 @@ mod tests {
     fn a_table_with_a_width_and_auto_side_margins_is_centred() {
         let x_of = |html: &str| {
             let f = body(html, "table { width: 50% }", 400.0);
-            f.children.iter().find(|c| c.width > 0.0).map(|c| (c.x, c.width)).unwrap()
+            f.children
+                .iter()
+                .find(|c| c.width > 0.0)
+                .map(|c| (c.x, c.width))
+                .unwrap()
         };
         let (x, w) = x_of("<table style='margin: 0 auto'><tr><td>a</td></tr></table>");
-        assert!((w - 200.0).abs() < 0.5 && (x - 100.0).abs() < 0.5, "x={x} w={w}");
+        assert!(
+            (w - 200.0).abs() < 0.5 && (x - 100.0).abs() < 0.5,
+            "x={x} w={w}"
+        );
         let (x, _) = x_of("<table style='margin-left: auto'><tr><td>a</td></tr></table>");
         assert!((x - 200.0).abs() < 0.5, "pushed to the right: x={x}");
-        let centred = body("<center><table><tr><td>a</td></tr></table></center>", "table { width: 50% }", 400.0);
+        let centred = body(
+            "<center><table><tr><td>a</td></tr></table></center>",
+            "table { width: 50% }",
+            400.0,
+        );
         let table = &centred.children[0].children[0];
-        assert!((table.x - 100.0).abs() < 0.5, "centred by <center>: x={}", table.x);
+        assert!(
+            (table.x - 100.0).abs() < 0.5,
+            "centred by <center>: x={}",
+            table.x
+        );
     }
 
     #[test]
@@ -2731,14 +3126,23 @@ mod tests {
         // The line-height quirk: Hacker News' 20px logo cell is 20px tall, not 23.
         let height = |doctype: &str| {
             let f = body(
-                &format!("{doctype}<html><body><div><img width=20 height=20 alt=x></div></body></html>"),
+                &format!(
+                    "{doctype}<html><body><div><img width=20 height=20 alt=x></div></body></html>"
+                ),
                 "",
                 400.0,
             );
             f.children[0].height
         };
-        assert_eq!(height(""), 20.0, "quirks mode: the picture alone sets the height");
-        assert!(height("<!DOCTYPE html>") > 20.5, "standards mode keeps the strut's descent");
+        assert_eq!(
+            height(""),
+            20.0,
+            "quirks mode: the picture alone sets the height"
+        );
+        assert!(
+            height("<!DOCTYPE html>") > 20.5,
+            "standards mode keeps the strut's descent"
+        );
         // A line with text keeps its strut in both.
         let text = body("<div>x<img width=20 height=20 alt=x></div>", "", 400.0);
         assert!(text.children[0].height > 20.5);
@@ -2752,18 +3156,25 @@ mod tests {
         // strut (16): 29 in all, where standards mode is two full lines.
         let height = |doctype: &str| {
             let f = body(
-                &format!("{doctype}<html><body><div><span>links</span><br><br></div></body></html>"),
+                &format!(
+                    "{doctype}<html><body><div><span>links</span><br><br></div></body></html>"
+                ),
                 "div { font-size: 20px } span { font-size: 10px }",
                 600.0,
             );
             f.children[0].height
         };
         let (quirks, standards) = (height(""), height("<!DOCTYPE html>"));
-        assert!(quirks < standards - 5.0, "quirks {quirks} vs standards {standards}");
+        assert!(
+            quirks < standards - 5.0,
+            "quirks {quirks} vs standards {standards}"
+        );
         // Text of the block's own on the line keeps the strut in both.
         let own = |doctype: &str| {
             body(
-                &format!("{doctype}<html><body><div>x <span>links</span><br><br></div></body></html>"),
+                &format!(
+                    "{doctype}<html><body><div>x <span>links</span><br><br></div></body></html>"
+                ),
                 "div { font-size: 20px } span { font-size: 10px }",
                 600.0,
             )
@@ -2782,7 +3193,11 @@ mod tests {
             600.0,
         );
         let outer = &f.children[0];
-        assert!(outer.width < 200.0, "the container is {} wide, not the whole line", outer.width);
+        assert!(
+            outer.width < 200.0,
+            "the container is {} wide, not the whole line",
+            outer.width
+        );
     }
 
     #[test]
@@ -2802,13 +3217,28 @@ mod tests {
             w.expect("the select's box")
         };
         let short = width_of("<select><option>ab</option></select>", "");
-        let long = width_of("<select><option>ab</option><option>abcdefghijklmnopqrstuvwxyz</option></select>", "");
+        let long = width_of(
+            "<select><option>ab</option><option>abcdefghijklmnopqrstuvwxyz</option></select>",
+            "",
+        );
         assert!(long > short + 100.0, "short {short}, long {long}");
         assert!(long < 400.0, "not the old fixed 20em: {long}");
-        assert_eq!(width_of("<select><option>ab</option></select>", "select { width: 250px }"), 250.0);
+        assert_eq!(
+            width_of(
+                "<select><option>ab</option></select>",
+                "select { width: 250px }"
+            ),
+            250.0
+        );
         // Drawn without the platform look, there is no arrow to leave room for.
-        let plain = width_of("<select><option>ab</option></select>", "select { appearance: none }");
-        assert!((short - plain - 24.0).abs() < 0.01, "short {short}, plain {plain}");
+        let plain = width_of(
+            "<select><option>ab</option></select>",
+            "select { appearance: none }",
+        );
+        assert!(
+            (short - plain - 24.0).abs() < 0.01,
+            "short {short}, plain {plain}"
+        );
     }
 
     #[test]
@@ -2863,25 +3293,38 @@ mod tests {
              .i::before { content: 'y'; font-size: 5px }",
             600.0,
         );
-        assert!(f.children[0].height >= 29.9, "line {}", f.children[0].height);
+        assert!(
+            f.children[0].height >= 29.9,
+            "line {}",
+            f.children[0].height
+        );
     }
 
     #[test]
     fn spaces_at_the_ends_of_an_inline_blocks_text_do_not_widen_it() {
         // python.org's search button: `<button>\n   GO\n   </button>` is as wide as "GO".
         fn width(html: &str) -> f64 {
-            let f = body(html, "b { display: inline-block } button { padding: 0 12px; border: 1px solid #000 }", 600.0);
+            let f = body(
+                html,
+                "b { display: inline-block } button { padding: 0 12px; border: 1px solid #000 }",
+                600.0,
+            );
             // body > div > line > the inline-block
             let line = &f.children[0].children[0];
             assert!(matches!(line.kind, FragmentKind::Line));
-            line.children.iter().find(|c| c.node.is_some()).expect("the inline-block").width
+            line.children
+                .iter()
+                .find(|c| c.node.is_some())
+                .expect("the inline-block")
+                .width
         }
         let plain = width("<div><b>GO</b></div>");
         let spaced = width("<div><b>\n      GO\n    </b></div>");
         assert!((plain - spaced).abs() < 0.01, "{plain} vs {spaced}");
         // A `<button>` is the same, whatever the page's styles say about its box.
         let plain = width("<div><button style='white-space:nowrap'>GO</button></div>");
-        let spaced = width("<div><button style='white-space:nowrap'>\n      GO\n    </button></div>");
+        let spaced =
+            width("<div><button style='white-space:nowrap'>\n      GO\n    </button></div>");
         assert!((plain - spaced).abs() < 0.01, "button: {plain} vs {spaced}");
         // ... also in a page's own face.
         let face = blueice_font::web::register(ROBOTO).expect("a face");
@@ -2905,9 +3348,19 @@ mod tests {
             600.0,
         );
         fn find_nav(f: &Fragment) -> Option<&Fragment> {
-            f.children.iter().find(|c| c.height > 0.0 && c.kind == FragmentKind::Block).and_then(|c| {
-                if c.children.iter().any(|g| matches!(g.kind, FragmentKind::Line)) { Some(c) } else { find_nav(c) }
-            })
+            f.children
+                .iter()
+                .find(|c| c.height > 0.0 && c.kind == FragmentKind::Block)
+                .and_then(|c| {
+                    if c.children
+                        .iter()
+                        .any(|g| matches!(g.kind, FragmentKind::Line))
+                    {
+                        Some(c)
+                    } else {
+                        find_nav(c)
+                    }
+                })
         }
         let nav = find_nav(&f).expect("the nav");
         assert!((nav.height - 32.0).abs() < 0.6, "nav height {}", nav.height);
@@ -2943,7 +3396,12 @@ mod tests {
         );
         let header = &f.children[0].children[0].children[0];
         let line = &f.children[0];
-        assert!((line.height - header.height).abs() < 0.5, "line {} header {}", line.height, header.height);
+        assert!(
+            (line.height - header.height).abs() < 0.5,
+            "line {} header {}",
+            line.height,
+            header.height
+        );
     }
 
     #[test]
@@ -2958,7 +3416,11 @@ mod tests {
             600.0,
         );
         let line = &f.children[0];
-        assert!(line.height > 48.0 + 2.0, "line {} should hold the box plus the strut's descent", line.height);
+        assert!(
+            line.height > 48.0 + 2.0,
+            "line {} should hold the box plus the strut's descent",
+            line.height
+        );
     }
 
     #[test]
@@ -2977,10 +3439,24 @@ mod tests {
         };
         let plain = line_height("");
         let contained = line_height("contain: content");
-        assert!((plain - 23.0).abs() < 0.6, "without containment the line is the link's {plain}");
-        assert!(contained > plain + 2.0, "with containment the line {contained} keeps the strut's descent below the link");
-        assert_eq!(line_height("contain: layout paint"), contained, "layout containment in a list");
-        assert_eq!(line_height("contain: paint"), plain, "paint containment alone keeps the baseline");
+        assert!(
+            (plain - 23.0).abs() < 0.6,
+            "without containment the line is the link's {plain}"
+        );
+        assert!(
+            contained > plain + 2.0,
+            "with containment the line {contained} keeps the strut's descent below the link"
+        );
+        assert_eq!(
+            line_height("contain: layout paint"),
+            contained,
+            "layout containment in a list"
+        );
+        assert_eq!(
+            line_height("contain: paint"),
+            plain,
+            "paint containment alone keeps the baseline"
+        );
     }
 
     #[test]
@@ -2993,7 +3469,11 @@ mod tests {
         );
         let a = &f.children[0].children[0];
         let in_64ths = a.width * 64.0;
-        assert!((in_64ths - in_64ths.round()).abs() < 1e-6, "width {} is not a whole number of 1/64 px", a.width);
+        assert!(
+            (in_64ths - in_64ths.round()).abs() < 1e-6,
+            "width {} is not a whole number of 1/64 px",
+            a.width
+        );
     }
 
     #[test]
@@ -3006,7 +3486,11 @@ mod tests {
             600.0,
         );
         let p = &f.children[0];
-        let lines = p.children.iter().filter(|c| matches!(c.kind, FragmentKind::Line)).count();
+        let lines = p
+            .children
+            .iter()
+            .filter(|c| matches!(c.kind, FragmentKind::Line))
+            .count();
         assert!(lines >= 2, "{lines}");
         assert_eq!(p.height, 25.59375 * lines as f64);
     }
@@ -3020,7 +3504,11 @@ mod tests {
             "div { line-height: 28.8px } select { font-size: 15px; line-height: 1.15; padding: 2px 6px; border: 1px solid #000; box-sizing: border-box }",
             600.0,
         );
-        assert!(f.children[0].height < 30.5, "line height {}", f.children[0].height);
+        assert!(
+            f.children[0].height < 30.5,
+            "line height {}",
+            f.children[0].height
+        );
     }
 
     #[test]
@@ -3068,7 +3556,11 @@ mod tests {
         let normal = body(html, "p { width: 100px }", 100.0);
         assert!(first_line(&normal).children[0].x.abs() < 0.01);
         for mode in ["trim-start", "trim-both"] {
-            let f = body(html, &format!("p {{ width: 100px; text-spacing-trim: {mode} }}"), 100.0);
+            let f = body(
+                html,
+                &format!("p {{ width: 100px; text-spacing-trim: {mode} }}"),
+                100.0,
+            );
             let line = first_line(&f);
             assert!(
                 (line.x + line.children[0].x + (open_full - open_half)).abs() < 0.01,
@@ -3080,17 +3572,37 @@ mod tests {
         let (close_full, close_half) = full_and_half("\u{300d}");
         let end = "<p>\u{3042}\u{300d}</p>";
         let right = |mode: &str| {
-            let f = body(end, &format!("p {{ text-align: right; width: 100px; text-spacing-trim: {mode} }}"), 100.0);
+            let f = body(
+                end,
+                &format!("p {{ text-align: right; width: 100px; text-spacing-trim: {mode} }}"),
+                100.0,
+            );
             first_line(&f).x
         };
-        assert!((right("normal") - (100.0 - a - close_full)).abs() < 0.01, "it fits, so it stays");
-        assert!((right("trim-both") - (100.0 - a - close_half)).abs() < 0.01, "always trimmed");
+        assert!(
+            (right("normal") - (100.0 - a - close_full)).abs() < 0.01,
+            "it fits, so it stays"
+        );
+        assert!(
+            (right("trim-both") - (100.0 - a - close_half)).abs() < 0.01,
+            "always trimmed"
+        );
         // when it does not fit it hangs by its blank half in normal too
         let text = "<p>\u{3042}\u{3044}\u{300d}</p>";
         let tight = format!("p {{ width: {}px }}", 2.0 * a + close_half + 0.5);
-        assert_eq!(run_texts(&body(text, &tight, 400.0)).len(), 1, "the closing mark hangs by its blank half");
-        let space_all = format!("p {{ width: {}px; text-spacing-trim: space-all }}", 2.0 * a + close_half + 0.5);
-        assert!(run_texts(&body(text, &space_all, 400.0)).len() > 1, "space-all trims nothing");
+        assert_eq!(
+            run_texts(&body(text, &tight, 400.0)).len(),
+            1,
+            "the closing mark hangs by its blank half"
+        );
+        let space_all = format!(
+            "p {{ width: {}px; text-spacing-trim: space-all }}",
+            2.0 * a + close_half + 0.5
+        );
+        assert!(
+            run_texts(&body(text, &space_all, 400.0)).len() > 1,
+            "space-all trims nothing"
+        );
     }
 
     #[test]
@@ -3115,7 +3627,9 @@ mod tests {
         assert!((x("p { text-align: right; text-align-last: left }")).abs() < 0.01);
         assert!((x("p { text-align-last: center }") - (w - hi) / 2.0).abs() < 0.01);
         assert!((x("p { direction: rtl; text-align: left; text-align-last: end }")).abs() < 0.01);
-        assert!((x("p { text-align: center; text-align-last: auto }") - (w - hi) / 2.0).abs() < 0.01);
+        assert!(
+            (x("p { text-align: center; text-align-last: auto }") - (w - hi) / 2.0).abs() < 0.01
+        );
         // only the last line: an earlier line still follows text-align
         let f = body(
             "<p>aaa bbb ccc ddd eee fff ggg hhh</p>",
@@ -3139,7 +3653,10 @@ mod tests {
         let lines = &f.children[0].children;
         assert!(lines.len() > 1);
         let first = &lines[0];
-        assert!(first.x.abs() < 0.5 && (first.x + first.width - 120.0).abs() < 0.5, "stretched");
+        assert!(
+            first.x.abs() < 0.5 && (first.x + first.width - 120.0).abs() < 0.5,
+            "stretched"
+        );
         let last = lines.last().unwrap();
         assert!(
             (last.x + last.width - 120.0).abs() < 0.01 && last.x > 1.0,
@@ -3160,7 +3677,11 @@ mod tests {
             .iter()
             .find(|c| c.kind == FragmentKind::Block)
             .expect("a painted inline box");
-        let word = line.children.iter().find(|c| matches!(c.kind, FragmentKind::Text(_))).unwrap();
+        let word = line
+            .children
+            .iter()
+            .find(|c| matches!(c.kind, FragmentKind::Text(_)))
+            .unwrap();
         // the padding sits to the right of the text, inside the box
         assert!((bg.x + bg.width - (word.x + word.width + 10.0)).abs() < 0.01);
         assert!((bg.x - word.x).abs() < 0.01);
@@ -3811,7 +4332,10 @@ mod tests {
             "label plus padding and border, not the 20em of a text field: {}",
             buttons[0].width
         );
-        assert!(buttons[1].width < buttons[0].width, "a shorter label is a narrower button");
+        assert!(
+            buttons[1].width < buttons[0].width,
+            "a shorter label is a narrower button"
+        );
         // The author's own width still wins.
         let wide = body(
             "<div style='width:600px'><input type=submit value='Search' style='width:200px'></div>",

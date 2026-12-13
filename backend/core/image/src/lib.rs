@@ -347,7 +347,12 @@ mod tests {
         let image = decode(AVIF).expect("an AVIF decodes");
         assert_eq!((image.width, image.height), (64, 48));
         let alpha = |x: u32| image.rgba[((24 * image.width + x) * 4 + 3) as usize];
-        assert!(alpha(2) < 130 && alpha(40) > 240, "{} {}", alpha(2), alpha(40));
+        assert!(
+            alpha(2) < 130 && alpha(40) > 240,
+            "{} {}",
+            alpha(2),
+            alpha(40)
+        );
         assert_eq!(intrinsic_size(AVIF), Some((64, 48)));
         assert!(decode(&AVIF[..AVIF.len() / 2]).is_none());
     }

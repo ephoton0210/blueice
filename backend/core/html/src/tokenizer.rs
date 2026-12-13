@@ -756,7 +756,9 @@ impl Tokenizer {
     }
 
     fn record_comment(&mut self, start: usize) {
-        let raw: String = self.input[start..self.pos.min(self.input.len())].iter().collect();
+        let raw: String = self.input[start..self.pos.min(self.input.len())]
+            .iter()
+            .collect();
         let text = ["-->", "--!>", ">"]
             .iter()
             .find_map(|end| raw.strip_suffix(end))

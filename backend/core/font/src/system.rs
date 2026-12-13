@@ -44,9 +44,11 @@ struct Family {
 fn family_files(name: &str) -> Option<Family> {
     let files: &'static [&'static str] = match name {
         "helvetica" | "sans-serif" => &["/System/Library/Fonts/Helvetica.ttc"],
-        "system-ui" | "-apple-system" | "blinkmacsystemfont" | "ui-sans-serif" | "san francisco" => {
-            &["/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/SFNSItalic.ttf"]
-        }
+        "system-ui" | "-apple-system" | "blinkmacsystemfont" | "ui-sans-serif"
+        | "san francisco" => &[
+            "/System/Library/Fonts/SFNS.ttf",
+            "/System/Library/Fonts/SFNSItalic.ttf",
+        ],
         "helvetica neue" => &["/System/Library/Fonts/HelveticaNeue.ttc"],
         "arial" => &[
             "/System/Library/Fonts/Supplemental/Arial.ttf",
@@ -87,7 +89,10 @@ fn family_files(name: &str) -> Option<Family> {
         ],
         _ => return None,
     };
-    let legacy = matches!(name, "helvetica" | "sans-serif" | "times" | "serif" | "ui-serif" | "courier");
+    let legacy = matches!(
+        name,
+        "helvetica" | "sans-serif" | "times" | "serif" | "ui-serif" | "courier"
+    );
     Some(Family { files, legacy })
 }
 
@@ -121,7 +126,10 @@ fn full_name(d: &[u8], dir: &[([u8; 4], usize, usize)]) -> String {
         );
         if platform == 3 && id == 4 {
             if let Some(raw) = table.get(strings + at..strings + at + len) {
-                let units: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+                let units: Vec<u16> = raw
+                    .chunks_exact(2)
+                    .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                    .collect();
                 let name = String::from_utf16_lossy(&units);
                 if language == 0x409 {
                     return name;
@@ -147,7 +155,11 @@ fn tables(d: &[u8], base: usize) -> Option<Vec<([u8; 4], usize, usize)>> {
     (0..count)
         .map(|i| {
             let e = base + 12 + 16 * i;
-            Some((d.get(e..e + 4)?.try_into().ok()?, be32(d, e + 8)? as usize, be32(d, e + 12)? as usize))
+            Some((
+                d.get(e..e + 4)?.try_into().ok()?,
+                be32(d, e + 8)? as usize,
+                be32(d, e + 12)? as usize,
+            ))
         })
         .collect()
 }
@@ -156,7 +168,11 @@ fn tables(d: &[u8], base: usize) -> Option<Vec<([u8; 4], usize, usize)>> {
 /// it: a collection of dozens of faces is looked through before one is taken out.
 fn face_info(d: &[u8], base: usize) -> Option<(u16, bool, String)> {
     let dir = tables(d, base)?;
-    let table = |tag: &[u8; 4]| dir.iter().find(|(t, _, _)| t == tag).map(|&(_, o, l)| (o, l));
+    let table = |tag: &[u8; 4]| {
+        dir.iter()
+            .find(|(t, _, _)| t == tag)
+            .map(|&(_, o, l)| (o, l))
+    };
     let (weight, italic) = match table(b"OS/2") {
         Some((o, l)) if l >= 64 => (be16(d, o + 4)?, be16(d, o + 62)? & 1 != 0),
         _ => {
@@ -177,7 +193,9 @@ fn face_named(d: &[u8], part: &str) -> Option<Face> {
     (0..count).find_map(|i| {
         let base = be32(d, 12 + 4 * i)? as usize;
         let (weight, italic, name) = face_info(d, base)?;
-        (weight == 400 && !italic && name.contains(part)).then(|| face_at(d, base)).flatten()
+        (weight == 400 && !italic && name.contains(part))
+            .then(|| face_at(d, base))
+            .flatten()
     })
 }
 
@@ -203,7 +221,11 @@ fn face_at(d: &[u8], base: usize) -> Option<Face> {
         }
     }
     out.extend_from_slice(&body);
-    Some(Face { weight, italic, sfnt: out })
+    Some(Face {
+        weight,
+        italic,
+        sfnt: out,
+    })
 }
 
 /// Every face in a font file, a collection or a single font.
@@ -225,7 +247,9 @@ type Loaded = (Face, OnceLock<Option<WebFontId>>);
 fn faces_of(name: &str) -> &'static [Loaded] {
     static CACHE: OnceLock<Mutex<HashMap<String, &'static [Loaded]>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
-    let mut cache = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut cache = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(found) = cache.get(name) {
         return found;
     }
@@ -265,7 +289,10 @@ fn system_font_draws() -> bool {
         };
         ttf_parser::Face::parse(&data, 0)
             .ok()
-            .and_then(|face| face.glyph_index('h').and_then(|id| face.outline_glyph(id, &mut Nothing)))
+            .and_then(|face| {
+                face.glyph_index('h')
+                    .and_then(|id| face.outline_glyph(id, &mut Nothing))
+            })
             .is_some()
     })
 }
@@ -275,13 +302,21 @@ fn system_font_draws() -> bool {
 fn face_of(name: &str, weight: u16, italic: bool, size_tenths: u16) -> Option<WebFontId> {
     let faces = faces_of(name);
     // The system's own face is one variable font whose weight and optical size are asked for.
-    if matches!(name, "system-ui" | "-apple-system" | "blinkmacsystemfont" | "ui-sans-serif" | "san francisco") {
+    if matches!(
+        name,
+        "system-ui" | "-apple-system" | "blinkmacsystemfont" | "ui-sans-serif" | "san francisco"
+    ) {
         // Recent macOS keeps the outlines of San Francisco in a table no font library here reads
         // (its glyphs come out empty), so Helvetica Neue stands in for it.
         if !system_font_draws() {
             return face_of("helvetica neue", weight, italic, size_tenths);
         }
-        let (face, _) = faces.iter().filter(|(f, _)| f.italic == italic).chain(faces.iter()).next().map(|f| (&f.0, &f.1))?;
+        let (face, _) = faces
+            .iter()
+            .filter(|(f, _)| f.italic == italic)
+            .chain(faces.iter())
+            .next()
+            .map(|f| (&f.0, &f.1))?;
         let id = web::register_system(&face.sfnt)?;
         let variation = crate::Variation {
             wght: Some(weight.clamp(1, 1000)),
@@ -298,7 +333,10 @@ fn face_of(name: &str, weight: u16, italic: bool, size_tenths: u16) -> Option<We
     *best.1.get_or_init(|| {
         let id = web::register_system(&best.0.sfnt)?;
         if family_files(name).is_some_and(|f| f.legacy) {
-            legacy_ids().lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id.as_u32());
+            legacy_ids()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(id.as_u32());
         }
         Some(id)
     })
@@ -311,8 +349,15 @@ fn legacy_ids() -> &'static Mutex<std::collections::HashSet<u32>> {
 
 /// The line gap, in em, that CoreText adds to a system face whose own tables carry none.
 pub(crate) fn extra_line_gap(face: WebFontId) -> f64 {
-    let legacy = legacy_ids().lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&face.as_u32());
-    if legacy { 0.15 } else { 0.0 }
+    let legacy = legacy_ids()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(&face.as_u32());
+    if legacy {
+        0.15
+    } else {
+        0.0
+    }
 }
 
 /// The system's face for the first family of a `font-family` list that the system has, with the
@@ -332,10 +377,18 @@ pub fn face_for(
         return face_of("times", weight, italic, size_tenths);
     };
     families.split(',').find_map(|family| {
-        let family = family.trim().trim_matches(|c| c == '"' || c == '\'').trim().to_ascii_lowercase();
+        let family = family
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'')
+            .trim()
+            .to_ascii_lowercase();
         // Safari picks the fixed-pitch font per script: a page with a language gets Menlo, one with
         // none gets Courier.
-        let family = if family == "monospace" && lang.is_none_or(str::is_empty) { "courier".to_string() } else { family };
+        let family = if family == "monospace" && lang.is_none_or(str::is_empty) {
+            "courier".to_string()
+        } else {
+            family
+        };
         // Safari draws the generic sans-serif of a Chinese page with PingFang, Latin letters too.
         if family == "sans-serif" {
             if let Some(variant) = pingfang_for(lang) {
@@ -360,17 +413,32 @@ fn is_cjk(c: char) -> bool {
 fn pingfang(variant: &str) -> Option<WebFontId> {
     static FACES: OnceLock<Mutex<HashMap<String, Option<WebFontId>>>> = OnceLock::new();
     let cache = FACES.get_or_init(Default::default);
-    if let Some(found) = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(variant) {
+    if let Some(found) = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(variant)
+    {
         return *found;
     }
     let found = (|| {
-        for dir in std::fs::read_dir("/System/Library/AssetsV2").ok()?.flatten() {
-            if !dir.file_name().to_string_lossy().starts_with("com_apple_MobileAsset_Font") {
+        for dir in std::fs::read_dir("/System/Library/AssetsV2")
+            .ok()?
+            .flatten()
+        {
+            if !dir
+                .file_name()
+                .to_string_lossy()
+                .starts_with("com_apple_MobileAsset_Font")
+            {
                 continue;
             }
-            let Ok(versions) = std::fs::read_dir(dir.path()) else { continue };
+            let Ok(versions) = std::fs::read_dir(dir.path()) else {
+                continue;
+            };
             for version in versions.flatten() {
-                let Ok(bytes) = std::fs::read(version.path().join("AssetData/PingFang.ttc")) else { continue };
+                let Ok(bytes) = std::fs::read(version.path().join("AssetData/PingFang.ttc")) else {
+                    continue;
+                };
                 if let Some(face) = face_named(&bytes, variant) {
                     return web::register_system(&face.sfnt);
                 }
@@ -378,7 +446,10 @@ fn pingfang(variant: &str) -> Option<WebFontId> {
         }
         None
     })();
-    cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(variant.to_string(), found);
+    cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(variant.to_string(), found);
     found
 }
 
@@ -389,7 +460,11 @@ fn pingfang_for(lang: Option<&str>) -> Option<&'static str> {
         Some("PingFang HK")
     } else if lang == "zh-tw" || lang.starts_with("zh-hant") {
         Some("PingFang TC")
-    } else if lang == "zh" || lang.starts_with("zh-cn") || lang.starts_with("zh-hans") || lang.starts_with("zh-sg") {
+    } else if lang == "zh"
+        || lang.starts_with("zh-cn")
+        || lang.starts_with("zh-hans")
+        || lang.starts_with("zh-sg")
+    {
         Some("PingFang SC")
     } else {
         None
@@ -425,14 +500,20 @@ mod tests {
         let _switch = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
         assert!(!enabled());
         assert!(face_for(Some("Helvetica"), 400, false, 160, None).is_none());
-        assert!(fallback_glyphs('關').is_none(), "off: the bundled CJK face draws it");
+        assert!(
+            fallback_glyphs('關').is_none(),
+            "off: the bundled CJK face draws it"
+        );
         set_enabled(true);
         let found = fallback_glyphs('關');
         let latin = fallback_glyphs('a');
         set_enabled(false);
         assert!(latin.is_none(), "only CJK is a fallback");
         if cjk_face().is_some() {
-            assert!(found.is_some_and(|g| g.has_glyph('關')), "PingFang draws Han");
+            assert!(
+                found.is_some_and(|g| g.has_glyph('關')),
+                "PingFang draws Han"
+            );
         }
     }
 
@@ -449,7 +530,10 @@ mod tests {
         set_enabled(false);
         let glyphs = web::get(id.expect("a face")).expect("glyphs");
         let (metrics, bitmap) = glyphs.rasterize('h', 16.0);
-        assert!(metrics.width > 0 && bitmap.iter().any(|&b| b > 0), "{metrics:?}");
+        assert!(
+            metrics.width > 0 && bitmap.iter().any(|&b| b > 0),
+            "{metrics:?}"
+        );
     }
 
     #[test]
@@ -463,7 +547,9 @@ mod tests {
         set_enabled(true);
         let width = |name: &str| {
             let id = face_for(Some(name), 400, false, 133, Some("en"));
-            id.map_or(0.0, |id| crate::measure_text_width_in("0000000000", 13.3333, false, false, Some(id)))
+            id.map_or(0.0, |id| {
+                crate::measure_text_width_in("0000000000", 13.3333, false, false, Some(id))
+            })
         };
         let (mono, ui, courier) = (width("monospace"), width("ui-monospace"), width("courier"));
         set_enabled(false);
@@ -530,7 +616,9 @@ mod tests {
             // The baseline in a line of normal height: half-leading plus ascent.
             let base = (h - (a + d)) / 2.0 + a;
             if (h - line).abs() > 0.01 || (base - baseline).abs() > 0.03 {
-                wrong.push(format!("{family} {px}px: line {h} base {base:.4}, Safari {line} {baseline}"));
+                wrong.push(format!(
+                    "{family} {px}px: line {h} base {base:.4}, Safari {line} {baseline}"
+                ));
             }
         }
         set_enabled(false);
@@ -548,7 +636,10 @@ mod tests {
         let chinese = face_for(Some("sans-serif"), 400, false, 140, Some("zh-TW"));
         let plain = face_for(Some("sans-serif"), 400, false, 140, Some("en"));
         set_enabled(false);
-        assert_ne!(chinese, plain, "a Chinese page gets PingFang, an English one Helvetica");
+        assert_ne!(
+            chinese, plain,
+            "a Chinese page gets PingFang, an English one Helvetica"
+        );
         let width = crate::measure_text_width_in("Google", 14.0, false, false, chinese);
         assert!((width - 46.28).abs() < 0.2, "{width}");
     }
@@ -562,9 +653,10 @@ mod tests {
         assert!(faces.iter().any(|f| f.weight == 700 && !f.italic));
         assert!(faces.iter().any(|f| f.weight == 400 && f.italic));
         for f in &faces {
-            assert!(fontdue::Font::from_bytes(f.sfnt.as_slice(), fontdue::FontSettings::default()).is_ok());
+            assert!(
+                fontdue::Font::from_bytes(f.sfnt.as_slice(), fontdue::FontSettings::default())
+                    .is_ok()
+            );
         }
     }
 }
-
-

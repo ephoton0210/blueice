@@ -143,7 +143,11 @@ impl Item {
 
     /// The padding and border along the main axis.
     fn pb_main(&self, row: bool) -> f64 {
-        if row { self.pb_h } else { self.pb_v }
+        if row {
+            self.pb_h
+        } else {
+            self.pb_v
+        }
     }
 
     /// `flex-shrink` scaled by the inner (content-box) flex base size, as the spec asks.
@@ -466,7 +470,8 @@ pub(crate) fn layout_flex(ctx: &Ctx<'_>, container: NodeId, input: &FlexInput) -
             s.px(cross_prop, container_cross.unwrap_or(f64::NAN))
                 .map(|v| border_box(s, v, pb_cross))
         });
-        item.cross_definite = specified_cross.is_some() && !self_sized_text_area(ctx, item, style.as_ref(), row, container_cross);
+        item.cross_definite = specified_cross.is_some()
+            && !self_sized_text_area(ctx, item, style.as_ref(), row, container_cross);
 
         // Column items need a width to measure their height against.
         let column_width = if row {
@@ -1124,7 +1129,10 @@ mod tests {
             1128.0,
         );
         let w = ws(&f);
-        assert!((w[0] - 268.2).abs() < 0.5 && (w[1] - 286.6).abs() < 0.5, "{w:?}");
+        assert!(
+            (w[0] - 268.2).abs() < 0.5 && (w[1] - 286.6).abs() < 0.5,
+            "{w:?}"
+        );
     }
 
     #[test]
@@ -1255,7 +1263,11 @@ mod tests {
             300.0,
         );
         let t = &f.children[0];
-        assert!((t.height - 50.0).abs() < 0.01, "textarea height {}", t.height);
+        assert!(
+            (t.height - 50.0).abs() < 0.01,
+            "textarea height {}",
+            t.height
+        );
     }
 
     #[test]
@@ -1269,11 +1281,20 @@ mod tests {
         );
         let a = &f.children[0];
         let in_64ths = a.width * 64.0;
-        assert!((in_64ths - in_64ths.round()).abs() < 1e-6, "width {} is not a whole number of 1/64 px", a.width);
+        assert!(
+            (in_64ths - in_64ths.round()).abs() < 1e-6,
+            "width {} is not a whole number of 1/64 px",
+            a.width
+        );
         let text = a.children[0].width;
         // The text itself is the measured float; the box rounds it up (by under 1/64).
         let extra = a.width - (text + 22.375);
-        assert!((0.0..1.0 / 64.0).contains(&(extra + 1e-9)), "{} = {} + 2 x 11.1875 (+{extra})", a.width, text);
+        assert!(
+            (0.0..1.0 / 64.0).contains(&(extra + 1e-9)),
+            "{} = {} + 2 x 11.1875 (+{extra})",
+            a.width,
+            text
+        );
     }
 
     #[test]
@@ -1440,10 +1461,18 @@ mod tests {
         let rtl = flex(ITEMS, &css(".f{direction:rtl} i{width:30px}"), 400.0);
         assert_eq!(xs(&rtl), vec![370.0, 340.0, 310.0]);
         // row-reverse reads from the left there
-        let reversed = flex(ITEMS, &css(".f{direction:rtl;flex-direction:row-reverse} i{width:30px}"), 400.0);
+        let reversed = flex(
+            ITEMS,
+            &css(".f{direction:rtl;flex-direction:row-reverse} i{width:30px}"),
+            400.0,
+        );
         assert_eq!(xs(&reversed), vec![0.0, 30.0, 60.0]);
         // a column is not affected
-        let column = flex(ITEMS, &css(".f{direction:rtl;flex-direction:column} i{width:30px}"), 400.0);
+        let column = flex(
+            ITEMS,
+            &css(".f{direction:rtl;flex-direction:column} i{width:30px}"),
+            400.0,
+        );
         assert_eq!(xs(&column), vec![0.0, 0.0, 0.0]);
     }
 

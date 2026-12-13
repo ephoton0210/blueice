@@ -346,7 +346,10 @@ impl WebHost {
     /// lines), and the new count. When more arrived than the record keeps, the oldest
     /// of them are gone and the rest are returned.
     pub fn console_since(&self, already: usize) -> (Vec<String>, usize) {
-        let new = self.console_total.saturating_sub(already).min(self.console.len());
+        let new = self
+            .console_total
+            .saturating_sub(already)
+            .min(self.console.len());
         (
             self.console[self.console.len() - new..].to_vec(),
             self.console_total,
@@ -465,7 +468,9 @@ mod tests {
     #[test]
     fn a_script_attaches_a_shadow_tree_and_the_host_draws_it_with_its_children_slotted() {
         // Lit's `mdn-dropdown`: `<slot name=button></slot><slot name=dropdown hidden></slot>`.
-        let mut h = host("<my-dd id=h><button slot=button>b</button><div slot=dropdown id=d>menu</div></my-dd>");
+        let mut h = host(
+            "<my-dd id=h><button slot=button>b</button><div slot=dropdown id=d>menu</div></my-dd>",
+        );
         assert_eq!(
             log(&mut h, "const host = document.getElementById('h'); const root = host.attachShadow({mode: 'open'}); root.innerHTML = '<slot name=button></slot><slot name=dropdown hidden></slot>'; const slots = root.querySelectorAll('slot'); console.log(root instanceof ShadowRoot, root.host === host, host.shadowRoot === root, slots.length, slots[0].assignedElements().length, slots[1].assignedNodes()[0].id, document.getElementById('d').assignedSlot === slots[1], document.querySelectorAll('slot').length)"),
             "[log] true true true 2 1 d true 0"
@@ -475,7 +480,10 @@ mod tests {
             let Reply::Number(host) = host else { panic!() };
             let host = blueice_dom::NodeId::from_u64(host as u64);
             let root = s.doc.shadow_root(host).expect("a shadow root");
-            assert_eq!(s.doc.composed_children(host), s.doc.children(root).collect::<Vec<_>>());
+            assert_eq!(
+                s.doc.composed_children(host),
+                s.doc.children(root).collect::<Vec<_>>()
+            );
         });
     }
 
@@ -513,7 +521,8 @@ mod tests {
     fn selectors_and_element_lists_never_include_a_comment_node() {
         // The `*` walk that loads a page's custom elements calls `tagName.toLowerCase()` on
         // every hit; a comment (no tag name) in the list stops it for the rest of the page.
-        let mut h = host("<div id=d><!--lit-part--><b>x</b><!--/lit-part--><mdn-late></mdn-late></div>");
+        let mut h =
+            host("<div id=d><!--lit-part--><b>x</b><!--/lit-part--><mdn-late></mdn-late></div>");
         assert_eq!(
             log(&mut h, "const all = [...document.querySelectorAll('*')]; console.log(all.every((e) => e.nodeType === 1 && typeof e.tagName === 'string'), all.map((e) => e.tagName).join(','), document.getElementById('d').children.length, document.getElementById('d').getElementsByTagName('*').length, document.querySelector('b').previousElementSibling, document.querySelectorAll('#d > *').length)"),
             "[log] true HTML,HEAD,BODY,DIV,B,MDN-LATE 2 2 null 2"
@@ -660,9 +669,16 @@ mod tests {
         )
         .unwrap();
         run_for(&mut h, 60);
-        assert_eq!(log(&mut h, "console.log(done)"), "[log] false", "30 + 40 + 10 is 80 ms");
+        assert_eq!(
+            log(&mut h, "console.log(done)"),
+            "[log] false",
+            "30 + 40 + 10 is 80 ms"
+        );
         run_for(&mut h, 120);
-        assert_eq!(log(&mut h, "console.log(done, fin, infinite.playState)"), "[log] true false running");
+        assert_eq!(
+            log(&mut h, "console.log(done, fin, infinite.playState)"),
+            "[log] true false running"
+        );
     }
 
     #[test]
@@ -711,7 +727,10 @@ mod tests {
             "[log] number 1 true 10000 true number true"
         );
         run_for(&mut h, 30);
-        assert_eq!(log(&mut h, "console.log(document.timeline.currentTime > 0)"), "[log] true");
+        assert_eq!(
+            log(&mut h, "console.log(document.timeline.currentTime > 0)"),
+            "[log] true"
+        );
     }
 
     #[test]
@@ -746,14 +765,20 @@ mod tests {
         // More arrived than the record keeps: the newest are returned, and counted all.
         let (batch, total) = h.console_since(seen);
         assert_eq!(batch.len(), MAX_CONSOLE_LINES);
-        assert_eq!(batch.last().unwrap(), &format!("line {}", MAX_CONSOLE_LINES + 299));
+        assert_eq!(
+            batch.last().unwrap(),
+            &format!("line {}", MAX_CONSOLE_LINES + 299)
+        );
         assert_eq!(total, MAX_CONSOLE_LINES + 300);
         seen = total;
         // Later lines still arrive, one batch each, with the record full and wrapping.
         h.note("after one");
         h.note("after two");
         let (batch, total) = h.console_since(seen);
-        assert_eq!(batch, vec!["after one".to_string(), "after two".to_string()]);
+        assert_eq!(
+            batch,
+            vec!["after one".to_string(), "after two".to_string()]
+        );
         seen = total;
         let (batch, _) = h.console_since(seen);
         assert!(batch.is_empty(), "nothing is reported twice");

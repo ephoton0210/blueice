@@ -91,8 +91,13 @@ fn joining(c: char) -> Joining {
         return if *dual { Joining::Dual } else { Joining::Right };
     }
     match c {
-        '\u{064B}'..='\u{065F}' | '\u{0670}' | '\u{06D6}'..='\u{06DC}' | '\u{06DF}'..='\u{06E4}'
-        | '\u{06E7}' | '\u{06E8}' | '\u{06EA}'..='\u{06ED}' => Joining::Transparent,
+        '\u{064B}'..='\u{065F}'
+        | '\u{0670}'
+        | '\u{06D6}'..='\u{06DC}'
+        | '\u{06DF}'..='\u{06E4}'
+        | '\u{06E7}'
+        | '\u{06E8}'
+        | '\u{06EA}'..='\u{06ED}' => Joining::Transparent,
         _ => Joining::None,
     }
 }
@@ -126,8 +131,19 @@ pub fn shape_with_map(text: &str, has_glyph: impl Fn(char) -> bool) -> (String, 
     let chars: Vec<char> = text.chars().collect();
     let mut map: Vec<usize> = Vec::with_capacity(chars.len());
     // The nearest non-transparent neighbour on each side.
-    let before = |i: usize| chars[..i].iter().rev().map(|c| joining(*c)).find(|j| *j != Joining::Transparent);
-    let after = |i: usize| chars[i + 1..].iter().map(|c| joining(*c)).find(|j| *j != Joining::Transparent);
+    let before = |i: usize| {
+        chars[..i]
+            .iter()
+            .rev()
+            .map(|c| joining(*c))
+            .find(|j| *j != Joining::Transparent)
+    };
+    let after = |i: usize| {
+        chars[i + 1..]
+            .iter()
+            .map(|c| joining(*c))
+            .find(|j| *j != Joining::Transparent)
+    };
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
     while i < chars.len() {
@@ -143,11 +159,14 @@ pub fn shape_with_map(text: &str, has_glyph: impl Fn(char) -> bool) -> (String, 
         let joins_prev = matches!(before(i), Some(Joining::Dual));
         // Lam + alef (marks between them are kept after the ligature).
         if c == '\u{0644}' {
-            let next = chars[i + 1..].iter().position(|c| joining(*c) != Joining::Transparent);
+            let next = chars[i + 1..]
+                .iter()
+                .position(|c| joining(*c) != Joining::Transparent);
             if let Some(offset) = next {
                 let alef = chars[i + 1 + offset];
                 if let Some((_, iso)) = LAM_ALEF.iter().find(|(a, _)| *a == alef) {
-                    let glyph = char::from_u32(iso + u32::from(joins_prev)).filter(|g| has_glyph(*g));
+                    let glyph =
+                        char::from_u32(iso + u32::from(joins_prev)).filter(|g| has_glyph(*g));
                     if let Some(glyph) = glyph {
                         out.push(glyph);
                         map.push(i);
@@ -159,7 +178,8 @@ pub fn shape_with_map(text: &str, has_glyph: impl Fn(char) -> bool) -> (String, 
                 }
             }
         }
-        let joins_next = kind == Joining::Dual && matches!(after(i), Some(Joining::Right | Joining::Dual));
+        let joins_next =
+            kind == Joining::Dual && matches!(after(i), Some(Joining::Right | Joining::Dual));
         let offset = match (joins_prev, joins_next) {
             (false, false) => 0,
             (true, false) => 1,
@@ -315,12 +335,29 @@ mod tests {
     #[test]
     fn every_form_in_the_table_is_the_presentation_form_of_its_letter() {
         use unicode_normalization::UnicodeNormalization;
-        let nfkc = |c: u32| char::from_u32(c).unwrap().to_string().nfkc().collect::<String>();
+        let nfkc = |c: u32| {
+            char::from_u32(c)
+                .unwrap()
+                .to_string()
+                .nfkc()
+                .collect::<String>()
+        };
         for (base, iso, dual) in LETTERS {
             // Hamza alone has only its isolated form.
-            let count = if *dual { 4 } else if *base == '\u{0621}' { 1 } else { 2 };
+            let count = if *dual {
+                4
+            } else if *base == '\u{0621}' {
+                1
+            } else {
+                2
+            };
             for offset in 0..count {
-                assert_eq!(nfkc(iso + offset), base.to_string(), "U+{:04X}", iso + offset);
+                assert_eq!(
+                    nfkc(iso + offset),
+                    base.to_string(),
+                    "U+{:04X}",
+                    iso + offset
+                );
             }
         }
         for (alef, iso) in LAM_ALEF {
@@ -371,7 +408,11 @@ mod tests {
             let count = if *dual { 4 } else { 2 };
             for offset in 0..count {
                 let c = char::from_u32(iso + offset).unwrap();
-                assert!(face.has_glyph(c) || c == '\u{FE81}', "missing U+{:04X}", c as u32);
+                assert!(
+                    face.has_glyph(c) || c == '\u{FE81}',
+                    "missing U+{:04X}",
+                    c as u32
+                );
             }
         }
     }

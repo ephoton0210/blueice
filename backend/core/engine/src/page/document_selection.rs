@@ -210,18 +210,22 @@ impl Index {
                                 height: (y - previous.bounds.y - previous.bounds.height).max(0.0),
                             }
                         } else {
-                        Bounds {
-                            x: if leftward { x + fragment.width } else { previous_end },
-                            y: previous.bounds.y,
-                            width: if leftward && (previous.bounds.y - y).abs() < 0.01 {
-                                (previous.bounds.x - (x + fragment.width)).max(0.0)
-                            } else if !boundary && (previous.bounds.y - y).abs() < 0.01 {
-                                (x - previous_end).max(0.0)
-                            } else {
-                                0.0
-                            },
-                            height: previous.bounds.height,
-                        }
+                            Bounds {
+                                x: if leftward {
+                                    x + fragment.width
+                                } else {
+                                    previous_end
+                                },
+                                y: previous.bounds.y,
+                                width: if leftward && (previous.bounds.y - y).abs() < 0.01 {
+                                    (previous.bounds.x - (x + fragment.width)).max(0.0)
+                                } else if !boundary && (previous.bounds.y - y).abs() < 0.01 {
+                                    (x - previous_end).max(0.0)
+                                } else {
+                                    0.0
+                                },
+                                height: previous.bounds.height,
+                            }
                         };
                         index.append(
                             if boundary { "\n" } else { " " },
@@ -248,7 +252,12 @@ impl Index {
                         None,
                         blueice_font::register_features(
                             &blueice_css::text_features(style, &|tag| {
-                                blueice_font::face_supports_feature(style.is_bold(), style.is_italic(), None, tag)
+                                blueice_font::face_supports_feature(
+                                    style.is_bold(),
+                                    style.is_italic(),
+                                    None,
+                                    tag,
+                                )
                             })
                             .features,
                         ),
@@ -259,7 +268,9 @@ impl Index {
                     for cluster in text.graphemes(true) {
                         let chars = cluster.chars().count();
                         let width = match &shaped_widths {
-                            Some(w) => w[char_index..(char_index + chars).min(w.len())].iter().sum(),
+                            Some(w) => w[char_index..(char_index + chars).min(w.len())]
+                                .iter()
+                                .sum(),
                             None => blueice_font::measure_text_width(
                                 cluster,
                                 size,
@@ -292,7 +303,13 @@ impl Index {
                             }
                         };
                         // For a vertical span, `rtl` says its start is the bottom.
-                        index.append(cluster, Some(node), line, bounds, (fragment.rtl || upward, vertical));
+                        index.append(
+                            cluster,
+                            Some(node),
+                            line,
+                            bounds,
+                            (fragment.rtl || upward, vertical),
+                        );
                         if vertical {
                             if !upward {
                                 pen_y += width;
@@ -396,7 +413,11 @@ impl Index {
         if span.vertical {
             // A caret in a vertical line is a bar across the column.
             return Some(Bounds {
-                y: if at_end != span.rtl { span.bounds.y + span.bounds.height } else { span.bounds.y },
+                y: if at_end != span.rtl {
+                    span.bounds.y + span.bounds.height
+                } else {
+                    span.bounds.y
+                },
                 height: 1.0,
                 ..span.bounds
             });

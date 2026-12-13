@@ -207,7 +207,7 @@ impl Document {
         if self.contains(id) {
             if names.is_empty() {
                 self.file_names.remove(&id);
-        self.shadow_roots.remove(&id);
+                self.shadow_roots.remove(&id);
             } else {
                 self.file_names.insert(id, names);
             }
@@ -253,7 +253,10 @@ impl Document {
 
     /// The host of the shadow root `root`.
     pub fn shadow_host(&self, root: NodeId) -> Option<NodeId> {
-        self.shadow_roots.iter().find(|(_, r)| **r == root).map(|(h, _)| *h)
+        self.shadow_roots
+            .iter()
+            .find(|(_, r)| **r == root)
+            .map(|(h, _)| *h)
     }
 
     /// Every shadow root, for tests that style a shadow tree by hand.
@@ -371,7 +374,9 @@ impl Document {
         if self.shadow_root(parent).is_some() {
             let name = self.slot_name(node);
             let root = self.shadow_root(parent)?;
-            return self.slot_for(root, &name).filter(|slot| self.assigned_nodes(*slot).contains(&node));
+            return self
+                .slot_for(root, &name)
+                .filter(|slot| self.assigned_nodes(*slot).contains(&node));
         }
         Some(parent)
     }
@@ -1057,7 +1062,10 @@ mod shadow_tests {
     fn el(doc: &mut Document, parent: NodeId, tag: &str, attrs: &[(&str, &str)]) -> NodeId {
         let id = doc.create_node(NodeData::Element {
             tag_name: tag.to_string(),
-            attributes: attrs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            attributes: attrs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
         });
         doc.append_child(parent, id);
         id
@@ -1084,12 +1092,25 @@ mod shadow_tests {
         let a = el(&mut doc, host, "a", &[("slot", "x")]);
         let b = el(&mut doc, host, "b", &[]);
         let gone = el(&mut doc, host, "i", &[("slot", "gone")]);
-        let shadow = doc.create_node(NodeData::Element { tag_name: "#fragment".into(), attributes: vec![] });
+        let shadow = doc.create_node(NodeData::Element {
+            tag_name: "#fragment".into(),
+            attributes: vec![],
+        });
         let div = el(&mut doc, shadow, "div", &[]);
         let named = el(&mut doc, div, "slot", &[("name", "x")]);
         let default = el(&mut doc, div, "slot", &[]);
         doc.attach_shadow(host, shadow);
-        Fixture { doc, host, shadow, div, named, default, a, b, gone }
+        Fixture {
+            doc,
+            host,
+            shadow,
+            div,
+            named,
+            default,
+            a,
+            b,
+            gone,
+        }
     }
 
     #[test]
@@ -1097,10 +1118,23 @@ mod shadow_tests {
         let f = fixture();
         assert_eq!(f.doc.composed_children(f.host), vec![f.div]);
         assert_eq!(f.doc.composed_children(f.div), vec![f.named, f.default]);
-        assert_eq!(f.doc.composed_children(f.named), vec![f.a], "the named slot takes slot=x");
-        assert_eq!(f.doc.composed_children(f.default), vec![f.b], "the default slot takes the rest that names none");
+        assert_eq!(
+            f.doc.composed_children(f.named),
+            vec![f.a],
+            "the named slot takes slot=x"
+        );
+        assert_eq!(
+            f.doc.composed_children(f.default),
+            vec![f.b],
+            "the default slot takes the rest that names none"
+        );
         // A child that names no slot of the shadow tree is drawn nowhere.
-        let drawn: Vec<NodeId> = f.doc.composed_children(f.named).into_iter().chain(f.doc.composed_children(f.default)).collect();
+        let drawn: Vec<NodeId> = f
+            .doc
+            .composed_children(f.named)
+            .into_iter()
+            .chain(f.doc.composed_children(f.default))
+            .collect();
         assert!(!drawn.contains(&f.gone));
     }
 
@@ -1115,10 +1149,18 @@ mod shadow_tests {
     #[test]
     fn composed_parents_follow_the_composed_tree() {
         let f = fixture();
-        assert_eq!(f.doc.composed_parent(f.div), Some(f.host), "a shadow root's child belongs to the host");
+        assert_eq!(
+            f.doc.composed_parent(f.div),
+            Some(f.host),
+            "a shadow root's child belongs to the host"
+        );
         assert_eq!(f.doc.composed_parent(f.a), Some(f.named));
         assert_eq!(f.doc.composed_parent(f.b), Some(f.default));
-        assert_eq!(f.doc.composed_parent(f.gone), None, "unassigned: drawn nowhere");
+        assert_eq!(
+            f.doc.composed_parent(f.gone),
+            None,
+            "unassigned: drawn nowhere"
+        );
         assert_eq!(f.doc.shadow_host(f.shadow), Some(f.host));
     }
 

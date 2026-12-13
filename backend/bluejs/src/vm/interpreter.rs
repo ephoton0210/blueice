@@ -1111,8 +1111,9 @@ impl Vm {
                             )?;
                         } else if child.constructible {
                             let object_prototype = self.object_prototype;
-                            let prototype = self
-                                .with_roots_lazy(|heap| heap.alloc_object(Some(object_prototype)))?;
+                            let prototype = self.with_roots_lazy(|heap| {
+                                heap.alloc_object(Some(object_prototype))
+                            })?;
                             self.define_data(
                                 id,
                                 "prototype",
@@ -1399,7 +1400,9 @@ impl Vm {
                                 Value::Number(n) => PropertyName::from(n.to_string()),
                                 _ => PropertyName::from("?"),
                             };
-                            return Err(super::properties::nullish_property_error(&receiver, &key, "reading"));
+                            return Err(super::properties::nullish_property_error(
+                                &receiver, &key, "reading",
+                            ));
                         }
                         let key = self.coerce_property_key(&self.stack[base + 1].clone())?;
                         self.stack[base + 1] = key.value();
@@ -2169,11 +2172,17 @@ fn trace_nullish_read(error: &RuntimeError, code: &Bytecode) {
     if !*ON.get_or_init(|| std::env::var_os("BLUEJS_TRACE_NULLISH").is_some()) {
         return;
     }
-    let RuntimeError::TypeError(message) = error else { return };
+    let RuntimeError::TypeError(message) = error else {
+        return;
+    };
     if !message.starts_with("Cannot read properties of") {
         return;
     }
     let text = code.source_text.as_str().unwrap_or("").to_string();
-    let head: String = text.chars().take(300).collect::<String>().replace('\n', " ");
+    let head: String = text
+        .chars()
+        .take(300)
+        .collect::<String>()
+        .replace('\n', " ");
     eprintln!("NULLISH-THROW {message} in: {head}");
 }

@@ -68,7 +68,13 @@ fn feature_settings(value: &Value) -> Vec<Feature> {
 fn variant_keyword(word: &str) -> &'static [(&'static str, u32)] {
     match word {
         // ligatures
-        "none" => &[("liga", 0), ("clig", 0), ("dlig", 0), ("hlig", 0), ("calt", 0)],
+        "none" => &[
+            ("liga", 0),
+            ("clig", 0),
+            ("dlig", 0),
+            ("hlig", 0),
+            ("calt", 0),
+        ],
         "common-ligatures" => &[("liga", 1), ("clig", 1)],
         "no-common-ligatures" => &[("liga", 0), ("clig", 0)],
         "discretionary-ligatures" => &[("dlig", 1)],
@@ -166,7 +172,10 @@ pub fn caps_kind(style: &ComputedStyle) -> Option<CapsKind> {
 /// Whether `font-synthesis` lets small capitals be made when a face has none.
 fn small_caps_synthesis_allowed(style: &ComputedStyle) -> bool {
     let other = &style.other;
-    if other.get("font-synthesis-small-caps").is_some_and(|v| words(v).first().is_some_and(|w| w == "none")) {
+    if other
+        .get("font-synthesis-small-caps")
+        .is_some_and(|v| words(v).first().is_some_and(|w| w == "none"))
+    {
         return false;
     }
     if let Some(value) = other.get("font-synthesis") {
@@ -200,7 +209,10 @@ pub struct TextFeatures {
 pub fn text_features(style: &ComputedStyle, supports: &dyn Fn([u8; 4]) -> bool) -> TextFeatures {
     let mut features = font_features(style);
     let Some(kind) = caps_kind(style) else {
-        return TextFeatures { features, synthesized_caps: None };
+        return TextFeatures {
+            features,
+            synthesized_caps: None,
+        };
     };
     // `font-feature-settings: "smcp" 0` refuses small capitals of any origin.
     let refused = features.iter().any(|(t, v)| *t == *b"smcp" && *v == 0);
@@ -213,7 +225,10 @@ pub fn text_features(style: &ComputedStyle, supports: &dyn Fn([u8; 4]) -> bool) 
     let synthesized = match kind {
         CapsKind::Small | CapsKind::AllSmall => {
             let all = kind == CapsKind::AllSmall;
-            (!supports(*b"smcp") && allowed).then_some(SynthesizedCaps { all, unicase: false })
+            (!supports(*b"smcp") && allowed).then_some(SynthesizedCaps {
+                all,
+                unicase: false,
+            })
         }
         CapsKind::Petite | CapsKind::AllPetite => {
             let all = kind == CapsKind::AllPetite;
@@ -227,15 +242,22 @@ pub fn text_features(style: &ComputedStyle, supports: &dyn Fn([u8; 4]) -> bool) 
                 }
                 None
             } else {
-                allowed.then_some(SynthesizedCaps { all, unicase: false })
+                allowed.then_some(SynthesizedCaps {
+                    all,
+                    unicase: false,
+                })
             }
         }
-        CapsKind::Unicase => {
-            (!supports(*b"unic") && allowed).then_some(SynthesizedCaps { all: false, unicase: true })
-        }
+        CapsKind::Unicase => (!supports(*b"unic") && allowed).then_some(SynthesizedCaps {
+            all: false,
+            unicase: true,
+        }),
         CapsKind::Titling => None,
     };
-    TextFeatures { features, synthesized_caps: synthesized }
+    TextFeatures {
+        features,
+        synthesized_caps: synthesized,
+    }
 }
 
 /// The features `style`'s text asks for, in the order they apply (a later setting of the same
@@ -245,7 +267,10 @@ pub fn font_features(style: &ComputedStyle) -> Vec<Feature> {
     let other = &style.other;
     let mut set = |name: &str, value: u32| out.push((tag(name), value));
     // Text that is to be drawn fast is not kerned or ligated; the properties below say otherwise.
-    if other.get("text-rendering").is_some_and(|v| words(v).first().is_some_and(|w| w == "optimizespeed")) {
+    if other
+        .get("text-rendering")
+        .is_some_and(|v| words(v).first().is_some_and(|w| w == "optimizespeed"))
+    {
         for f in ["kern", "liga", "clig", "calt"] {
             set(f, 0);
         }
@@ -357,47 +382,86 @@ mod tests {
 
     #[test]
     fn kerning_and_ligatures_can_be_turned_off() {
-        assert_eq!(feats(&[("font-kerning", "none")]), [("kern".to_string(), 0)]);
-        let none = feats(&[("font-variant-ligatures", "none")]);
-        assert!(["liga", "clig", "dlig", "hlig", "calt"].iter().all(|t| none.contains(&((*t).to_string(), 0))));
         assert_eq!(
-            feats(&[("font-variant-ligatures", "no-common-ligatures discretionary-ligatures")]),
-            [("liga".to_string(), 0), ("clig".to_string(), 0), ("dlig".to_string(), 1)]
+            feats(&[("font-kerning", "none")]),
+            [("kern".to_string(), 0)]
+        );
+        let none = feats(&[("font-variant-ligatures", "none")]);
+        assert!(["liga", "clig", "dlig", "hlig", "calt"]
+            .iter()
+            .all(|t| none.contains(&((*t).to_string(), 0))));
+        assert_eq!(
+            feats(&[(
+                "font-variant-ligatures",
+                "no-common-ligatures discretionary-ligatures"
+            )]),
+            [
+                ("liga".to_string(), 0),
+                ("clig".to_string(), 0),
+                ("dlig".to_string(), 1)
+            ]
         );
     }
 
     #[test]
     fn optimize_speed_turns_kerning_and_ligatures_off_but_the_other_settings_win() {
         let off = feats(&[("text-rendering", "optimizeSpeed")]);
-        assert!(["kern", "liga", "clig", "calt"].iter().all(|t| off.contains(&((*t).to_string(), 0))));
+        assert!(["kern", "liga", "clig", "calt"]
+            .iter()
+            .all(|t| off.contains(&((*t).to_string(), 0))));
         assert!(feats(&[("text-rendering", "optimizeLegibility")]).is_empty());
         assert!(feats(&[("text-rendering", "geometricPrecision")]).is_empty());
-        let back = feats(&[("text-rendering", "optimizeSpeed"), ("font-kerning", "normal"), ("font-feature-settings", "\"liga\" 1")]);
+        let back = feats(&[
+            ("text-rendering", "optimizeSpeed"),
+            ("font-kerning", "normal"),
+            ("font-feature-settings", "\"liga\" 1"),
+        ]);
         assert!(back.contains(&("liga".to_string(), 1)));
-        assert!(back.contains(&("kern".to_string(), 1)), "font-kerning: normal turns it back on: {back:?}");
+        assert!(
+            back.contains(&("kern".to_string(), 1)),
+            "font-kerning: normal turns it back on: {back:?}"
+        );
         assert!(back.contains(&("calt".to_string(), 0)));
     }
 
     #[test]
     fn spaced_out_letters_are_not_ligated() {
         let mut s = ComputedStyle::initial();
-        s.other.insert("letter-spacing".into(), Value::Length(crate::value::Length::Px(2.0)));
+        s.other.insert(
+            "letter-spacing".into(),
+            Value::Length(crate::value::Length::Px(2.0)),
+        );
         let f = font_features(&s);
         assert!(f.contains(&(*b"liga", 0)) && f.contains(&(*b"clig", 0)));
-        s.other.insert("letter-spacing".into(), Value::Length(crate::value::Length::Px(0.0)));
+        s.other.insert(
+            "letter-spacing".into(),
+            Value::Length(crate::value::Length::Px(0.0)),
+        );
         assert!(font_features(&s).is_empty());
     }
 
     #[test]
     fn the_variant_properties_turn_on_their_features() {
-        assert_eq!(feats(&[("font-variant-caps", "small-caps")]), [("smcp".to_string(), 1)]);
-        assert_eq!(feats(&[("font-variant", "small-caps")]), [("smcp".to_string(), 1)]);
+        assert_eq!(
+            feats(&[("font-variant-caps", "small-caps")]),
+            [("smcp".to_string(), 1)]
+        );
+        assert_eq!(
+            feats(&[("font-variant", "small-caps")]),
+            [("smcp".to_string(), 1)]
+        );
         assert_eq!(
             feats(&[("font-variant-numeric", "tabular-nums slashed-zero")]),
             [("tnum".to_string(), 1), ("zero".to_string(), 1)]
         );
-        assert_eq!(feats(&[("font-variant-position", "super")]), [("sups".to_string(), 1)]);
-        assert_eq!(feats(&[("font-variant-east-asian", "jis04 full-width")]), [("jp04".to_string(), 1), ("fwid".to_string(), 1)]);
+        assert_eq!(
+            feats(&[("font-variant-position", "super")]),
+            [("sups".to_string(), 1)]
+        );
+        assert_eq!(
+            feats(&[("font-variant-east-asian", "jis04 full-width")]),
+            [("jp04".to_string(), 1), ("fwid".to_string(), 1)]
+        );
     }
 
     #[test]
@@ -407,13 +471,18 @@ mod tests {
             [("smcp".to_string(), 1), ("tnum".to_string(), 1)]
         );
         let none = feats(&[("font-variant", "none")]);
-        assert!(["liga", "clig", "dlig", "hlig", "calt"].iter().all(|t| none.contains(&((*t).to_string(), 0))));
+        assert!(["liga", "clig", "dlig", "hlig", "calt"]
+            .iter()
+            .all(|t| none.contains(&((*t).to_string(), 0))));
         assert!(feats(&[("font-variant", "normal")]).is_empty());
     }
 
     #[test]
     fn only_historical_forms_needs_no_names() {
-        assert_eq!(feats(&[("font-variant-alternates", "historical-forms")]), [("hist".to_string(), 1)]);
+        assert_eq!(
+            feats(&[("font-variant-alternates", "historical-forms")]),
+            [("hist".to_string(), 1)]
+        );
         // names are resolved against @font-feature-values, not read here
         assert!(feats(&[("font-variant-alternates", "stylistic(fancy) swash(2)")]).is_empty());
     }
@@ -421,7 +490,10 @@ mod tests {
     #[test]
     fn font_feature_settings_has_the_last_word() {
         assert_eq!(
-            feats(&[("font-feature-settings", "\"liga\" 0, \"ss01\", \"cv05\" 3, \"kern\" off")]),
+            feats(&[(
+                "font-feature-settings",
+                "\"liga\" 0, \"ss01\", \"cv05\" 3, \"kern\" off"
+            )]),
             [
                 ("liga".to_string(), 0),
                 ("ss01".to_string(), 1),
@@ -431,7 +503,10 @@ mod tests {
         );
         // it overrides a variant property that set the same tag
         assert_eq!(
-            feats(&[("font-variant-caps", "small-caps"), ("font-feature-settings", "\"smcp\" 0")]),
+            feats(&[
+                ("font-variant-caps", "small-caps"),
+                ("font-feature-settings", "\"smcp\" 0")
+            ]),
             [("smcp".to_string(), 0)]
         );
         // a malformed tag is ignored

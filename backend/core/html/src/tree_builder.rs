@@ -272,10 +272,18 @@ fn attach_declarative_shadow_roots(doc: &mut Document) {
     let mut found: Vec<(NodeId, NodeId)> = Vec::new();
     let mut stack = vec![doc.root()];
     while let Some(node) = stack.pop() {
-        if let (NodeData::Element { tag_name, attributes }, Some(host)) = (doc.data(node), doc.parent(node)) {
+        if let (
+            NodeData::Element {
+                tag_name,
+                attributes,
+            },
+            Some(host),
+        ) = (doc.data(node), doc.parent(node))
+        {
             if tag_name == "template"
                 && attributes.iter().any(|(k, v)| {
-                    (k == "shadowrootmode" || k == "shadowroot") && matches!(v.as_str(), "open" | "closed")
+                    (k == "shadowrootmode" || k == "shadowroot")
+                        && matches!(v.as_str(), "open" | "closed")
                 })
                 && matches!(doc.data(host), NodeData::Element { .. })
                 && !found.iter().any(|(h, _)| *h == host)
@@ -350,7 +358,12 @@ impl TreeBuilder {
         }
         // Lit's markers (`<!--lit-part-->`, `<?lit$1$>`) are real comment nodes to the scripts
         // that hydrate server-rendered components; every other comment is dropped.
-        if matches!(token, Token::Comment) && matches!(self.mode, Mode::InBody | Mode::AfterBody | Mode::AfterAfterBody) {
+        if matches!(token, Token::Comment)
+            && matches!(
+                self.mode,
+                Mode::InBody | Mode::AfterBody | Mode::AfterAfterBody
+            )
+        {
             let text = self.tokenizer.last_comment();
             if (text.starts_with("lit") || text.starts_with("/lit") || text.starts_with("?lit"))
                 && !self.current_node_needs_foster()
@@ -2339,7 +2352,9 @@ mod declarative_shadow_tests {
 
     #[test]
     fn lit_marker_comments_are_kept_as_comment_nodes_and_other_comments_are_not() {
-        let doc = parse("<body><div><!--lit-part abc--><b>x</b><!--/lit-part--><!-- plain --></div></body>");
+        let doc = parse(
+            "<body><div><!--lit-part abc--><b>x</b><!--/lit-part--><!-- plain --></div></body>",
+        );
         let div = doc
             .children(doc.root())
             .flat_map(|n| doc.children(n).collect::<Vec<_>>())
@@ -2349,14 +2364,20 @@ mod declarative_shadow_tests {
         let kinds: Vec<String> = doc
             .children(div)
             .map(|n| match doc.data(n) {
-                NodeData::Element { tag_name, attributes } if tag_name == "#comment" => {
+                NodeData::Element {
+                    tag_name,
+                    attributes,
+                } if tag_name == "#comment" => {
                     format!("#comment:{}", attributes[0].1)
                 }
                 NodeData::Element { tag_name, .. } => tag_name.clone(),
                 _ => "?".into(),
             })
             .collect();
-        assert_eq!(kinds, vec!["#comment:lit-part abc", "b", "#comment:/lit-part"]);
+        assert_eq!(
+            kinds,
+            vec!["#comment:lit-part abc", "b", "#comment:/lit-part"]
+        );
     }
 
     #[test]
@@ -2380,6 +2401,10 @@ mod declarative_shadow_tests {
             .collect();
         assert_eq!(tags, vec!["style", "slot"]);
         let light: Vec<NodeId> = doc.children(host).collect();
-        assert_eq!(light.len(), 1, "the template itself is gone, the light child stays");
+        assert_eq!(
+            light.len(),
+            1,
+            "the template itself is gone, the light child stays"
+        );
     }
 }

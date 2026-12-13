@@ -307,7 +307,9 @@ fn parse_single_line(value: &Value) -> Line {
         Value::Keyword(k) => Line::Name(k.clone()),
         Value::Number(n) => Line::Num(*n as i32),
         Value::List(parts) => match parts.as_slice() {
-            [Value::Keyword(w), Value::Number(n)] | [Value::Number(n), Value::Keyword(w)] if w == "span" => {
+            [Value::Keyword(w), Value::Number(n)] | [Value::Number(n), Value::Keyword(w)]
+                if w == "span" =>
+            {
                 Line::Span((*n as usize).max(1))
             }
             _ => Line::Auto,
@@ -831,8 +833,17 @@ fn content_widths(ctx: &Ctx<'_>, container: NodeId, source: &Source) -> (f64, f6
             }
             // A grid item whose overflow is not visible is a scroll container: its automatic
             // minimum size is 0, so its content cannot widen the track it is in.
-            let scrolls = ["overflow-x"].iter().any(|p| matches!(style.keyword(p), Some("hidden" | "scroll" | "auto" | "clip")));
-            if scrolls && style.raw("min-width").is_none_or(|_| style.is_auto("min-width")) {
+            let scrolls = ["overflow-x"].iter().any(|p| {
+                matches!(
+                    style.keyword(p),
+                    Some("hidden" | "scroll" | "auto" | "clip")
+                )
+            });
+            if scrolls
+                && style
+                    .raw("min-width")
+                    .is_none_or(|_| style.is_auto("min-width"))
+            {
                 let pb = style.padding(0.0).horizontal() + style.border(0.0).horizontal();
                 return (pb, max);
             }
@@ -1211,7 +1222,12 @@ pub(crate) fn layout_grid(ctx: &Ctx<'_>, container: NodeId, input: &FlexInput) -
         .map(|(s, &c)| if c { 0.0 } else { s })
         .collect();
     let used_columns: f64 = col_size.iter().sum::<f64>()
-        + col_gap * col_collapsed.iter().filter(|c| !**c).count().saturating_sub(1) as f64;
+        + col_gap
+            * col_collapsed
+                .iter()
+                .filter(|c| !**c)
+                .count()
+                .saturating_sub(1) as f64;
     let (col_start, col_extra) = distribute_content(
         cstyle.keyword("justify-content").unwrap_or("normal"),
         col_avail.map_or(0.0, |w| w - used_columns),
@@ -1243,15 +1259,11 @@ pub(crate) fn layout_grid(ctx: &Ctx<'_>, container: NodeId, input: &FlexInput) -
         let margins = item.margin(1) + item.margin(3);
         let forced_w = fit_width(ctx, container, item, area_w - margins);
         // Percentages in the item resolve against its own area, as they do when it is placed.
-        let cb_of_item = Constraint { cb_width: area_w, ..cb_for_measure };
-        let (fragment, _) = lay_out(
-            ctx,
-            container,
-            &item.source,
-            &cb_of_item,
-            forced_w,
-            None,
-        );
+        let cb_of_item = Constraint {
+            cb_width: area_w,
+            ..cb_for_measure
+        };
+        let (fragment, _) = lay_out(ctx, container, &item.source, &cb_of_item, forced_w, None);
         natural.push(fragment.height + item.margin(0) + item.margin(2));
     }
     let row_contributions: Vec<Contribution> = items
@@ -1271,9 +1283,13 @@ pub(crate) fn layout_grid(ctx: &Ctx<'_>, container: NodeId, input: &FlexInput) -
         &row_contributions,
         // `align-content: normal` acts as `stretch` in a grid: auto rows share a definite
         // height's free room.
-        matches!(cstyle.keyword("align-content").unwrap_or("normal"), "normal" | "stretch"),
+        matches!(
+            cstyle.keyword("align-content").unwrap_or("normal"),
+            "normal" | "stretch"
+        ),
     );
-    let used_rows: f64 = row_size.iter().sum::<f64>() + row_gap * row_count.saturating_sub(1) as f64;
+    let used_rows: f64 =
+        row_size.iter().sum::<f64>() + row_gap * row_count.saturating_sub(1) as f64;
     let (row_start, row_extra) = distribute_content(
         cstyle.keyword("align-content").unwrap_or("normal"),
         input.definite_height.map_or(0.0, |h| h - used_rows),
@@ -1447,7 +1463,10 @@ mod tests {
             400.0,
         );
         let b = boxes(&f);
-        assert_eq!(b[2].1, 0.0, "the spanning item starts in the first row: {b:?}");
+        assert_eq!(
+            b[2].1, 0.0,
+            "the spanning item starts in the first row: {b:?}"
+        );
         assert_eq!(b[2].3, 100.0);
         // Rows: 20 and 10 plus (100 - 10 - 30) / 2 = 30 each, so row 2 starts at 50 + 10.
         assert_eq!(b[1].1, 60.0, "{b:?}");
@@ -1500,25 +1519,46 @@ mod tests {
                        <b style='display:block;width:100px;flex-shrink:0'></b>\
                        <b style='display:block;width:150px;flex-shrink:0'></b></i>";
         for (label, columns, nav_x) in [
-            ("auto 1fr auto", "auto minmax(0,1fr) auto", 8.0 + 80.0 + 12.0),
+            (
+                "auto 1fr auto",
+                "auto minmax(0,1fr) auto",
+                8.0 + 80.0 + 12.0,
+            ),
             ("1fr auto 1fr", "minmax(0,1fr) auto minmax(0,1fr)", 0.0),
         ] {
             let f = grid(
                 items,
-                &format!(".g {{ grid-template-columns: {columns}; column-gap: 12px; padding: 0 8px; }}"),
+                &format!(
+                    ".g {{ grid-template-columns: {columns}; column-gap: 12px; padding: 0 8px; }}"
+                ),
                 1280.0,
             );
             let b = boxes(&f);
             assert_eq!(b[0].0, 8.0, "{label}: logo starts after the padding: {b:?}");
-            assert_eq!(b[2].2, 258.0, "{label}: actions are their content and gap: {b:?}");
-            assert_eq!(b[2].0 + b[2].2, 1272.0, "{label}: and end at the padding edge: {b:?}");
+            assert_eq!(
+                b[2].2, 258.0,
+                "{label}: actions are their content and gap: {b:?}"
+            );
+            assert_eq!(
+                b[2].0 + b[2].2,
+                1272.0,
+                "{label}: and end at the padding edge: {b:?}"
+            );
             assert!(b[1].2 <= 1240.0 - 24.0 && b[1].2 >= 300.0, "{label}: {b:?}");
             if nav_x > 0.0 {
                 assert_eq!(b[1].0, nav_x, "{label}: {b:?}");
-                assert_eq!(b[1].0 + b[1].2 + 12.0, b[2].0, "{label}: nav fills the rest: {b:?}");
+                assert_eq!(
+                    b[1].0 + b[1].2 + 12.0,
+                    b[2].0,
+                    "{label}: nav fills the rest: {b:?}"
+                );
             } else {
                 assert_eq!(b[1].2, 300.0, "{label}: the middle is its content: {b:?}");
-                assert_eq!(b[1].0 + b[1].2 / 2.0, 640.0, "{label}: and sits in the middle: {b:?}");
+                assert_eq!(
+                    b[1].0 + b[1].2 / 2.0,
+                    640.0,
+                    "{label}: and sits in the middle: {b:?}"
+                );
             }
         }
     }
@@ -1547,10 +1587,17 @@ mod tests {
         // Alignment is not "safe" by default: an item that does not fit still lines up its end
         // (or centre) with the area's, and spills out on the other side.
         let wide = "<i style='height:10px;width:150px'></i>";
-        for (justify, expect_x) in [("end", -50.0), ("flex-end", -50.0), ("center", -25.0), ("start", 0.0)] {
+        for (justify, expect_x) in [
+            ("end", -50.0),
+            ("flex-end", -50.0),
+            ("center", -25.0),
+            ("start", 0.0),
+        ] {
             let f = grid(
                 wide,
-                &format!(".g {{ grid-template-columns: 100px; }} .g i {{ justify-self: {justify}; }}"),
+                &format!(
+                    ".g {{ grid-template-columns: 100px; }} .g i {{ justify-self: {justify}; }}"
+                ),
                 300.0,
             );
             assert_eq!(boxes(&f)[0].0, expect_x, "justify-self: {justify}");
@@ -1747,7 +1794,11 @@ mod tests {
         );
         let b = boxes(&f);
         assert!(b[1].3 >= 40.0, "the text wraps in its 100px area: {b:?}");
-        assert_eq!(f.height, b[1].3, "the row is as tall as the item laid out in its area: {b:?} {}", f.height);
+        assert_eq!(
+            f.height, b[1].3,
+            "the row is as tall as the item laid out in its area: {b:?} {}",
+            f.height
+        );
     }
 
     #[test]
@@ -1762,7 +1813,10 @@ mod tests {
             800.0,
         );
         let b = boxes(&f);
-        assert_eq!(b[0].2, 300.0, "the scroll container fills the track, not the content: {b:?}");
+        assert_eq!(
+            b[0].2, 300.0,
+            "the scroll container fills the track, not the content: {b:?}"
+        );
     }
 
     #[test]
@@ -1855,6 +1909,10 @@ mod tests {
             ".g{grid-auto-flow:column;width:max-content} .t{display:grid;margin:0;max-width:400px}",
             1000.0,
         );
-        assert!(f.width <= 40.5, "the track follows the content, got {}", f.width);
+        assert!(
+            f.width <= 40.5,
+            "the track follows the content, got {}",
+            f.width
+        );
     }
 }

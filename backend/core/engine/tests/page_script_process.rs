@@ -37,7 +37,11 @@ fn texts(page: &Page) -> Vec<String> {
 fn until(page: &mut Page, what: &str, mut done: impl FnMut(&Page) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while !done(page) {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}: {:?}", texts(page));
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {what}: {:?}",
+            texts(page)
+        );
         page.tick_scripts();
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -61,7 +65,9 @@ fn timers_keep_running_in_the_process_and_each_change_comes_back() {
          document.getElementById('a').textContent = String(n); if (n < 5) setTimeout(again, 0); })();\
          </script></body>",
     );
-    until(&mut page, "the counter to reach 5", |p| texts(p) == vec!["5"]);
+    until(&mut page, "the counter to reach 5", |p| {
+        texts(p) == vec!["5"]
+    });
 }
 
 #[test]
@@ -93,12 +99,21 @@ fn a_long_script_turn_does_not_hold_the_page() {
     std::thread::sleep(Duration::from_millis(20));
     let begun = Instant::now();
     page.tick_scripts();
-    assert!(begun.elapsed() < Duration::from_millis(300), "starting the turn returned at once");
+    assert!(
+        begun.elapsed() < Duration::from_millis(300),
+        "starting the turn returned at once"
+    );
     let asked = Instant::now();
     page.scroll_by(10.0);
     assert_eq!(texts(&page), vec!["old"]);
-    assert!(asked.elapsed() < Duration::from_millis(200), "painting did not wait: {:?}", asked.elapsed());
-    until(&mut page, "the long turn's result", |p| texts(p) == vec!["new"]);
+    assert!(
+        asked.elapsed() < Duration::from_millis(200),
+        "painting did not wait: {:?}",
+        asked.elapsed()
+    );
+    until(&mut page, "the long turn's result", |p| {
+        texts(p) == vec!["new"]
+    });
     assert!(begun.elapsed() >= Duration::from_millis(500));
 }
 
@@ -143,7 +158,9 @@ fn observers_of_visibility_still_report_once_layout_has_caught_up() {
            if (e.isIntersecting) document.getElementById('out').textContent = 'seen'; })\
            .observe(document.getElementById('box'));</script></body>",
     );
-    until(&mut page, "the observer to report", |p| texts(p).iter().any(|t| t == "seen"));
+    until(&mut page, "the observer to report", |p| {
+        texts(p).iter().any(|t| t == "seen")
+    });
 }
 
 #[test]
@@ -155,7 +172,9 @@ fn the_boxes_a_script_reads_follow_the_pages_latest_layout() {
          setTimeout(() => { box.style.height = '80px'; }, 0);\
          setTimeout(show, 900);</script></body>",
     );
-    until(&mut page, "the script to read the new height", |p| texts(p).iter().any(|t| t == "80"));
+    until(&mut page, "the script to read the new height", |p| {
+        texts(p).iter().any(|t| t == "80")
+    });
 }
 
 #[test]
@@ -204,8 +223,12 @@ fn a_script_in_the_process_can_scroll_the_page_and_hears_about_it() {
          </script></body>",
     );
     assert_eq!(page.script_backend(), "process");
-    until(&mut page, "the page to be scrolled by its script", |p| p.scroll_y() == 900.0);
-    until(&mut page, "the script to hear its own scroll", |p| texts(p).iter().any(|t| t == "900"));
+    until(&mut page, "the page to be scrolled by its script", |p| {
+        p.scroll_y() == 900.0
+    });
+    until(&mut page, "the script to hear its own scroll", |p| {
+        texts(p).iter().any(|t| t == "900")
+    });
 }
 
 #[test]
@@ -217,5 +240,7 @@ fn scroll_into_view_in_the_process_uses_the_pages_layout() {
          </script></body>",
     );
     // 300 px window: the 100 px target at 1200 is centred by scrolling to 1200 - (300 - 100) / 2.
-    until(&mut page, "the target to be centred", |p| p.scroll_y() == 1100.0);
+    until(&mut page, "the target to be centred", |p| {
+        p.scroll_y() == 1100.0
+    });
 }

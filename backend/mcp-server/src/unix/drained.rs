@@ -73,10 +73,7 @@ impl DrainedStream {
                     .then_some(tab_id);
                     let mut bytes = Vec::new();
                     if blueice_ipc::write_server_message_with_ids(
-                        &mut bytes,
-                        tab_id,
-                        request_id,
-                        &message,
+                        &mut bytes, tab_id, request_id, &message,
                     )
                     .is_err()
                     {
@@ -128,7 +125,10 @@ impl DrainedStream {
             if queued {
                 return;
             }
-            assert!(started.elapsed() < std::time::Duration::from_secs(20), "never queued");
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(20),
+                "never queued"
+            );
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
     }
@@ -286,7 +286,11 @@ mod tests {
         seen.sort();
         assert_eq!(
             seen,
-            vec![(Some(1), None, 4), (Some(1), Some(9), 3), (Some(2), None, 5)]
+            vec![
+                (Some(1), None, 4),
+                (Some(1), Some(9), 3),
+                (Some(2), None, 5)
+            ]
         );
     }
 
@@ -301,7 +305,8 @@ mod tests {
             &blueice_ipc::ClientMessage::GetRepresentation,
         )
         .unwrap();
-        let (tab, request, message) = blueice_ipc::read_client_message_with_ids(&mut broker).unwrap();
+        let (tab, request, message) =
+            blueice_ipc::read_client_message_with_ids(&mut broker).unwrap();
         assert_eq!((tab, request), (Some(3), Some(11)));
         assert_eq!(message, blueice_ipc::ClientMessage::GetRepresentation);
 

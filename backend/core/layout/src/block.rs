@@ -293,7 +293,11 @@ pub(crate) fn layout_flow(
                     flow.extent = flow.extent.max(run.extent);
                     for mut line in run.lines {
                         line.y += cursor_y;
-                        let text_right = line.children.iter().map(|c| c.x + c.width).fold(0.0f64, f64::max);
+                        let text_right = line
+                            .children
+                            .iter()
+                            .map(|c| c.x + c.width)
+                            .fold(0.0f64, f64::max);
                         last_line = Some((line.y, text_right));
                         flow.children.push(line);
                     }
@@ -348,7 +352,8 @@ pub(crate) fn layout_flow(
                 let mut top = (cursor_y + pending.value()).max(earliest);
                 // A right float after inline content that leaves it room starts at the top of
                 // that content's line (CSS 2.1 9.5.1), not below it.
-                if let (crate::ctx::Side::Right, Some((line_top, text_right))) = (side, beside_line) {
+                if let (crate::ctx::Side::Right, Some((line_top, text_right))) = (side, beside_line)
+                {
                     if text_right + w <= content_width + 0.01 {
                         top = line_top.max(earliest);
                     }
@@ -372,11 +377,13 @@ pub(crate) fn layout_flow(
                 flow.floats.push(rect);
                 // Measuring for content width gives unlimited room: a right float then sits a
                 // million pixels out, but what it asks for is its own width.
-                flow.extent = flow.extent.max(if content_width >= crate::intrinsic::UNBOUNDED / 2.0 {
-                    w
-                } else {
-                    fx + w
-                });
+                flow.extent =
+                    flow.extent
+                        .max(if content_width >= crate::intrinsic::UNBOUNDED / 2.0 {
+                            w
+                        } else {
+                            fx + w
+                        });
                 flow.pending_abs
                     .extend(shift_pending(placed.pending_abs, fragment.x, fragment.y));
                 apply_relative(ctx, &style, &mut fragment, &constraint);
@@ -498,8 +505,16 @@ pub(crate) fn layout_flow(
     // Measuring for content width: a line and the floats beside it ask for room side by side,
     // so a line's text counts together with the floats that share its height.
     if content_width >= crate::intrinsic::UNBOUNDED / 2.0 && !flow.floats.is_empty() {
-        for line in flow.children.iter().filter(|c| matches!(c.kind, FragmentKind::Line)) {
-            let text = line.children.iter().map(|c| c.x + c.width).fold(0.0f64, f64::max);
+        for line in flow
+            .children
+            .iter()
+            .filter(|c| matches!(c.kind, FragmentKind::Line))
+        {
+            let text = line
+                .children
+                .iter()
+                .map(|c| c.x + c.width)
+                .fold(0.0f64, f64::max);
             let beside: f64 = flow
                 .floats
                 .iter()
@@ -555,8 +570,13 @@ fn list_marker(
     let italic = style.style.is_some_and(|s| s.is_italic());
     let rtl = style.is_rtl();
     // In a right-to-left list the marker hangs off the right edge, and "1." reads ".1".
-    let text = if rtl { crate::bidi::visual_text(&text, true) } else { text };
-    let width = blueice_font::measure_text_width_in(&text, font_size, bold, italic, style.web_face());
+    let text = if rtl {
+        crate::bidi::visual_text(&text, true)
+    } else {
+        text
+    };
+    let width =
+        blueice_font::measure_text_width_in(&text, font_size, bold, italic, style.web_face());
     // Level with the first text on the first line.
     fn first_text(children: &[Fragment], y: f64) -> Option<(f64, f64)> {
         for child in children {
@@ -803,10 +823,19 @@ fn layout_block_level_uncached(
             let mut placed = layout_block_level_uncached(ctx, node, c, sized, incoming);
             // The forced width skipped the auto side margins below: a block-level picture
             // with `margin: 0 auto` is centred, with one auto margin it is pushed to the other side.
-            let (auto_left, auto_right) = (style.is_auto("margin-left"), style.is_auto("margin-right"));
+            let (auto_left, auto_right) =
+                (style.is_auto("margin-left"), style.is_auto("margin-right"));
             if auto_left || auto_right {
-                let fixed_left = if auto_left { 0.0 } else { style.side("margin-left", cbw) };
-                let fixed_right = if auto_right { 0.0 } else { style.side("margin-right", cbw) };
+                let fixed_left = if auto_left {
+                    0.0
+                } else {
+                    style.side("margin-left", cbw)
+                };
+                let fixed_right = if auto_right {
+                    0.0
+                } else {
+                    style.side("margin-right", cbw)
+                };
                 // While measuring for content width the room is a stand-in for unlimited.
                 let free = if cbw >= crate::intrinsic::UNBOUNDED / 2.0 {
                     0.0
@@ -857,7 +886,10 @@ fn layout_block_level_uncached(
         && style.side("margin-right", cbw) == 0.0;
     let mut end_shift = 0.0;
     let container_is_rtl = !blueice_css::is_pseudo_node(node)
-        && ctx.doc.parent(node).is_some_and(|parent| ctx.style(parent).is_rtl());
+        && ctx
+            .doc
+            .parent(node)
+            .is_some_and(|parent| ctx.style(parent).is_rtl());
     let auto_left = style.is_auto("margin-left") || webkit_centered;
     let auto_right = style.is_auto("margin-right") || webkit_centered;
     let mut margin_left = if auto_left {
@@ -875,7 +907,10 @@ fn layout_block_level_uncached(
     // the box's own `max-width` caps the result afterwards, in its caller. Clamping here would
     // lay the content out at the cap and make a stretching grid or flex child as wide as it.
     let measuring = forced.width.is_some_and(|w| w >= 1.0e5);
-    let max_width = style.px("max-width", cbw).map(to_content_w).filter(|_| !measuring);
+    let max_width = style
+        .px("max-width", cbw)
+        .map(to_content_w)
+        .filter(|_| !measuring);
     let clamp_width = |w: f64| {
         let w = max_width.map_or(w, |m| w.min(m));
         w.max(min_width)
@@ -890,10 +925,12 @@ fn layout_block_level_uncached(
     }
     // `width: max-content | min-content | fit-content` size the box by its content.
     if specified_width.is_none() {
-        let keyword = style.keyword("width").map(|k| {
-            k.trim_start_matches("-webkit-").trim_start_matches("-moz-")
-        });
-        if let Some(kind @ ("max-content" | "min-content" | "fit-content" | "fit-available")) = keyword {
+        let keyword = style
+            .keyword("width")
+            .map(|k| k.trim_start_matches("-webkit-").trim_start_matches("-moz-"));
+        if let Some(kind @ ("max-content" | "min-content" | "fit-content" | "fit-available")) =
+            keyword
+        {
             let (min, max) = crate::intrinsic::preferred_widths(ctx, node);
             let room = (cbw - margin_left - margin_right).max(0.0);
             let border_box = match kind {
@@ -909,7 +946,10 @@ fn layout_block_level_uncached(
     if specified_width.is_none()
         && ctx.tag(node) == Some("button")
         && !blueice_css::is_pseudo_node(node)
-        && matches!(style.display(), Display::Block | Display::Flex | Display::Grid)
+        && matches!(
+            style.display(),
+            Display::Block | Display::Flex | Display::Grid
+        )
     {
         let (min, max) = crate::intrinsic::preferred_widths(ctx, node);
         let room = (cbw - margin_left - margin_right).max(0.0);
@@ -962,7 +1002,11 @@ fn layout_block_level_uncached(
         {
             let box_width = content_width + if style.is_border_box() { pb_h } else { 0.0 };
             let box_height = box_width / ratio;
-            min_height.max(if style.is_border_box() { (box_height - pb_v).max(0.0) } else { box_height })
+            min_height.max(if style.is_border_box() {
+                (box_height - pb_v).max(0.0)
+            } else {
+                box_height
+            })
         }
         _ => min_height,
     };
@@ -1225,13 +1269,22 @@ fn layout_block_level_uncached(
         content_flow_height += lines.len() as f64 * line_height;
         children.extend(lines);
         // The hint of an empty control sits where its text would, and takes no room of its own.
-        children.extend(crate::native_text::placeholder_lines(&value, node, content_width, control_font));
+        children.extend(crate::native_text::placeholder_lines(
+            &value,
+            node,
+            content_width,
+            control_font,
+        ));
     }
 
     // ---- final box ----
     // Size containment (`container-type: size`): the box's height is its own, not its content's.
     let size_contained = style.keyword("container-type") == Some("size");
-    let intrinsic_height = if size_contained { 0.0 } else { content_flow_height };
+    let intrinsic_height = if size_contained {
+        0.0
+    } else {
+        content_flow_height
+    };
     let content_height = clamp_height(specified_height.unwrap_or(intrinsic_height));
     let origin_x = border.left + padding.left;
     let origin_y = border.top + padding.top;
@@ -1240,8 +1293,10 @@ fn layout_block_level_uncached(
     let button_centering = if ctx.tag(node) == Some("button")
         && specified_height.is_some()
         && !is_native
-        && !matches!(display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid)
-    {
+        && !matches!(
+            display,
+            Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid
+        ) {
         ((content_height - intrinsic_height) / 2.0).max(0.0)
     } else {
         0.0
@@ -1325,11 +1380,14 @@ fn layout_block_level_uncached(
                 // Below the root they keep climbing; at the root they are placed against it.
                 for inner in inside_fixed {
                     if c.root {
-                        placed_abs.push(layout_abs(
-                            ctx,
-                            &inner,
-                            (0.0, 0.0, ctx.viewport_width, ctx.viewport_height),
-                        ).0);
+                        placed_abs.push(
+                            layout_abs(
+                                ctx,
+                                &inner,
+                                (0.0, 0.0, ctx.viewport_width, ctx.viewport_height),
+                            )
+                            .0,
+                        );
                     } else {
                         escaping.push(inner);
                     }
@@ -1429,7 +1487,11 @@ fn layout_abs(
         // containing block.
         (None, _, _) if matches!(style.keyword("width"), Some("max-content" | "min-content")) => {
             let (min_content, max_content) = crate::intrinsic::preferred_widths(ctx, pending.node);
-            let wanted = if style.keyword("width") == Some("min-content") { min_content } else { max_content };
+            let wanted = if style.keyword("width") == Some("min-content") {
+                min_content
+            } else {
+                max_content
+            };
             clamp_w((wanted - pb_h).max(0.0))
         }
         (None, Some(l), Some(r)) => clamp_w((cb_w - l - r - ml - mr - pb_h).max(0.0)),
@@ -1660,12 +1722,23 @@ mod tests {
         // `<my-card><p>in</p><p slot=none>out</p></my-card>` drawing
         // `<div style="padding-left:10px"><slot></slot></div>`: the first paragraph is inside
         // the padding, the second (naming no slot) is not drawn at all.
-        let mut doc = blueice_html::parse("<body style='overflow:hidden'><my-card><p>in</p><p slot=none>out</p></my-card></body>");
+        let mut doc = blueice_html::parse(
+            "<body style='overflow:hidden'><my-card><p>in</p><p slot=none>out</p></my-card></body>",
+        );
         let host = find_by_tag(&doc, doc.root(), "my-card").unwrap();
-        let shadow = doc.create_node(NodeData::Element { tag_name: "#fragment".into(), attributes: vec![] });
-        let div = doc.create_node(NodeData::Element { tag_name: "div".into(), attributes: vec![("style".into(), "padding-left:10px".into())] });
+        let shadow = doc.create_node(NodeData::Element {
+            tag_name: "#fragment".into(),
+            attributes: vec![],
+        });
+        let div = doc.create_node(NodeData::Element {
+            tag_name: "div".into(),
+            attributes: vec![("style".into(), "padding-left:10px".into())],
+        });
         doc.append_child(shadow, div);
-        let slot = doc.create_node(NodeData::Element { tag_name: "slot".into(), attributes: vec![] });
+        let slot = doc.create_node(NodeData::Element {
+            tag_name: "slot".into(),
+            attributes: vec![],
+        });
         doc.append_child(div, slot);
         doc.attach_shadow(host, shadow);
         let ua = ua_stylesheet();
@@ -1685,7 +1758,10 @@ mod tests {
         let drawn = |n| all.iter().find(|(node, ..)| *node == Some(n));
         let inside = drawn(p_in).expect("the slotted paragraph is drawn");
         assert_eq!(inside.1, 10.0, "inside the shadow div's padding");
-        assert!(drawn(p_out).is_none(), "a child that names no slot is not drawn");
+        assert!(
+            drawn(p_out).is_none(),
+            "a child that names no slot is not drawn"
+        );
     }
 
     #[test]
@@ -1700,7 +1776,11 @@ mod tests {
             assert_eq!(f.children[0].height, 30.0, "{html}");
         }
         // An inline picture is still on a line, with the room under it a baseline leaves.
-        let f = body_fragment("<!doctype html><div><a href='#'><svg width=105 height=30></svg></a></div>", "", 400.0);
+        let f = body_fragment(
+            "<!doctype html><div><a href='#'><svg width=105 height=30></svg></a></div>",
+            "",
+            400.0,
+        );
         assert!(f.children[0].height > 30.0);
     }
 
@@ -1724,7 +1804,11 @@ mod tests {
                 "",
                 1000.0,
             );
-            assert!(f.children[0].width > 100.0, "{item}: {}", f.children[0].width);
+            assert!(
+                f.children[0].width > 100.0,
+                "{item}: {}",
+                f.children[0].width
+            );
         }
     }
 
@@ -1747,11 +1831,27 @@ mod tests {
         // github.com's hero heading: `inline-size: 16ch`. `ch` was half an em whatever the font.
         let zero = blueice_font::measure_text_width_in("0", 16.0, false, false, None);
         let f = body_fragment("<!doctype html><div style='width:10ch'></div>", "", 400.0);
-        assert!((f.children[0].width - 10.0 * zero).abs() < 0.2, "{} vs {}", f.children[0].width, 10.0 * zero);
-        assert!((zero - 8.0).abs() > 0.5, "the test font's zero is not half an em ({zero})");
+        assert!(
+            (f.children[0].width - 10.0 * zero).abs() < 0.2,
+            "{} vs {}",
+            f.children[0].width,
+            10.0 * zero
+        );
+        assert!(
+            (zero - 8.0).abs() > 0.5,
+            "the test font's zero is not half an em ({zero})"
+        );
         let bold = blueice_font::measure_text_width_in("0", 32.0, true, false, None);
-        let g = body_fragment("<!doctype html><div style='width:2ch;font:bold 32px sans-serif'></div>", "", 400.0);
-        assert!((g.children[0].width - 2.0 * bold).abs() < 0.2, "{}", g.children[0].width);
+        let g = body_fragment(
+            "<!doctype html><div style='width:2ch;font:bold 32px sans-serif'></div>",
+            "",
+            400.0,
+        );
+        assert!(
+            (g.children[0].width - 2.0 * bold).abs() < 0.2,
+            "{}",
+            g.children[0].width
+        );
     }
 
     #[test]
@@ -1768,11 +1868,19 @@ mod tests {
         assert_eq!(probe("max-content"), 160.0);
         assert_eq!(probe("fit-content"), 160.0);
         assert_eq!(probe("auto"), 400.0);
-        let f = body_fragment("<!doctype html><div style='width:min-content'>aa bb</div>", "", 400.0);
+        let f = body_fragment(
+            "<!doctype html><div style='width:min-content'>aa bb</div>",
+            "",
+            400.0,
+        );
         assert!(f.children[0].width < 60.0, "{}", f.children[0].width);
         // fit-content never exceeds the room while the content can wrap
         let long = "word ".repeat(200);
-        let wide = body_fragment(&format!("<!doctype html><div style='width:fit-content'>{long}</div>"), "", 400.0);
+        let wide = body_fragment(
+            &format!("<!doctype html><div style='width:fit-content'>{long}</div>"),
+            "",
+            400.0,
+        );
         assert_eq!(wide.children[0].width, 400.0);
     }
 
@@ -1797,7 +1905,11 @@ mod tests {
         assert_eq!(f.children[0].width, 300.0);
         // A long label still wraps inside the container rather than overflowing it.
         let long = "word ".repeat(200);
-        let f = body_fragment(&format!("<!doctype html><button style='display:flex'>{long}</button>"), "", 400.0);
+        let f = body_fragment(
+            &format!("<!doctype html><button style='display:flex'>{long}</button>"),
+            "",
+            400.0,
+        );
         assert!(f.children[0].width <= 400.0);
     }
 
@@ -1813,7 +1925,13 @@ mod tests {
         );
         let grid = &f.children[0].children[0];
         let svg = &grid.children[0];
-        assert_eq!((svg.width, svg.height), (50.0, 27.0), "{} x {}", grid.width, grid.height);
+        assert_eq!(
+            (svg.width, svg.height),
+            (50.0, 27.0),
+            "{} x {}",
+            grid.width,
+            grid.height
+        );
         assert_eq!(grid.width, 50.0);
     }
 
@@ -1855,7 +1973,11 @@ mod tests {
         );
         assert_eq!(f.children[0].height, 100.0);
         // An empty box is as tall as its ratio says; content taller than that wins.
-        let f = body_fragment("<div id=a style='width:200px;aspect-ratio:2/1'></div>", "", 400.0);
+        let f = body_fragment(
+            "<div id=a style='width:200px;aspect-ratio:2/1'></div>",
+            "",
+            400.0,
+        );
         assert_eq!(f.children[0].height, 100.0);
         let f = body_fragment(
             "<div style='width:200px;aspect-ratio:2/1'><div style='height:150px'></div></div>",
@@ -1864,7 +1986,11 @@ mod tests {
         );
         assert_eq!(f.children[0].height, 150.0);
         // Padding is outside the content box unless the box is `border-box`.
-        let f = body_fragment("<div style='width:200px;padding:10px;aspect-ratio:2/1'></div>", "", 400.0);
+        let f = body_fragment(
+            "<div style='width:200px;padding:10px;aspect-ratio:2/1'></div>",
+            "",
+            400.0,
+        );
         assert_eq!(f.children[0].height, 120.0);
         let f = body_fragment(
             "<div style='width:200px;padding:10px;box-sizing:border-box;aspect-ratio:2/1'></div>",
@@ -1896,7 +2022,10 @@ mod tests {
         );
         let button = &f.children[0].children[0];
         assert_eq!(button.height, 36.0);
-        assert_eq!(button.children[0].y, 8.0, "content sits in the middle of the button");
+        assert_eq!(
+            button.children[0].y, 8.0,
+            "content sits in the middle of the button"
+        );
     }
 
     /// The border-box width of the first `<input>` in a body.
@@ -1922,7 +2051,11 @@ mod tests {
         let w = |css: &str, size: &str| input_width(&format!("<input type=text {size}>"), css);
         assert_eq!(w("input{font:11px system-ui}", "size=20"), 141.875 + 14.0);
         assert_eq!(w("input{font:11px system-ui}", "size=5"), 36.96875 + 14.0);
-        assert_eq!(w("input{font:11px system-ui}", ""), 141.875 + 14.0, "the default is 20");
+        assert_eq!(
+            w("input{font:11px system-ui}", ""),
+            141.875 + 14.0,
+            "the default is 20"
+        );
         assert_eq!(w("input{font:16px system-ui}", "size=20"), 197.3125 + 20.0);
     }
 
@@ -1956,7 +2089,10 @@ mod tests {
         // own family is read, not the default: at 16px Times is 8px an average character.
         let w = |css: &str| input_width("<input type=text size=20>", css);
         assert_eq!(w("input{font:16px times}"), 20.0 * 8.0 + 2.0 + 20.0);
-        assert_eq!(w("input{font:16px courier}"), (20.0_f64 * 9.6).ceil() + 2.0 + 20.0);
+        assert_eq!(
+            w("input{font:16px courier}"),
+            (20.0_f64 * 9.6).ceil() + 2.0 + 20.0
+        );
         assert_ne!(w("input{font:16px times}"), w("input{font:16px system-ui}"));
     }
 
@@ -1994,7 +2130,13 @@ mod tests {
 
     #[test]
     fn an_authors_width_still_wins_over_the_character_count() {
-        assert_eq!(input_width("<input type=text size=5>", "input{font:11px system-ui;width:200px}"), 214.0);
+        assert_eq!(
+            input_width(
+                "<input type=text size=5>",
+                "input{font:11px system-ui;width:200px}"
+            ),
+            214.0
+        );
     }
 
     #[test]
@@ -2007,7 +2149,16 @@ mod tests {
         );
         let button = &f.children[0];
         let svg = button.children.last().unwrap();
-        assert_eq!((svg.width, svg.height), (24.0, 24.0), "{:?}", button.children.iter().map(|c| (c.width, c.height)).collect::<Vec<_>>());
+        assert_eq!(
+            (svg.width, svg.height),
+            (24.0, 24.0),
+            "{:?}",
+            button
+                .children
+                .iter()
+                .map(|c| (c.width, c.height))
+                .collect::<Vec<_>>()
+        );
         assert_eq!(button.height, 34.0);
     }
 
@@ -2022,9 +2173,17 @@ mod tests {
             for k in doc.children(node) {
                 if let NodeData::Element { tag_name, .. } = doc.data(k) {
                     if tag_name == "style" {
-                        let text: String = doc.children(k).filter_map(|t| match doc.data(t) { NodeData::Text { data } => Some(data.clone()), _ => None }).collect();
+                        let text: String = doc
+                            .children(k)
+                            .filter_map(|t| match doc.data(t) {
+                                NodeData::Text { data } => Some(data.clone()),
+                                _ => None,
+                            })
+                            .collect();
                         let mut rules = blueice_css::parse(&text).rules;
-                        for r in &mut rules { r.scope = Some(node); }
+                        for r in &mut rules {
+                            r.scope = Some(node);
+                        }
                         author.extend(rules);
                     }
                 }
@@ -2034,7 +2193,9 @@ mod tests {
         let body = find_by_tag(&doc, doc.root(), "body").unwrap();
         let f = layout_block(&doc, body, &styles, 400.0);
         fn find<'a>(f: &'a Fragment, doc: &Document, tag: &str) -> Option<&'a Fragment> {
-            if f.node.is_some_and(|n| matches!(doc.data(n), NodeData::Element { tag_name, .. } if tag_name == tag)) {
+            if f.node.is_some_and(
+                |n| matches!(doc.data(n), NodeData::Element { tag_name, .. } if tag_name == tag),
+            ) {
                 return Some(f);
             }
             f.children.iter().find_map(|c| find(c, doc, tag))
@@ -2067,7 +2228,15 @@ mod tests {
         );
         let item = &f.children[0].children[0];
         let h1 = item.children.last().unwrap();
-        assert_eq!((h1.y, item.height), (16.0, 52.0), "{:?}", item.children.iter().map(|c| (c.y, c.height)).collect::<Vec<_>>());
+        assert_eq!(
+            (h1.y, item.height),
+            (16.0, 52.0),
+            "{:?}",
+            item.children
+                .iter()
+                .map(|c| (c.y, c.height))
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -2078,7 +2247,10 @@ mod tests {
             400.0,
         );
         let item = &f.children[0].children[0];
-        assert_eq!(item.children[0].y, 16.0, "the margin is inside the item, which is a formatting root");
+        assert_eq!(
+            item.children[0].y, 16.0,
+            "the margin is inside the item, which is a formatting root"
+        );
         assert_eq!(item.height, 52.0);
         // The same with named areas and a second row, as MDN's reference layout.
         let f = body_fragment(
@@ -2087,7 +2259,12 @@ mod tests {
             400.0,
         );
         let item = &f.children[0].children[0];
-        assert_eq!(item.children[0].y, 16.0, "named areas: {:?}", (item.y, item.height));
+        assert_eq!(
+            item.children[0].y,
+            16.0,
+            "named areas: {:?}",
+            (item.y, item.height)
+        );
         assert_eq!(item.height, 82.0);
     }
 
@@ -2477,12 +2654,18 @@ mod tests {
     fn an_over_constrained_block_gives_way_on_its_end_side() {
         // In a right-to-left container a block narrower than its room sits at the right: the
         // margin on its end (left) side is the one that grows.
-        let f = contained("<div>x</div>", "body { direction: rtl } div { width: 200px; }");
+        let f = contained(
+            "<div>x</div>",
+            "body { direction: rtl } div { width: 200px; }",
+        );
         assert_eq!(f.children[0].x, 600.0);
         let f = contained("<div>x</div>", "div { width: 200px; }");
         assert_eq!(f.children[0].x, 0.0);
         // auto margins still centre it, and an explicit margin still counts
-        let f = contained("<div>x</div>", "body { direction: rtl } div { width: 200px; margin: 0 auto; }");
+        let f = contained(
+            "<div>x</div>",
+            "body { direction: rtl } div { width: 200px; margin: 0 auto; }",
+        );
         assert_eq!(f.children[0].x, 300.0);
         let f = contained(
             "<div>x</div>",
@@ -2757,13 +2940,29 @@ mod tests {
         // from `100cqh`, so a height that followed the content chased itself shorter, 12px a pass.
         let html = "<div id=c><p style=\"margin:0;height:300px\">x</p></div>";
         let plain = layout_block_in(html, "p { display: block }");
-        assert_eq!(first_child_of_body(&plain).height, 300.0, "an ordinary box grows with its content");
+        assert_eq!(
+            first_child_of_body(&plain).height,
+            300.0,
+            "an ordinary box grows with its content"
+        );
         let contained = layout_block_in(html, "#c { container-type: size }");
-        assert_eq!(first_child_of_body(&contained).height, 0.0, "a size container does not");
+        assert_eq!(
+            first_child_of_body(&contained).height,
+            0.0,
+            "a size container does not"
+        );
         let given = layout_block_in(html, "#c { container-type: size; height: 80px }");
-        assert_eq!(first_child_of_body(&given).height, 80.0, "its own height still applies");
+        assert_eq!(
+            first_child_of_body(&given).height,
+            80.0,
+            "its own height still applies"
+        );
         let inline = layout_block_in(html, "#c { container-type: inline-size }");
-        assert_eq!(first_child_of_body(&inline).height, 300.0, "inline-size contains only the width");
+        assert_eq!(
+            first_child_of_body(&inline).height,
+            300.0,
+            "inline-size contains only the width"
+        );
     }
 
     #[test]
@@ -2800,15 +2999,29 @@ mod tests {
 
     #[test]
     fn a_list_in_a_right_to_left_container_has_its_markers_and_indent_on_the_right() {
-        let f = body_fragment("<ul><li>a</li></ul>", "ul { direction: rtl; padding-inline-start: 40px }", 200.0);
+        let f = body_fragment(
+            "<ul><li>a</li></ul>",
+            "ul { direction: rtl; padding-inline-start: 40px }",
+            200.0,
+        );
         let ul = &f.children[0];
         let li = &ul.children[0];
         assert_eq!(li.x, 0.0, "the 40px indent is on the right, not the left");
         assert_eq!(li.width, 160.0);
         let marker = &li.children[0];
-        assert!(marker.x >= li.width, "the bullet hangs off the right edge: {}", marker.x);
-        let f = body_fragment("<ol><li>a</li></ol>", "ol { direction: rtl; padding-inline-start: 40px }", 200.0);
-        let FragmentKind::Text(text) = &f.children[0].children[0].children[0].kind else { panic!() };
+        assert!(
+            marker.x >= li.width,
+            "the bullet hangs off the right edge: {}",
+            marker.x
+        );
+        let f = body_fragment(
+            "<ol><li>a</li></ol>",
+            "ol { direction: rtl; padding-inline-start: 40px }",
+            200.0,
+        );
+        let FragmentKind::Text(text) = &f.children[0].children[0].children[0].kind else {
+            panic!()
+        };
         assert_eq!(text, ".1");
     }
 

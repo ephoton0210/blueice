@@ -321,7 +321,9 @@ fn device_feature(name: &str, value: &str, env: &MediaEnvironment) -> Option<boo
         ("forced-colors", "none") => true,
         ("forced-colors", "active") => false,
         ("display-mode", "browser") => true,
-        ("display-mode", "standalone" | "minimal-ui" | "fullscreen" | "picture-in-picture") => false,
+        ("display-mode", "standalone" | "minimal-ui" | "fullscreen" | "picture-in-picture") => {
+            false
+        }
         _ => return None,
     })
 }
@@ -417,7 +419,8 @@ fn fold_math(tokens: &[Token], env: &MediaEnvironment) -> Option<Vec<Token>> {
         }
         let end = end?;
         let calc = crate::calc::parse_calc(&tokens[i..=end])?;
-        let px = calc.to_px(&crate::value::LengthContext { zero_advance: 0.0,
+        let px = calc.to_px(&crate::value::LengthContext {
+            zero_advance: 0.0,
             font_size: 16.0,
             root_font_size: 16.0,
             viewport_width: env.width,

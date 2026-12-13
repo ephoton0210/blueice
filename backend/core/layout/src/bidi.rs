@@ -128,7 +128,11 @@ pub fn visual_text(text: &str, rtl: bool) -> String {
     for i in order {
         let (cluster, level) = &clusters[i];
         for (k, c) in cluster.chars().enumerate() {
-            out.push(if k == 0 && level % 2 == 1 { blueice_font::mirrored(c) } else { c });
+            out.push(if k == 0 && level % 2 == 1 {
+                blueice_font::mirrored(c)
+            } else {
+                c
+            });
         }
     }
     out
@@ -208,7 +212,10 @@ mod tests {
     #[test]
     fn visual_text_in_a_right_to_left_paragraph_reads_from_the_right() {
         // "abc" then Hebrew: abc is read first, so it ends up on the right
-        assert_eq!(visual_text("abc \u{5d0}\u{5d1}", true), "\u{5d1}\u{5d0} abc");
+        assert_eq!(
+            visual_text("abc \u{5d0}\u{5d1}", true),
+            "\u{5d1}\u{5d0} abc"
+        );
         assert_eq!(visual_text("abc", true), "abc");
         // numbers keep their own order inside it
         assert_eq!(visual_text("\u{5d0} 12", true), "12 \u{5d0}");
@@ -216,7 +223,10 @@ mod tests {
 
     #[test]
     fn visual_text_keeps_marks_on_their_letters_and_drops_formatting_characters() {
-        assert_eq!(visual_text("\u{5d0}\u{5b0}\u{5d1}", false), "\u{5d1}\u{5d0}\u{5b0}");
+        assert_eq!(
+            visual_text("\u{5d0}\u{5b0}\u{5d1}", false),
+            "\u{5d1}\u{5d0}\u{5b0}"
+        );
         assert_eq!(visual_text("a\u{200f}b", false), "ab");
     }
 
