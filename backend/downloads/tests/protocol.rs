@@ -1337,18 +1337,22 @@ fn removing_right_after_completion_never_races_the_job_cleanup() {
 
 #[test]
 fn removing_a_failed_transfer_also_deletes_its_leftover_partial_files() {
-    let rig = Rig::with(|c| c.options.max_retries = 1);
-    rig.server.serve("/f.bin", Resource::new(body(MIB)));
+    let rig = Rig::with(|c| c.options.max_retries = 0);
+    rig.server.serve(
+        "/f.bin",
+        Resource {
+            // The one-byte probe succeeds. The first segment response stops
+            // after delivering enough data to leave a partial download.
+            cut_body_after: Some(KIB),
+            cut_times: 1,
+            ..Resource::new(body(MIB))
+        },
+    );
     let mut client = rig.client();
     let id = client.start(&rig.url("/f.bin"), None, false).unwrap().id;
-    // Let the probe through, then make every segment request fail.
-    wait_for(&mut client, id, "the probe to have happened", |_| {
-        !rig.server.requests().is_empty()
-    });
-    rig.server
-        .update("/f.bin", |r| r.fail_statuses = vec![503; 500]);
     let failed = wait_state(&mut client, id, TransferState::Failed);
     let dest = PathBuf::from(&failed.dest_path);
+    assert!(part_path(&dest).exists() && sidecar_path(&dest).exists());
     client.remove(id).unwrap();
     assert!(!part_path(&dest).exists() && !sidecar_path(&dest).exists());
 }
