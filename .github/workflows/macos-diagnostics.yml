@@ -39,6 +39,9 @@ jobs:
           key: macos-diagnostic
       - name: Verify formatting
         run: cargo fmt --all -- --check
+      - name: Build downloads prerequisite
+        if: ${{ !startsWith(inputs.check, 'workspace') }}
+        run: cargo build --locked -p blueice-downloads --bin blueice-downloads
       - name: Build launcher prerequisites
         run: cargo build --locked -p blueice-launcher --bins
       - name: Repeat the core navigation regression
