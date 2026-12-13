@@ -20,43 +20,39 @@ BlueJS targets [ECMAScript 2026 edition 17](development/browser_core/phase-13-bl
 
 ## Test262 results by platform
 
-The latest complete native measurements ran on macOS on 2026-10-12 and on Ubuntu and Windows on 2026-10-13, all with Rust 1.95.0. Each platform ran the same pinned inventory: **53,582 files / 102,926 scheduled modes**, Test262 revision `72faf8ec1445c55149615e8b35187830783aba1a`. Every applicable mode passed, with zero failures, unsupported cases, timeouts or harness errors. Each row links its platform report and JSON summary.
-
-The macOS measurement uses source fingerprint `8b938660…`; Ubuntu and Windows use `d6c141d0…`. Their production Rust inputs are byte-identical; native collection support and the portable process-host tests account for the source differences. The reports retain the complete source hashes, executable hashes, commands and coverage audits. Windows ran in the Windows 11 build 26100 VM on `pb60g.bravotekcorp.cc`; its test checkout, caches, profiles and temporary files all use the attached B: disk.
+macOS and Ubuntu ran the unfiltered, pinned Test262 inventory (53,582 files / 102,926 modes, snapshot `72faf8ec…`) at commit `1947afb` of `feature/bluejs-object-heap` on 2026-09-21; the earlier `eaeb5c1`, `4ef9a44`, `fff18c4` and `b0b0021` commits were confirmed byte-for-byte identical for this inventory. Windows ran the same inventory on a tree equal to `fff18c4` with `backend/bluejs/src/regex_worker.rs`, `backend/bluejs/tests/regex_worker_reuse.rs` and `Cargo.toml` updated to their `b0b0021` state (the RegExp-request memo that fixed Windows' Test262 timeouts, see below); `1947afb`'s only further change is a `#[cfg(unix)]`-gated socket-connect race fix that the Windows build never compiles, so it does not affect this platform. Every row below is a real complete run on that platform's own hardware and toolchain; no row is inferred from another. The Ubuntu run used the repository's pinned Rust 1.95.0; the macOS run used Homebrew's Rust 1.98.0 (there is no `rustup` there, so the pin was not in effect).
 
 Test262 does not provide an official "Core" switch, so the reports use explicit top-level-directory scopes: **ECMA-262 Core** is `language/` + `built-ins/` (91,820 modes); **complete ECMA-262 Test262 scope** adds `annexB/` and `staging/` (95,980 modes); and **ECMA-402** is `intl402/` (6,714 modes). `harness/` (232 modes) validates Test262 support code and is retained only in the all-inventory total. Every scope is calculated from the same unfiltered complete run, not from separately filtered invocations. The complete ECMA-262 scope is an inventory label, not an assertion that time-based staging/proposal tests belong to one published ECMA edition.
 
 | Platform / evidence | ECMA-262 Core | Complete ECMA-262 scope | ECMA-402 | All modes: pass / fail / timeout |
 | --- | ---: | ---: | ---: | ---: |
-| [macOS](development/browser_core/phase-13-bluejs-engine/TEST262_MACOS_REPORT.md), 2026-10-12; [JSON](development/browser_core/phase-13-bluejs-engine/test262-macos-summary.json); 4 jobs; 450.104 s | 91,816 / 91,820 (99.996%) | 95,975 / 95,980 (99.995%) | 6,714 / 6,714 (100%) | 102,921 / 0 / 0 (99.995%) |
-| [Ubuntu 24.04.4 LTS](development/browser_core/phase-13-bluejs-engine/TEST262_LINUX_REPORT.md), 2026-10-13; [JSON](development/browser_core/phase-13-bluejs-engine/test262-linux-summary.json); 2 jobs; 2,037.104 s | 91,816 / 91,820 (99.996%) | 95,975 / 95,980 (99.995%) | 6,714 / 6,714 (100%) | 102,921 / 0 / 0 (99.995%) |
-| [Windows 11 VM](development/browser_core/phase-13-bluejs-engine/TEST262_WINDOWS_REPORT.md), 2026-10-13; [JSON](development/browser_core/phase-13-bluejs-engine/test262-windows-summary.json); 2 jobs; 2,583.921 s | 91,816 / 91,820 (99.996%) | 95,975 / 95,980 (99.995%) | 6,714 / 6,714 (100%) | 102,921 / 0 / 0 (99.995%) |
+| macOS 26.6.2, Apple M4 (arm64); Rust 1.98.0; 8 jobs; 127.8 s | 89,444 / 91,820 (97.412%) | 92,975 / 95,980 (96.869%) | 6,714 / 6,714 (100.000%) | 99,899 / 3,025 / 2 (97.059%) |
+| Ubuntu 24.04.4 LTS (native), Core i5-9400T (x86_64); Rust 1.95.0; 6 jobs; 522.6 s | 89,444 / 91,820 (97.412%) | 92,973 / 95,980 (96.867%) | 6,714 / 6,714 (100.000%) | 99,897 / 3,027 / 2 (97.057%) |
+| Windows 11 Pro (build 26100) VM (x86_64, 6 vCPU); Rust 1.95.0; 6 jobs; 801.8 s | 89,444 / 91,820 (97.412%) | 92,973 / 95,980 (96.867%) | 6,714 / 6,714 (100.000%) | 99,897 / 3,027 / 2 (97.057%) |
 
-Each platform retains **4 host-capability exclusions** (the two modes of each Atomics.wait fixture that requires `CanBlockIsFalse`) and **1 stale corpus mode** (`annexB/language/function-code/block-decl-func-skip-arguments.js`). These five dispositions remain in the raw pass-rate denominator and are not counted as passes. Ubuntu and Windows each match all **102,926 macOS outcome contracts with zero changes**. Passing this pinned inventory and its coverage gates does not establish complete ECMAScript conformance; the [edition track](development/browser_core/phase-13-bluejs-engine/ECMASCRIPT_2026.md) records that broader scope.
+Every run recorded zero `harness_error` records; macOS recorded 2 `timeout` records and Ubuntu 2 (both are the two modes of `staging/explicit-resource-management/async-disposal-from-sync-method-returning-a-promise.js`); Windows recorded 2. These are conformance progress measurements, not a claim of full ECMAScript conformance: the remaining failures are classified in the [triage report](development/browser_core/phase-13-bluejs-engine/TEST262_ANALYSIS_REPORT.md). Between macOS and Ubuntu only `staging/sm/Math/acosh-approx.js` differs (it passes on macOS and fails on Ubuntu; the cause is not yet isolated). Exact scope, provenance and rerun commands are in the per-platform reports: [macOS](development/browser_core/phase-13-bluejs-engine/TEST262_MACOS_REPORT.md), [Ubuntu](development/browser_core/phase-13-bluejs-engine/TEST262_LINUX_REPORT.md) and [Windows](development/browser_core/phase-13-bluejs-engine/TEST262_WINDOWS_REPORT.md).
 
-### Current test suites (2026-10-12–13)
+### Test suites and coverage on the same revision
 
-| Platform | BlueJS Rust: pass / fail / ignored (335 targets) | Workspace runtime: pass / fail / ignored | BlueJS Rustdoc: pass / fail | Self-test tooling: pass / fail |
-| --- | ---: | ---: | ---: | ---: |
-| macOS | 4,169 / 0 / 4 | 2,170 / 0 / 60 | 2 / 0 | 85 / 0 |
-| Ubuntu | 4,170 / 0 / 4 | 2,170 / 0 / 60 | 2 / 0 | 85 / 0 |
-| Windows | 4,169 / 0 / 4 | 1,385 / 0 / 60 | 2 / 0 | 85 / 0 |
+| Platform | Workspace tests | Line coverage: workspace (gate 90%) | `blueice-bluejs` (gate 88%) | `blueice-ecma402` | Node oracle (22,268 scripts) | TypeScript oracle (68 cases) |
+| --- | --- | --- | --- | --- | --- | --- |
+| macOS | 2,992 pass / 0 fail / 5 ignored | 92.30% (90,775 / 98,347) | 91.36% (58,943 / 64,517) | 93.55% (9,471 / 10,124) | 4 / 4 pass | pass |
+| Ubuntu | 2,992 pass / 0 fail / 5 ignored | 92.19% (90,657 / 98,341) | 91.37% (58,944 / 64,511) | 93.28% (9,444 / 10,124) | 4 / 4 pass | pass |
+| Windows | 2,747 pass / 0 fail / 5 ignored | 91.28% (86,461 / 94,723) | 91.33% (58,919 / 64,514) | 93.54% (9,470 / 10,124) | 4 / 4 pass | pass |
 
-All three runs passed task Rust formatting, whitespace checks and workspace Clippy with `-D warnings`. Windows now runs both process-host boundary tests, so every BlueJS Rust target has the same pass/fail/ignored counts as macOS. Ubuntu's extra case checks its native stack initialization-failure path.
+Line coverage is a different measure from a Test262 pass rate and the two are not interchangeable. The BlueJS figure was 91.36% (58,943 / 64,517) on macOS and 91.37% (58,944 / 64,511) on Ubuntu, up from the previously recorded 88.38%; the workspace and BlueJS gates in CI are 90% and 88%. The Node oracle compares 22,268 scripts with Node 24; the TypeScript oracle runs BlueTSC's 68-case fixture matrix against TypeScript 5.9.3. BlueTS's own results are in the [BlueTS test report](development/browser_core/phase-18-bluets/TEST_REPORT.md).
 
-### Current BlueJS coverage
+### Current BlueJS coverage (2026-09-24)
 
-Fresh atomic LLVM profiles from each complete Rust and Test262 run establish **100% raw line, function and region coverage for all 169 instrumented BlueJS files**, with zero per-file coverage percentage regressions.
+At commit `06724eed` on macOS 27.0, Rust 1.95.0 and `cargo-llvm-cov` 0.9.1, `cargo llvm-cov -p blueice-bluejs --summary-only --quiet` completed successfully with the default BlueJS test suite and no source-file exclusions. The opt-in Node oracle and the external full Test262 runner are not part of this measurement. The BlueJS CI gate is 88% line coverage; workspace coverage was not remeasured at this commit.
 
-| Platform | Raw lines: covered / instrumented | Raw functions: covered / instrumented | Raw regions: covered / instrumented | Complete instrumented files |
-| --- | ---: | ---: | ---: | ---: |
-| macOS | 81,516 / 81,516 (100%) | 5,780 / 5,780 (100%) | 135,725 / 135,725 (100%) | 169 / 169 |
-| Ubuntu | 81,546 / 81,546 (100%) | 5,784 / 5,784 (100%) | 135,781 / 135,781 (100%) | 169 / 169 |
-| Windows | 81,523 / 81,523 (100%) | 5,781 / 5,781 (100%) | 135,735 / 135,735 (100%) | 169 / 169 |
+| Measure | Covered / instrumented | Coverage |
+| --- | ---: | ---: |
+| Lines | 67,872 / 73,153 | 92.78% |
+| Functions | 4,971 / 5,329 | 93.28% |
+| Regions | 113,547 / 126,212 | 89.97% |
 
-Each platform report retains one complete 186-row source table, including the 17 declaration/test sources in the reviewed no-counter manifest: [macOS](development/browser_core/phase-13-bluejs-engine/TEST262_MACOS_REPORT.md#bluejs-per-file-coverage), [Ubuntu](development/browser_core/phase-13-bluejs-engine/TEST262_LINUX_REPORT.md#bluejs-per-file-coverage) and [Windows](development/browser_core/phase-13-bluejs-engine/TEST262_WINDOWS_REPORT.md#bluejs-per-file-coverage). Completion uses raw summaries and maximum-per-definition region reconciliation. Platform compilation accounts for the counter-denominator differences; the audits confirm zero coverage percentage regressions.
-
-Coverage and Test262 pass rates measure different things. The CI line floors remain 90% for the workspace and 88% for BlueJS; full workspace coverage was not remeasured in these October runs. The [testing policy](development/browser_core/testing/TEST_PLAN.md) records the gate scope.
+The [macOS report's per-file table](development/browser_core/phase-13-bluejs-engine/TEST262_MACOS_REPORT.md#later-bluejs-per-file-coverage-2026-09-24) lists the line, function and region counts for every BlueJS source file in this measurement.
 
 ### ECMA-402 breakdown and Temporal
 
@@ -64,9 +60,9 @@ Every `intl402/` service passes in full on the platforms measured, including `Te
 
 | Platform | `intl402/` non-`Temporal` (11 services) | `intl402/Temporal/` | Combined Temporal (`built-ins/` + `intl402/`) |
 | --- | ---: | ---: | ---: |
-| macOS, 2026-10-12 | 2,656 / 2,656 (100%) | 4,058 / 4,058 (100%) | 13,268 / 13,268 (100%) |
-| Ubuntu 24.04.4 LTS, 2026-10-13 | 2,656 / 2,656 (100%) | 4,058 / 4,058 (100%) | 13,268 / 13,268 (100%) |
-| Windows 11 VM, 2026-10-13 | 2,656 / 2,656 (100%) | 4,058 / 4,058 (100%) | 13,268 / 13,268 (100%) |
+| macOS, 2026-09-21 | 2,656 / 2,656 (100.000%) | 4,058 / 4,058 (100.000%) | 13,268 / 13,268 (100.000%) |
+| Ubuntu 24.04.4 LTS, 2026-09-21 | 2,656 / 2,656 (100.000%) | 4,058 / 4,058 (100.000%) | 13,268 / 13,268 (100.000%) |
+| Windows 11 VM, 2026-09-21 | 2,656 / 2,656 (100.000%) | 4,058 / 4,058 (100.000%) | 13,268 / 13,268 (100.000%) |
 
 The breakdown comes from the same unfiltered complete inventory as the first table. The full per-service and per-Temporal-type breakdown, provenance and reproduction commands are in the [Ubuntu report](development/browser_core/phase-13-bluejs-engine/TEST262_LINUX_REPORT.md), the [macOS report](development/browser_core/phase-13-bluejs-engine/TEST262_MACOS_REPORT.md) and the [Windows report](development/browser_core/phase-13-bluejs-engine/TEST262_WINDOWS_REPORT.md).
 
