@@ -298,7 +298,17 @@ impl<'a> ModuleChecker<'a> {
                 &mut HashSet::new(),
                 &mut budget,
             );
-            if let PropertyType::Found { value, .. } = found {
+            if let PropertyType::Found { mut value, .. } = found {
+                let mut visited = HashSet::new();
+                while let Some(expanded) = instantiate_named(
+                    &value,
+                    &self.types,
+                    &mut visited,
+                    &mut budget,
+                    "callable member",
+                ) {
+                    value = expanded;
+                }
                 match value.semantic_type() {
                     Type::Function { result, .. } => {
                         let result = result
@@ -628,26 +638,13 @@ impl<'a> ModuleChecker<'a> {
                             return value.clone();
                         }
                     }
-                    if let Some(signatures) = self
-                        .functions
-                        .get(&first.text)
-                        .filter(|_| self.values.get(&first.text) == scope.get(&first.text))
-                    {
-                        let mut values = signatures
-                            .iter()
-                            .map(|signature| {
-                                super::super::binding::declared_function_type(
-                                    &signature.parameters,
-                                    signature.return_type.clone(),
-                                    &signature.type_parameters,
-                                )
-                            })
-                            .collect::<Vec<_>>();
-                        if values.len() == 1 {
-                            return values.pop().unwrap();
-                        }
-                        if !values.is_empty() {
-                            return Type::Intersection(values);
+                    let shadowed = self.scopes.as_ref().map_or_else(
+                        || scope.get(&first.text) != self.values.get(&first.text),
+                        |scopes| scopes.has_local_value(&first.text, first.start),
+                    );
+                    if !shadowed {
+                        if let Some(signatures) = self.functions.get(&first.text) {
+                            return function_value_type(signatures);
                         }
                     }
                 }

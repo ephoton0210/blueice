@@ -265,6 +265,9 @@ pub struct CompilerOptions {
     /// executable declaration imports. This mode has a distinct cache identity.
     pub no_emit: bool,
     pub source_map: bool,
+    /// Add exact copied-token anchors for owner-selected runtime diagnostics.
+    /// This affects mapping metadata only and requires `source_map`.
+    pub diagnostic_source_map: bool,
     pub declaration: bool,
     /// Publish a map for declaration output within the measured mapping surface.
     pub declaration_map: bool,
@@ -359,6 +362,7 @@ impl Default for CompilerOptions {
             runtime_policy: RuntimePolicy::Checked,
             no_emit: false,
             source_map: false,
+            diagnostic_source_map: false,
             declaration: false,
             declaration_map: false,
             emit_declaration_only: false,

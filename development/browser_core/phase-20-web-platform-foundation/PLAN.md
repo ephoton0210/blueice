@@ -2,7 +2,55 @@
 
 [← Back to plan](../BROWSER_CORE_PLAN.md)
 
-**Status**: Proposed — the current engine is an HTML/CSS-first renderer with a single small DOM/event subset. It does not yet provide general browsing contexts, a document lifecycle, a complete DOM event model, standard forms/modules, or a web-platform security policy.
+**Status**: In progress — Core-owned browser contexts, document-generation fences, native form/default actions, selected File/Blob APIs and bounded page file/drag events are implemented. FileReader/EventTarget/ProgressEvent and drag interfaces pass 58 VM/five typing cases; actual Core task scheduling, selected-byte DOM updates and failed-task containment pass focused integration. Readable streams, default/BYOB readers and Blob byte/text streams pass 20 stream cases and six host-profile cases, with focused Core integration. The affected BlueTS crate passes 354 cases with 60 optional oracle cases ignored. Core-retained object URLs, document/context fencing, staged IPC upload, JavaScript URL and additive BlueTS bindings now pass focused software and actual Core/child navigation tests; see [results](../phase-22-browser-shell-accessibility/OBJECT_URL_RESULTS.md). AbortController/AbortSignal, signal-based native/generic listener removal, weak dependency GC and browser timeout tasks now pass the focused 88-case cohort and actual Core selected-byte flow; see [results](../phase-22-browser-shell-accessibility/ABORT_SIGNAL_RESULTS.md). The [CustomEvent increment](../phase-22-browser-shell-accessibility/CUSTOM_EVENT_RESULTS.md) passes 102 VM/type cases plus actual Core/child payload-to-DOM integration. Core-backed node dispatch now supports arbitrary names, capture/target/bubble, live listener changes and trusted native base events; 70 VM/type/compiler and nine Core/IPC cases plus actual Core/child integration pass. See [results](../phase-22-browser-shell-accessibility/NODE_EVENT_RESULTS.md). Readable-stream tee, independent byte/BYOB branches and owner-traced Promise collection now pass 1,093 BlueJS and 146 bridge cases; see [results](../phase-22-browser-shell-accessibility/STREAM_TEE_RESULTS.md). Readable-stream asynchronous iteration and awaited for-await cleanup now pass 1,110 BlueJS, 148 bridge and 357 compiler cases, with 60 optional compiler oracle cases ignored. See [results](../phase-22-browser-shell-accessibility/STREAM_ITERATION_RESULTS.md). General child browsing contexts, complete DOM/lifecycle/events, writable/transform/pipe stream APIs and conformance, broader URL/subresource behavior, standard module loading and full web-platform security policy remain open. Full browser/API acceptance is tracked in the [current follow-up plan](../phase-22-browser-shell-accessibility/FOLLOWUP_DELIVERY_PLAN.md).
+
+> **Sequencing note (2026-10-13):** the first vertical slice of `fetch`/XHR, the page event loop, the DOM read/write surface and cookies is scheduled by [Phase 27](../phase-27-browsable-web-mvp/PLAN.md). Items it lands are checked off here, in the owning phase.
+
+**2026-10-14 scheduling increment:** The integrated branch's latest
+owner-selected File DOM artifact, `core-script-dom-timers-v11`, adds typed
+callable timers and `queueMicrotask` to its existing 40-entry stream/DOM
+inventory. Child realms own and root the callbacks; Core drives bounded turns
+on its session tick and validates relative wake-up replies against the live
+document. Real JavaScript and BlueTS counter pages verify distinct unsolicited
+frames with matching Representation generations/text, plus timer cancellation
+and replacement lifetime behavior. See the
+[M1b record](../phase-13-bluejs-engine/BROWSER_INTEGRATION_MILESTONES.md#milestone-record).
+M1c extends the latest artifact to `core-script-dom-animation-frame-v12`
+(47 entries) and supplies a separate private v58 render entry, Core-owned
+software cadence, callback snapshots and pre-paint microtask cleanup. Typed and
+ordinary counter fixtures verify frame updates and direct rAF self-rearming.
+M1d adds document-owned scheduling admission (1,024 jobs, 1,024 waiting
+reactions/requests and 8 MiB retained payload), shared with ShadowRealms.
+M1e's private v59 stats and task/render replies charge that payload to the
+initiating Core tab, refresh it after callbacks and release it on lifecycle
+changes or realm revocation. M1f restores collectible Promise records and
+awaited for-await cleanup on the integrated Test262 line, with explicit roots
+for live async/host work and bounded page polling acceptance. M1g routes page
+FinalizationRegistry cleanup through the host browser turn, preserves
+unregister until delivery and shares document task admission with
+ShadowRealms. Task-source ordering and broader host-buffer/aggregate resource
+accounting remain open. M1h adds callback cleanup during native DOM dispatch,
+sharing its job budget and preserving fuel/frame roots while script-driven
+dispatch waits for the enclosing JavaScript. Acceptance is tracked in the
+[integration record](../phase-13-bluejs-engine/BROWSER_INTEGRATION_MILESTONES.md#milestone-record).
+
+M1i adds a bounded document timer/browser task entry and returns to Core after
+one selected task and checkpoint. Task/frame wake replies cover ready browser
+work and future abort deadlines. This offers rendering between ready tasks;
+general logical source ordering and network/UI policy remain open before Fetch.
+
+M1j assigns existing cleanup, file-reading, timer/abort and drag callback work
+to logical document sources. The shared monotonic clock and enqueue order cover
+same-document realms. Networking and child-queued UI work must join this source
+model through real typed ingress; see
+[the policy](../phase-13-bluejs-engine/HOST_TASK_SOURCES.md).
+
+M1k supplies the engine Promise/task hooks for asynchronous host services:
+owner-installed operations and branded methods, opaque completion capabilities,
+queued source delivery, cancellation and bounded VM-owned waits/payloads.
+Actual request-service policy, IPC, Fetch/XHR semantics and Core UI source
+integration remain open; see
+[the contract](../phase-13-bluejs-engine/HOST_ASYNC_OPERATIONS.md).
 
 ## Objective
 

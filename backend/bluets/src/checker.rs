@@ -37,7 +37,7 @@ mod scopes;
 pub(crate) use recovery::recovery_value_diagnostics;
 pub(crate) use scopes::emission::{
     lexical_emission, module_value_reference_positions, non_namespace_value_ranges,
-    runtime_import_uses, LexicalEmission,
+    runtime_import_uses, top_level_await, LexicalEmission,
 };
 pub(crate) use scopes::flow::VERSION as FLOW_VERSION;
 pub(crate) const CLASS_SURFACE_VERSION: &str = "class-surface-v5";
@@ -48,6 +48,7 @@ pub(crate) const RETURN_CONTEXT_VERSION: &str = "bluets-return-context/8";
 pub(crate) const ERASED_TYPE_REGIONS_VERSION: &str = "bluets-erased-type-regions/1";
 mod computed_keys;
 pub(crate) mod tuple_compositions;
+pub(crate) const VALUE_BOUNDARIES_VERSION: &str = "value-boundaries-v1";
 mod type_operators;
 mod type_relations;
 use properties::{
@@ -108,6 +109,8 @@ pub struct CheckedModule {
     pub(crate) namespace_exports: BTreeMap<String, NamespaceExport>,
     /// Checked runtime bindings, retained for incremental importers.
     pub(crate) value_exports: BTreeMap<String, module::ExportedValue>,
+    /// Declaration-owned value queries needed when publishing inferred types.
+    pub(crate) value_query_types: BTreeMap<String, Type>,
 }
 
 #[derive(Debug, Clone)]
@@ -159,6 +162,24 @@ struct FunctionSignature {
     parameters: Vec<Parameter>,
     type_parameters: Vec<TypeParameter>,
     return_type: Type,
+}
+
+fn function_value_type(signatures: &[FunctionSignature]) -> Type {
+    let values = signatures
+        .iter()
+        .map(|signature| {
+            module::declared_function_type(
+                &signature.parameters,
+                signature.return_type.clone(),
+                &signature.type_parameters,
+            )
+        })
+        .collect::<Vec<_>>();
+    match values.len() {
+        0 => Type::Unknown,
+        1 => values.into_iter().next().unwrap(),
+        _ => Type::Intersection(values),
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -250,6 +271,7 @@ fn ambient_declarations(
     };
     let (conflicting_names, mut diagnostics) = global_declarations::diagnose(project);
     ambient.conflicting_names = conflicting_names;
+    ambient::seed_value_query_contexts(project, &mut ambient);
     ambient::collect_contexts(
         project,
         exports,
@@ -387,15 +409,11 @@ fn insert_ambient_function(
         ));
         return;
     }
+    let signatures = ambient.functions.entry(function.name.clone()).or_default();
+    signatures.push(signature);
     ambient
         .values
-        .entry(function.name.clone())
-        .or_insert_with(|| signature.return_type.clone());
-    ambient
-        .functions
-        .entry(function.name.clone())
-        .or_default()
-        .push(signature);
+        .insert(function.name.clone(), function_value_type(signatures));
 }
 
 mod module;

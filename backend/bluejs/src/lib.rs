@@ -52,6 +52,7 @@
 mod ast;
 mod bytecode;
 mod compiler;
+pub mod diagnostics;
 mod heap;
 mod intl;
 mod native;
@@ -68,6 +69,8 @@ mod regex_group_names;
 #[doc(hidden)]
 pub mod regex_worker;
 mod regexp;
+mod prop_map;
+mod slot_map;
 mod source_encoding;
 mod string;
 mod token;
@@ -91,9 +94,10 @@ pub use page_runtime::{
 };
 pub(crate) use parser::parse_eval;
 pub use parser::{
-    parse, parse_module, parse_module_with_debug_spans, parse_module_with_edition,
-    parse_with_debug_spans, parse_with_edition, parse_with_top_level_spans, ParseError,
-    ParsedIdentifierSpan, ParsedStatementSpan, SyntaxEdition,
+    parse, parse_module, parse_module_with_debug_spans, parse_module_with_diagnostic_node_spans,
+    parse_module_with_edition, parse_with_debug_spans, parse_with_diagnostic_node_spans,
+    parse_with_diagnostic_spans, parse_with_edition, parse_with_top_level_spans, ParseError,
+    ParsedDiagnosticSpan, ParsedIdentifierSpan, ParsedStatementSpan, SyntaxEdition,
 };
 pub use program_abi::{BlueJsProgramV1, BLUEJS_PROGRAM_ABI_V1};
 pub use program_debug::{
@@ -105,10 +109,20 @@ pub use property::{JsSymbol, PropertyDescriptor, PropertyName};
 pub use string::JsString;
 pub use value::{ObjectId, Value};
 pub use vm::{
-    HostFunction, HostFunctionError, HostObject, HostObjectFactory, HostObjectFamily,
-    HostObjectKey, HostObjectMethod, HostObjectPairMethod, HostValue, RuntimeError, Vm, VmConfig,
-    VmDebuggerExecutionState, VmDebuggerLinkedPauseTarget, VmDebuggerNestedExecutionState,
-    VmDebuggerScopeEntry, VmDebuggerStackFrame, VmDebuggerStackSnapshot, VmDebuggerThrowSite,
-    VmDebuggerValuePreview, VM_DEBUGGER_MAX_SCOPE_ENTRIES, VM_DEBUGGER_MAX_STACK_FRAMES,
+    BlueJsAnimationFrameRun, BlueJsTaskTurn, BlueJsTimerRun, HostAsyncFunction,
+    HostAsyncObjectMethod, HostConsoleBatch, HostConsoleRecord, HostDragEventData,
+    HostDragEventKind, HostDragEventOutcome, HostDragImage, HostDragItem, HostFileData,
+    HostFileSelectionEvent, HostFunction, HostFunctionError, HostInputFilesReader,
+    HostInputFilesUpdate, HostObject, HostObjectFactory, HostObjectFamily, HostObjectKey,
+    HostObjectMethod, HostObjectPairMethod, HostObjectUrls, HostPromiseCompletion,
+    HostPromiseToken, HostSchedulingUsage, HostTaskSource, HostValue, RuntimeError, Vm, VmConfig,
+    VmDebuggerExecutionState, VmDebuggerInspection, VmDebuggerLinkedPauseTarget,
+    VmDebuggerNestedExecutionState, VmDebuggerOutput, VmDebuggerScopeEntry, VmDebuggerStackFrame,
+    VmDebuggerStackSnapshot, VmDebuggerThrowSite, VmDebuggerValuePreview,
+    MAX_HOST_ANIMATION_FRAME_CALLBACKS, MAX_HOST_CONSOLE_BYTES, MAX_HOST_CONSOLE_GROUP_DEPTH,
+    MAX_HOST_CONSOLE_LABELS, MAX_HOST_CONSOLE_LABEL_BYTES, MAX_HOST_CONSOLE_MESSAGE_BYTES,
+    MAX_HOST_CONSOLE_RECORDS, MAX_HOST_SCHEDULING_BYTES, MAX_HOST_TIMERS_PER_REALM,
+    MAX_PENDING_BROWSER_TASKS, MAX_PENDING_HOST_MICROTASKS, MAX_PENDING_HOST_REACTIONS,
+    MAX_PENDING_HOST_TIMERS, VM_DEBUGGER_MAX_SCOPE_ENTRIES, VM_DEBUGGER_MAX_STACK_FRAMES,
     VM_DEBUGGER_MAX_VALUE_PAYLOAD_BYTES,
 };

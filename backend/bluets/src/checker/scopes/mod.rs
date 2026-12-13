@@ -96,6 +96,7 @@ pub(super) struct ScopeModel<'a> {
     scopes: Vec<Scope>,
     references: Vec<Reference>,
     arguments_reads: BTreeMap<ScopeId, Vec<SourceSpan>>,
+    top_level_await: Option<SourceSpan>,
     /// Existing, bound qualified types (including imported namespace members).
     qualified_types: BTreeSet<String>,
     type_definitions: BTreeMap<String, TypeDefinition>,
@@ -154,6 +155,7 @@ impl<'a> ScopeModel<'a> {
             scopes: Vec::new(),
             references: Vec::new(),
             arguments_reads: BTreeMap::new(),
+            top_level_await: None,
             qualified_types: types.keys().cloned().collect(),
             type_definitions: types.clone(),
             max_type_expansions,
@@ -217,8 +219,9 @@ impl<'a> ScopeModel<'a> {
         model.scopes[0].types.extend(types.keys().cloned());
         if let Some(ambient) = ambient {
             for (name, value) in &ambient.values {
-                let value = values.get(name).unwrap_or(value);
-                model.value(0, name, 0, false, false, value.clone());
+                if !values.contains_key(name) {
+                    model.value(0, name, 0, false, false, value.clone());
+                }
                 if let Some(kind) = ambient.binding_kinds.get(name) {
                     model.binding_kind(0, name, *kind);
                 }
@@ -618,5 +621,10 @@ impl<'a> ScopeModel<'a> {
             meaning: Meaning::Value,
             span,
         });
+    }
+
+    pub(super) fn has_local_value(&self, name: &str, offset: usize) -> bool {
+        self.resolve(self.scope_at(offset), name, Meaning::Value)
+            .is_some_and(|(scope, binding)| scope != 0 && binding.is_some())
     }
 }

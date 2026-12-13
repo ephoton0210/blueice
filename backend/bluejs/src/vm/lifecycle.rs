@@ -5,12 +5,15 @@
 //! VM construction and public realm-execution entry points.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::{Bytecode, Heap, HeapError, ImportPhase, Value};
 
-use super::{test262_agents, RuntimeError, Vm, VmConfig};
+use super::{
+    test262_agents, AgentSymbolRegistry, MembraneMap, ModuleRegistry, RuntimeError, ScriptTime, Vm,
+    VmConfig,
+};
 
 impl Default for Vm {
     fn default() -> Self {
@@ -28,11 +31,9 @@ impl Vm {
             .expect("validated heap configuration reserves the first object");
         // Permanent root, released with the heap. Builtin properties and
         // callable methods are installed lazily by string_intrinsics.
-        heap.root(object_prototype)
-            .expect("a newly allocated object can be rooted");
+        heap.root(object_prototype)?;
         let array_prototype = heap.alloc_array(0, Some(object_prototype))?;
-        heap.root(array_prototype)
-            .expect("a newly allocated array can be rooted");
+        heap.root(array_prototype)?;
         Ok(Self {
             config,
             heap,
@@ -58,10 +59,19 @@ impl Vm {
             next_debugger_frame_serial: 1,
             pending_throw_site: None,
             uncaught_throw_site: None,
+            active_diagnostic_frame: None,
+            pending_diagnostic_origin: None,
+            uncaught_diagnostic_origin: None,
+            active_diagnostic_bytes: Rc::default(),
+            promise_origin_override: None,
+            promise_origin_override_storage: None,
+            promise_thunk_origins: Default::default(),
             throw_epoch: 0,
             stack: Vec::new(),
             bindings: Vec::new(),
-            binding_metadata: Vec::new(),
+            saved_caller_frames: Vec::new(),
+            binding_name_bytes: Default::default(),
+            binding_metadata: Default::default(),
             completion: Value::Undefined,
             completion_empty: true,
             active_scopes: Vec::new(),
@@ -72,40 +82,46 @@ impl Vm {
             parameter_eval_env: None,
             completion_saves: Vec::new(),
             remaining_instructions: 0,
-            cells: HashMap::new(),
-            module_registry: HashMap::new(),
-            json_module_sources: HashMap::new(),
-            text_module_sources: HashMap::new(),
-            bytes_module_sources: HashMap::new(),
-            dynamic_module_sources: HashMap::new(),
-            module_source_registry: HashSet::new(),
-            module_source_cache: HashMap::new(),
-            module_source_roots: HashMap::new(),
-            module_import_meta: HashMap::new(),
-            module_import_meta_roots: HashMap::new(),
+            script_time: ScriptTime::default(),
+            script_time_reports: Vec::new(),
+            cells: Default::default(),
+            module_registry: ModuleRegistry::default(),
+            json_module_sources: Default::default(),
+            text_module_sources: Default::default(),
+            bytes_module_sources: Default::default(),
+            dynamic_module_sources: Default::default(),
+            module_source_registry: Default::default(),
+            module_source_cache: Default::default(),
+            module_source_roots: Default::default(),
+            module_import_meta: Default::default(),
+            module_import_meta_roots: Default::default(),
             abstract_module_source_prototype: None,
             host_module_source_prototype: None,
             last_module_namespace: None,
             last_module_namespace_root: None,
-            module_namespace_cache: HashMap::new(),
-            module_namespace_roots: HashMap::new(),
-            deferred_namespaces: HashMap::new(),
-            module_deferred_namespace_cache: HashMap::new(),
-            module_deferred_namespace_roots: HashMap::new(),
+            module_namespace_cache: Default::default(),
+            module_namespace_roots: Default::default(),
+            deferred_namespaces: Default::default(),
+            module_deferred_namespace_cache: Default::default(),
+            module_deferred_namespace_roots: Default::default(),
+            next_namespace_epoch: 1,
+            namespace_transaction_depth: 0,
             module_graph: None,
             evaluating_linked: None,
-            nested_module_roots: Vec::new(),
-            deferred_import_waiters: Vec::new(),
-            last_deferred_dependencies: Vec::new(),
-            module_continuations: HashMap::new(),
+            nested_module_roots: super::ModuleRoots::default(),
+            deferred_import_waiters: Default::default(),
+            module_continuations: Default::default(),
             next_module_continuation: 0,
-            async_continuations: HashMap::new(),
+            async_continuations: Default::default(),
             next_async_continuation: 0,
-            module_pending_dependencies: HashMap::new(),
-            module_async_parents: HashMap::new(),
-            module_import_waiters: HashMap::new(),
+            module_pending_dependencies: Default::default(),
+            module_async_parents: Default::default(),
+            module_import_waiters: Default::default(),
             active_module_name: None,
-            module_closure_referrers: HashMap::new(),
+            module_closure_referrers: Default::default(),
+            pending_module_referrers: Rc::new(std::cell::Cell::new(0)),
+            module_execution_depth: 0,
+            module_error_origins: Vec::new(),
             dynamic_eval_bindings: HashMap::new(),
             eval_dynamic_slots: HashMap::new(),
             dynamic_eval_outer_bindings: Vec::new(),
@@ -115,16 +131,36 @@ impl Vm {
             strict: false,
             call_depth: 0,
             top_level_module: false,
-            globals: HashMap::new(),
-            host_functions: Vec::new(),
-            host_object_factories: Vec::new(),
-            host_object_methods: Vec::new(),
-            host_object_pair_methods: Vec::new(),
-            host_object_families: Vec::new(),
-            host_click_listeners: Vec::new(),
+            globals: Default::default(),
+            host_functions: Default::default(),
+            host_promises: super::host_promises::HostPromiseState::default(),
+            next_host_native_gc_bytes: super::MAX_HOST_SCHEDULING_BYTES / 4,
+            next_host_heap_gc_bytes: config.heap.max_heap_bytes / 2,
+            host_console: None,
+            host_error_reporting: None,
+            host_rejections: None,
+            host_object_factories: Default::default(),
+            host_object_methods: Default::default(),
+            host_object_pair_methods: Default::default(),
+            host_object_families: Default::default(),
+            event_time_origin: std::time::Instant::now(),
+            host_file_inputs: Default::default(),
+            host_object_urls: None,
+            host_click_listeners: Default::default(),
+            next_host_listener_serial: 0,
             active_host_click_event: None,
-            global_bindings: HashMap::new(),
-            symbol_registry: Rc::new(RefCell::new(HashMap::new())),
+            host_timers: super::timer_registration::HostTimerTable::default(),
+            host_timer_next_id: 1,
+            host_timer_clock_ms: 0,
+            host_timer_clock: None,
+            host_timer_nesting: 0,
+            host_animation_frames: Vec::new(),
+            host_animation_frame_next_id: 1,
+            host_animation_frame_timestamp_ms: 0.0,
+            active_host_drag_event: None,
+            global_bindings: Default::default(),
+            reserved_global_binding_slots: 0,
+            symbol_registry: Rc::new(RefCell::new(AgentSymbolRegistry::default())),
             intl_legacy_constructed_symbol: None,
             script_global_slots: HashMap::new(),
             variable_scope: 0,
@@ -137,7 +173,7 @@ impl Vm {
             home_object: None,
             class_field_initializer: false,
             iterator_base: None,
-            iterator_helpers_installed: Vec::new(),
+            iterator_helpers_installed: Default::default(),
             iterator_wrapper_prototype: None,
             iterator_helper_prototype: None,
             array_iterator_prototype: None,
@@ -160,34 +196,53 @@ impl Vm {
             disposable_stack_prototype: None,
             async_disposable_stack_prototype: None,
             async_dispose_helper: None,
-            disposable_stacks: HashMap::new(),
-            async_disposable_stacks: HashMap::new(),
-            disposables: Vec::new(),
-            dispose_marks: Vec::new(),
-            kept_weak_objects: Vec::new(),
-            promises: HashMap::new(),
-            promise_jobs: VecDeque::new(),
+            disposable_stacks: Default::default(),
+            async_disposable_stacks: Default::default(),
+            disposables: Default::default(),
+            dispose_marks: Default::default(),
+            kept_weak_objects: Default::default(),
+            promises: Default::default(),
+            preserve_promise_table_capacity: false,
+            promise_jobs: Default::default(),
+            bounded_host_microtask_checkpoints: false,
+            document_policy_ready: false,
+            host_event_microtask_jobs: None,
+            host_scheduling: None,
+            active_scheduling_bytes: 0,
+            displaced_execution_bytes: Rc::default(),
+            displaced_execution_control_bytes: Rc::default(),
+            linked_module_cell_bytes: Rc::default(),
+            last_execution_payload_bytes: 0,
+            browser_tasks: super::browser_task_storage::BrowserTaskQueue::default(),
+            host_finalization_tasks: super::host_finalization::HostFinalizationQueue::default(),
+            active_finalization_registry: None,
+            next_host_task_source: 0,
+            next_standalone_task_serial: 0,
             async_frame_roots: Vec::new(),
+            realm_call_roots: None,
+            gc_trace_cache: Default::default(),
+            realm_collection_cache: None,
             test262_done: None,
             test262_agent_host: None,
             test262_agent_control: None,
             test262_async_waits: std::sync::Arc::new(test262_agents::Test262AsyncWaits::new()),
-            test262_realms: HashMap::new(),
-            test262_foreign_values: HashMap::new(),
-            test262_foreign_buffer_mirrors: HashMap::new(),
+            test262_realms: MembraneMap::default(),
+            test262_foreign_values: MembraneMap::default(),
+            test262_foreign_buffer_mirrors: MembraneMap::default(),
             construct_completion_check_failed: false,
             acting_realm: None,
-            test262_reverse_values: HashMap::new(),
+            test262_reverse_values: MembraneMap::default(),
             shadow_realm_prototype: None,
-            shadow_realms: HashMap::new(),
-            shadow_realm_by_heap: HashMap::new(),
-            shadow_wrapped_functions: HashMap::new(),
+            shadow_realms: MembraneMap::default(),
+            shadow_realm_by_heap: MembraneMap::default(),
+            shadow_wrapped_functions: MembraneMap::default(),
             throw_type_error: None,
             legacy_function_getters: None,
             call_stack: Vec::new(),
-            active_generator_delegations: HashSet::new(),
+            active_generator_delegations: Default::default(),
             inherited_with_depth: 0,
-            joining: Vec::new(),
+            joining: Default::default(),
+            realm_home: None,
         })
     }
 
@@ -227,15 +282,16 @@ impl Vm {
         referrer: impl Into<String>,
         modules: HashMap<String, Bytecode>,
     ) {
-        self.module_registry = modules;
-        self.active_module_name = Some(referrer.into());
+        let _ = self.install_compiled_module_context(referrer.into(), modules);
     }
 
     /// Installs the host's canonical names for source-phase module records.
     /// These records produce Module Source Objects and must not be supplied as
     /// executable Source Text Module bytecode.
     pub fn set_module_source_loader_context(&mut self, sources: Vec<String>) {
-        self.module_source_registry = sources.into_iter().collect();
+        if let Some(sources) = self.install_module_source_names(sources) {
+            self.module_source_registry = sources;
+        }
     }
 
     /// Installs the host's raw JSON text for `type: "json"` module requests,
@@ -244,7 +300,9 @@ impl Vm {
     /// parses and synthesizes a Synthetic Module Record from this text the
     /// first time each resolved path is actually requested.
     pub fn set_json_module_sources(&mut self, sources: HashMap<String, String>) {
-        self.json_module_sources = sources;
+        if let Some(sources) = self.install_module_source_data(sources) {
+            self.json_module_sources = sources;
+        }
     }
 
     /// Installs the host's text for `type: "text"` module requests, keyed by
@@ -252,14 +310,18 @@ impl Vm {
     /// UTF-8 (import-text's HostLoadImportedModule step); the module's
     /// `default` export is exactly this string.
     pub fn set_text_module_sources(&mut self, sources: HashMap<String, String>) {
-        self.text_module_sources = sources;
+        if let Some(sources) = self.install_module_source_data(sources) {
+            self.text_module_sources = sources;
+        }
     }
 
     /// Installs the host's raw bytes for `type: "bytes"` module requests,
     /// keyed by resolved module name. The module's `default` export is a
     /// `Uint8Array` over an immutable `ArrayBuffer` holding these bytes.
     pub fn set_bytes_module_sources(&mut self, sources: HashMap<String, Vec<u8>>) {
-        self.bytes_module_sources = sources;
+        if let Some(sources) = self.install_module_source_data(sources) {
+            self.bytes_module_sources = sources;
+        }
     }
 
     /// Installs the host's raw JavaScript text for modules it did not
@@ -272,7 +334,9 @@ impl Vm {
     /// fails lazily as that import's own promise rejection, rather than
     /// eagerly before any code has even run.
     pub fn set_dynamic_module_sources(&mut self, sources: HashMap<String, String>) {
-        self.dynamic_module_sources = sources;
+        if let Some(sources) = self.install_module_source_data(sources) {
+            self.dynamic_module_sources = sources;
+        }
     }
 
     /// Links and synchronously evaluates one static module graph.
@@ -292,6 +356,9 @@ impl Vm {
         self.ensure_no_debugger_continuation()?;
         self.pending_throw_site = None;
         self.uncaught_throw_site = None;
+        self.active_diagnostic_frame = None;
+        self.pending_diagnostic_origin = None;
+        self.uncaught_diagnostic_origin = None;
         self.throw_epoch = 0;
         self.execute_module_graph_inner(entry, modules, true, false, ImportPhase::Evaluation)
     }

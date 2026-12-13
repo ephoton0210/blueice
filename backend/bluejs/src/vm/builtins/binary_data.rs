@@ -621,7 +621,7 @@ impl Vm {
             .array_buffer_write(result_buffer, 0, &bytes)
             .expect("the species buffer is live, mutable and large enough for this checked write");
         if let Some(realm_id) = foreign_realm {
-            self.test262_sync_foreign_buffer_mirrors(realm_id);
+            self.test262_sync_foreign_buffer_mirrors(realm_id)?;
         }
         Ok(result)
     }
@@ -1357,7 +1357,7 @@ impl Vm {
                 .expect("a shared wait backing cannot change its brand during timeout coercion");
             let promise = self.new_promise()?;
             self.stack.push(Value::Object(promise));
-            self.schedule_test262_async_wait(backing, position, timeout, promise);
+            self.schedule_test262_async_wait(backing, position, timeout, promise)?;
             self.define_data(result, "async", Value::Bool(true), true, true, true)?;
             self.define_data(result, "value", Value::Object(promise), true, true, true)
         })();
@@ -1530,8 +1530,10 @@ impl Vm {
                     .enumerate()
                     .try_for_each(|(index, value)| {
                         let value = self.typed_array_element_value(kind, &value)?;
-                        self.with_roots(|heap| heap.typed_array_set_index(object, index, &value))
-                            .map(|_| ())
+                        self.with_roots_lazy(|heap| {
+                            heap.typed_array_set_index(object, index, &value)
+                        })
+                        .map(|_| ())
                     });
                 self.stack.pop();
                 writes?;
@@ -1860,12 +1862,10 @@ impl Vm {
                         "source does not fit in TypedArray".into(),
                     ));
                 }
-                let values = self
-                    .typed_array_read_values(source_object, 0, source_length)
-                    .expect(
-                        "the checked attached source and range cannot change without user code",
-                    );
-                self.typed_array_write_values(target, kind, target_offset, &values)?;
+                let values = self.typed_array_read_values(source_object, 0, source_length)?;
+                let result = self.typed_array_write_values(target, kind, target_offset, &values);
+                values.validate_owner()?;
+                result?;
                 return Ok(Value::Undefined);
             }
             if let Some(values) = self.test262_foreign_typed_array_values(source_object)? {
@@ -1874,7 +1874,9 @@ impl Vm {
                         "source does not fit in TypedArray".into(),
                     ));
                 }
-                self.typed_array_write_values(target, kind, target_offset, &values)?;
+                let result = self.typed_array_write_values(target, kind, target_offset, &values);
+                values.validate_owner()?;
+                result?;
                 return Ok(Value::Undefined);
             }
         }

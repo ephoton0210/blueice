@@ -3,6 +3,12 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use super::*;
+use crate::vm::compilation_text_storage::NativeText;
+use crate::vm::eval_compilation_storage::{EvalCompileEnvironment, ParsedEvalInput};
+
+#[cfg(any(test, coverage))]
+#[path = "../../../tests/fixtures/eval_source_storage.rs"]
+mod eval_storage_tests;
 
 /// The number an internal list's `length` holds; every array's does.
 pub(super) fn number_or_zero(value: &Value) -> f64 {
@@ -14,16 +20,7 @@ pub(super) fn number_or_zero(value: &Value) -> f64 {
 }
 
 impl Vm {
-    /// Roots an object this module has just allocated while it goes on to
-    /// build the rest of an intrinsic; released again by [`Self::release_root`].
-    pub(in super::super) fn root_new_object(&mut self, object: ObjectId) -> crate::heap::RootId {
-        self.heap
-            .root(object)
-            .expect("a freshly allocated object can be rooted")
-    }
-
-    /// Releases a root registered by [`Self::root_new_object`] (or by another
-    /// caller that registered exactly one root for it).
+    /// Releases one persistent root registered by `Heap::root`.
     pub(in super::super) fn release_root(&mut self, root: crate::heap::RootId) {
         self.heap
             .unroot(root)
@@ -164,8 +161,9 @@ impl Vm {
                 configurable: Some(false),
                 ..PropertyDescriptor::default()
             };
-            let defined =
-                self.with_roots(|heap| heap.define_own_property(function, name, descriptor))?;
+            let defined = self.with_roots_lazy(|heap| {
+                heap.define_own_property(function, name, descriptor.clone())
+            })?;
             assert!(defined, "a new function accepts its legacy properties");
         }
         Ok(())
@@ -296,40 +294,16 @@ impl Vm {
         let Value::String(source) = value else {
             return Ok(value.clone());
         };
-        let source = crate::source_encoding::encode(source);
-        let program = crate::parse_eval(&source, self.strict)
-            .map_err(|error| RuntimeError::SyntaxError(error.message))?;
-        let mut visible = self.eval_visible_bindings();
-        let mut dynamic_captures = HashMap::new();
-        if self.parameter_eval_env.is_some() {
-            for (name, binding, slot) in &mut visible {
-                // An active local/catch/block binding sits inside the eval
-                // variable environment and must keep its original cell.
-                if self
-                    .active_scope_slots
-                    .iter()
-                    .any(|scope| scope.contains(slot))
-                {
-                    continue;
-                }
-                if let Some(dynamic) = self.dynamic_eval_bindings.get(name) {
-                    // A repeated eval's var initializer stores to a captured
-                    // slot directly. Capture the local dynamic var, with its
-                    // mutable metadata, rather than its shadowed outer cell.
-                    // Caller references already resolved to that outer cell
-                    // and unrelated closures remain unchanged.
-                    binding.mutable = true;
-                    binding.strict_immutable = false;
-                    binding.lexical = false;
-                    binding.catch_parameter = false;
-                    binding.eval_var = true;
-                    dynamic_captures.insert(*slot, dynamic.cell);
-                }
-            }
-        }
+        self.synchronize_scheduling_usage()?;
+        let source = NativeText::encoded(source, self.host_scheduling.as_ref())?;
+        let program =
+            ParsedEvalInput::parse_eval(&source, self.strict, self.host_scheduling.as_ref())?;
+        drop(source);
+        let mut environment = EvalCompileEnvironment::visible(self)?;
         // Only the derived constructor itself, or an arrow function or eval
         // code inside it, has the constructor binding `super()` needs.
-        let derived_constructor = visible
+        let derived_constructor = environment
+            .visible
             .iter()
             .any(|(name, _, _)| name == crate::compiler::DERIVED_CONSTRUCTOR_BINDING);
         if crate::ast::contains_super_call_outside_class(&program)
@@ -356,57 +330,44 @@ impl Vm {
         // The persistent global-realm path uses its existing binding cells
         // for direct eval declarations. Function eval instead distinguishes
         // the immediate VariableEnvironment from captured outer cells.
-        let variable_environment_names = if global_execution {
-            visible.iter().map(|(name, _, _)| name.clone()).collect()
-        } else {
-            self.eval_variable_environment_names()
-        };
-        let mut lexical_conflicts = self.eval_lexical_conflicts();
-        if global_execution {
-            lexical_conflicts.extend(
-                self.global_bindings
-                    .iter()
-                    .filter(|(_, binding)| !binding.property)
-                    .map(|(name, _)| name.clone()),
-            );
-        }
-        let code = crate::compiler::compile_eval(
-            &program,
-            &visible,
-            &variable_environment_names,
-            &lexical_conflicts,
-            crate::compiler::EvalContext {
-                strict: self.strict,
-                new_target_allowed: self.new_target_allowed,
-                class_field_initializer: self.class_field_initializer,
-                with_scopes: crate::compiler::EvalWithScopes {
-                    depth: self.with_objects.len(),
-                    inherited: self.inherited_with_depth,
+        environment.finish_names(self, global_execution)?;
+        let code = program.compile_with(self.host_scheduling.as_ref(), |program| {
+            crate::compiler::compile_eval(
+                program,
+                &environment.visible,
+                &environment.variables,
+                &environment.lexical,
+                crate::compiler::EvalContext {
+                    strict: self.strict,
+                    new_target_allowed: self.new_target_allowed,
+                    class_field_initializer: self.class_field_initializer,
+                    with_scopes: crate::compiler::EvalWithScopes {
+                        depth: self.with_objects.len(),
+                        inherited: self.inherited_with_depth,
+                    },
                 },
-            },
-            self.config.eval_compile_limits,
-        )
-        .map_err(|error| RuntimeError::SyntaxError(error.to_string()))?;
-        let captures = code
-            .captures
-            .iter()
-            .map(|slot| match dynamic_captures.get(slot) {
-                Some(&cell) => Ok(cell),
-                None => self.capture(*slot as usize),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+                self.config.eval_compile_limits,
+            )
+        })?;
+        let mut captures = NativeCaptures::new(code.captures.len(), self.host_scheduling.as_ref())?;
+        for slot in &code.captures {
+            let cell = match environment.dynamic_captures.get(slot) {
+                Some(&cell) => cell,
+                None => self.capture(*slot as usize)?,
+            };
+            captures.values.push(cell);
+        }
+        drop(environment);
         // A sloppy direct eval inherits the caller's VariableEnvironment.
         // The absence of a current function identifies the realm's global
         // execution context. Give eval the global `this` even when the outer
         // script has not observed it yet, and publish `var` bindings there.
         // Strict eval always receives its own VariableEnvironment.
         if global_execution && self.this == Value::Undefined {
-            self.this = self
-                .global("globalThis")
-                .expect("the global object exists once code is running");
+            self.this = self.global("globalThis")?;
         }
         let global_var_environment = !code.strict && global_execution;
-        self.execute_eval(&code, captures, global_var_environment)
+        self.execute_eval_owned(&code, captures, global_var_environment)
     }
 
     /// Indirect eval starts from the realm global environment. It never
@@ -415,25 +376,26 @@ impl Vm {
         let Value::String(source) = value else {
             return Ok(value.clone());
         };
-        let source = crate::source_encoding::encode(source);
-        let program = crate::parser::parse_encoded(&source)
-            .map_err(|error| RuntimeError::SyntaxError(error.message))?;
-        let code = crate::compiler::compile_eval(
-            &program,
-            &[],
-            &[],
-            &[],
-            crate::compiler::EvalContext::default(),
-            self.config.eval_compile_limits,
-        )
-        .map_err(|error| RuntimeError::SyntaxError(error.to_string()))?;
-        let global_this = self
-            .global("globalThis")
-            .expect("the global object exists once code is running");
+        self.synchronize_scheduling_usage()?;
+        let source = NativeText::encoded(source, self.host_scheduling.as_ref())?;
+        let program = ParsedEvalInput::parse_script(&source, self.host_scheduling.as_ref())?;
+        drop(source);
+        let code = program.compile_with(self.host_scheduling.as_ref(), |program| {
+            crate::compiler::compile_eval(
+                program,
+                &[],
+                &[],
+                &[],
+                crate::compiler::EvalContext::default(),
+                self.config.eval_compile_limits,
+            )
+        })?;
+        let captures = NativeCaptures::new(0, self.host_scheduling.as_ref())?;
+        let global_this = self.global("globalThis")?;
         let this = std::mem::replace(&mut self.this, global_this);
         let dynamic_eval_bindings = std::mem::take(&mut self.dynamic_eval_bindings);
         let dynamic_eval_outer_bindings = std::mem::take(&mut self.dynamic_eval_outer_bindings);
-        let result = self.execute_eval(&code, Vec::new(), !code.strict);
+        let result = self.execute_eval_owned(&code, captures, !code.strict);
         debug_assert!(self.dynamic_eval_bindings.is_empty());
         debug_assert!(self.dynamic_eval_outer_bindings.is_empty());
         self.dynamic_eval_bindings = dynamic_eval_bindings;
@@ -476,10 +438,12 @@ impl Vm {
                     .expect("an array being appended to is a live object"),
             );
             if kind == 0 {
-                self.with_roots(|heap| heap.set(id, (length as u32).to_string(), value.clone()))?;
+                self.with_roots_lazy(|heap| {
+                    heap.set(id, (length as u32).to_string(), value.clone())
+                })?;
             }
             // Even an extensible array rejects a length greater than 2^32-1.
-            self.with_roots(|heap| heap.set(id, "length", Value::Number(length + 1.0)))?;
+            self.with_roots_lazy(|heap| heap.set(id, "length", Value::Number(length + 1.0)))?;
         }
         Ok(())
     }

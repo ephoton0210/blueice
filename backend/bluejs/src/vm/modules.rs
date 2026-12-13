@@ -8,6 +8,93 @@ mod synthetic;
 
 use super::*;
 
+#[cfg(any(test, coverage))]
+#[path = "../../tests/fixtures/module_dependency_ownership.rs"]
+mod dependency_ownership_tests;
+
+#[cfg(any(test, coverage))]
+#[path = "../../tests/fixtures/module_name_storage.rs"]
+mod module_name_storage_tests;
+
+#[cfg(any(test, coverage))]
+#[path = "../../tests/fixtures/module_walk_storage.rs"]
+mod module_walk_storage_tests;
+
+#[cfg(any(test, coverage))]
+#[path = "../../tests/fixtures/namespace_cache_storage.rs"]
+mod namespace_cache_storage_tests;
+
+#[cfg(any(test, coverage))]
+#[path = "../../tests/fixtures/export_name_storage.rs"]
+mod export_name_storage_tests;
+
+#[cfg(any(test, coverage))]
+#[path = "../../tests/fixtures/export_resolution_storage.rs"]
+mod export_resolution_storage_tests;
+
+#[cfg(any(test, coverage))]
+#[path = "../../tests/fixtures/module_binding_storage.rs"]
+mod module_binding_storage_tests;
+
+#[cfg(any(test, coverage))]
+#[path = "../../tests/fixtures/module_identity_cache.rs"]
+mod module_identity_cache_tests;
+
+#[cfg(any(test, coverage))]
+#[path = "../../tests/fixtures/module_evaluation_stack.rs"]
+mod evaluation_stack_tests;
+
+#[cfg(any(test, coverage))]
+#[path = "../../tests/fixtures/module_notification_storage.rs"]
+mod notification_storage_tests;
+
+#[cfg(any(test, coverage))]
+#[path = "../../tests/fixtures/import_call_storage.rs"]
+mod import_call_storage_tests;
+
+#[cfg(any(test, coverage))]
+#[path = "../../tests/fixtures/module_compilation_input.rs"]
+mod compilation_input_tests;
+
+#[cfg(any(test, coverage))]
+#[path = "../../tests/fixtures/compiled_source_ownership.rs"]
+mod compiled_source_ownership_tests;
+
+#[cfg(any(test, coverage))]
+#[path = "../../tests/fixtures/shared_code_storage.rs"]
+mod shared_code_storage_tests;
+
+struct EvaluationFrame<'a> {
+    name: &'a str,
+    code: ModuleCode,
+    epoch: u64,
+    next_request: usize,
+    targets: Option<module_name_storage::ModuleNameIterator>,
+    waiting: Option<ModuleName>,
+    pending: ModuleNames,
+}
+impl<'a> EvaluationFrame<'a> {
+    fn new(name: &str, modules: &'a ModuleRegistry, epoch: u64) -> Self {
+        Self {
+            name: modules
+                .get_key_value(name)
+                .expect("evaluating module has supplied code")
+                .0,
+            code: modules.code(name),
+            epoch,
+            next_request: 0,
+            targets: None,
+            waiting: None,
+            pending: ModuleNames::default(),
+        }
+    }
+}
+enum EvaluationStep {
+    Dependency(ModuleName),
+    Body,
+    Suspend,
+}
+
 /// How code that is not a generator -- a module body, an async function body
 /// -- finishes a run: it returns, or it awaits. It never yields, and no
 /// running code suspends at a generator's entry.
@@ -16,7 +103,7 @@ enum StraightLineExit {
     Await {
         promise: ObjectId,
         pc: usize,
-        handlers: Vec<HandlerFrame>,
+        handlers: HandlerRecords,
     },
 }
 
@@ -26,8 +113,8 @@ enum StraightLineExit {
 enum ModuleRun {
     Paused {
         pc: usize,
-        iterators: Vec<Value>,
-        handlers: Vec<HandlerFrame>,
+        iterators: IteratorRecords,
+        handlers: HandlerRecords,
     },
     Completed(Result<StraightLineExit, RuntimeError>),
 }
@@ -84,13 +171,13 @@ enum AsyncGeneratorExit {
     Yield {
         value: Value,
         pc: usize,
-        iterators: Vec<Value>,
-        handlers: Vec<HandlerFrame>,
+        iterators: IteratorRecords,
+        handlers: HandlerRecords,
     },
     Await {
         promise: ObjectId,
         pc: usize,
-        handlers: Vec<HandlerFrame>,
+        handlers: HandlerRecords,
     },
 }
 
@@ -182,12 +269,33 @@ impl Vm {
     fn interpret_rejected_await(
         &mut self,
         code: &Bytecode,
-        iterators: &mut Vec<Value>,
+        iterators: &mut IteratorRecords,
         pc: usize,
-        mut handlers: Vec<HandlerFrame>,
+        mut handlers: HandlerRecords,
         value: Value,
         tail_call_message: &'static str,
     ) -> Result<InterpreterExit, RuntimeError> {
+        if code
+            .instruction(pc)
+            .is_some_and(|instruction| instruction.opcode == Opcode::AsyncIteratorCloseFinish)
+            && handlers
+                .last()
+                .and_then(|frame| frame.pending)
+                .and_then(|pending| self.pending_completions.get(pending))
+                .is_some_and(|completion| matches!(completion, Completion::Throw(_)))
+        {
+            // AsyncIteratorClose awaits even with a pending throw, then
+            // restores that original throw ahead of the return rejection.
+            return self.interpret(
+                code,
+                iterators,
+                pc,
+                Some(Value::Undefined),
+                None,
+                Some((handlers, 0)),
+            );
+        }
+        self.publish_rejection_origin(self.current_rejection_origin());
         let action = self.resolve_completion(
             code,
             &mut handlers,
@@ -202,9 +310,9 @@ impl Vm {
     fn interpret_after_throw(
         &mut self,
         code: &Bytecode,
-        iterators: &mut Vec<Value>,
+        iterators: &mut IteratorRecords,
         pc: usize,
-        handlers: Vec<HandlerFrame>,
+        handlers: HandlerRecords,
         action: Result<CompletionAction, RuntimeError>,
         tail_call_message: &'static str,
     ) -> Result<InterpreterExit, RuntimeError> {
@@ -229,6 +337,64 @@ impl Vm {
         is_dynamic_import: bool,
         phase: ImportPhase,
     ) -> Result<Value, RuntimeError> {
+        self.synchronize_scheduling_usage()?;
+        let registry = ModuleRegistry::copy_host(modules, self.host_scheduling.as_ref())?;
+        self.execute_module_registry_inner(entry, &registry, drain_jobs, is_dynamic_import, phase)
+    }
+
+    pub(super) fn execute_module_registry_inner(
+        &mut self,
+        entry: &str,
+        modules: &ModuleRegistry,
+        drain_jobs: bool,
+        is_dynamic_import: bool,
+        phase: ImportPhase,
+    ) -> Result<Value, RuntimeError> {
+        self.execute_module_graph_with_frontier(
+            entry,
+            modules,
+            drain_jobs,
+            is_dynamic_import,
+            phase,
+            &mut ModuleNames::default(),
+        )
+    }
+
+    pub(super) fn execute_module_graph_with_frontier(
+        &mut self,
+        entry: &str,
+        modules: &ModuleRegistry,
+        drain_jobs: bool,
+        is_dynamic_import: bool,
+        phase: ImportPhase,
+        frontier: &mut ModuleNames,
+    ) -> Result<Value, RuntimeError> {
+        self.synchronize_scheduling_usage()?;
+        self.module_execution_depth += 1;
+        let result = self.execute_module_graph_inner_scoped(
+            entry,
+            modules,
+            drain_jobs,
+            is_dynamic_import,
+            phase,
+            frontier,
+        );
+        self.module_execution_depth -= 1;
+        result
+    }
+
+    fn execute_module_graph_inner_scoped(
+        &mut self,
+        entry: &str,
+        modules: &ModuleRegistry,
+        drain_jobs: bool,
+        is_dynamic_import: bool,
+        phase: ImportPhase,
+        frontier: &mut ModuleNames,
+    ) -> Result<Value, RuntimeError> {
+        if let Some(scope) = &self.host_scheduling {
+            modules.attach(scope)?;
+        }
         // An import that starts while module code is running (a dynamic
         // `import()` in a Promise job the entry's `await` lets run) joins the
         // graph that code belongs to instead of linking a second copy of it.
@@ -238,9 +404,9 @@ impl Vm {
             None => match self.evaluating_linked.take() {
                 Some(linked) => {
                     nested_in_evaluation = true;
-                    (linked, Vec::new(), false)
+                    (linked, ModuleRoots::default(), false)
                 }
-                None => (HashMap::new(), Vec::new(), true),
+                None => (ModuleRecords::default(), ModuleRoots::default(), true),
             },
         };
         // `ensure_synthetic_module`/`ensure_dynamic_module_compiled` (below) can
@@ -257,9 +423,9 @@ impl Vm {
         // `roots` this function already threads through its whole closure,
         // so a freshly parsed/compiled value survives the major collection
         // a few lines below before its cell exists.
-        let mut owned_modules;
-        let modules: &HashMap<String, Bytecode> = if is_dynamic_import || fresh_graph {
-            owned_modules = modules.clone();
+        let roots_checkpoint = roots.len();
+        let registry = if is_dynamic_import || fresh_graph {
+            let mut owned_modules = ModuleRegistryDraft::new(modules.clone());
             let prepared = (|| {
                 if is_dynamic_import {
                     // `entry` is already the resolved target: `dynamic_import_job`
@@ -284,6 +450,7 @@ impl Vm {
                 Ok(())
             })();
             if let Err(error) = prepared {
+                self.release_module_roots_from(&mut roots, roots_checkpoint);
                 // A module that cannot even be compiled or synthesized fails
                 // only this request; an existing graph stays usable.
                 if fresh_graph {
@@ -298,10 +465,11 @@ impl Vm {
                 }
                 return Err(error);
             }
-            &owned_modules
+            owned_modules.finish()
         } else {
-            modules
+            modules.clone()
         };
+        let modules: &HashMap<String, Bytecode> = &registry;
         // Every module in `modules` not already in `linked` is new to this
         // graph -- either every one of them, on a fresh graph, or just the
         // one(s) `ensure_synthetic_module`/`ensure_dynamic_module_compiled` (or a
@@ -311,14 +479,24 @@ impl Vm {
         // compiled on demand for a dynamic import gets exactly the same
         // real linking (cell creation, export validation, import aliasing,
         // declaration instantiation) a fresh graph's own modules get.
-        let mut order: Vec<_> = modules.keys().cloned().collect();
-        order.sort_unstable();
-        let new_names: Vec<String> = order
-            .iter()
-            .filter(|name| !linked.contains_key(name.as_str()))
-            .cloned()
-            .collect();
-        // Roots pushed from here on, until this call's own success/failure
+        let new_names = match self.prepare_module_names(modules, &linked) {
+            Ok(names) => names,
+            Err(error) => {
+                self.release_module_roots_from(&mut roots, roots_checkpoint);
+                if fresh_graph {
+                    for root in roots {
+                        self.release_root(root);
+                    }
+                } else {
+                    self.store_module_graph(
+                        ModuleGraphState { linked, roots },
+                        nested_in_evaluation,
+                    );
+                }
+                return Err(error);
+            }
+        };
+        // Roots added since preparation began, until this call's success/failure
         // is known, belong only to `new_names`'s delta -- on a linking
         // failure for that delta (not a fresh graph, which instead discards
         // every root wholesale below), only these need unrooting, and only
@@ -326,18 +504,22 @@ impl Vm {
         // operation on the rest of an existing graph is unaffected and a
         // retried dynamic import of the same specifier is treated as new
         // again rather than silently resuming a half-linked record.
-        let roots_checkpoint = roots.len();
         // Once a module body has started running, its evaluation error (or
         // completion) belongs to the module record and is observed again by
         // every later importer, so the graph is kept rather than rolled back.
+        let namespace_checkpoint = self.next_namespace_epoch;
         let mut evaluation_started = false;
+        let mut previous_registry = None;
         let mut result = (|| {
-            self.module_registry = modules.clone();
+            previous_registry = Some(std::mem::replace(
+                &mut self.module_registry,
+                registry.clone(),
+            ));
             // Resolution errors can be converted to a dynamic-import Promise
             // rejection before graph setup reaches the usual execution reset.
             // Give that host-visible error construction a fresh budget too.
             self.remaining_instructions = self.config.instruction_budget;
-            // The host supplies the closed source set for this realm; `order`/
+            // The host supplies the closed source set for this realm;
             // `new_names` (computed above, before this closure) link every
             // newly-supplied record once so a later dynamic import shares a
             // static import's cells instead of constructing a second module
@@ -349,11 +531,11 @@ impl Vm {
                 self.release_root(root);
             }
             self.last_module_namespace = None;
-            self.collect_module_garbage();
-            self.enqueue_finalization_cleanup_jobs();
+            self.collect_module_garbage()?;
+            self.enqueue_finalization_cleanup_jobs()?;
             self.stack.clear();
             self.bindings.clear();
-            self.binding_metadata.clear();
+            self.binding_metadata = Default::default();
             self.cells.clear();
             self.active_scopes.clear();
             self.active_scope_slots.clear();
@@ -369,26 +551,8 @@ impl Vm {
             self.top_level_module = true;
 
             if !new_names.is_empty() {
-                linked.extend(new_names.iter().cloned().map(|name| {
-                    (
-                        name,
-                        LinkedModule {
-                            cells: HashMap::new(),
-                            namespace: None,
-                            evaluated: false,
-                            evaluating: false,
-                            suspended: false,
-                            completion: None,
-                            error: None,
-                            deferred_namespace: None,
-                        },
-                    )
-                }));
-
-                // ModuleDeclarationInstantiation creates all own bindings before
-                // wiring imports.  A `var` binding is initialized immediately;
-                // lexical bindings deliberately have no `value` property yet.
-                for name in &new_names {
+                linked.reserve(new_names.len(), self.host_scheduling.as_ref())?;
+                for &name in new_names.iter() {
                     let code = modules
                         .get(name)
                         .expect("reachable module was checked during collection");
@@ -397,22 +561,53 @@ impl Vm {
                             "{name} was not compiled using the module goal"
                         )));
                     }
-                    let imported_slots: HashSet<_> = code
-                        .module_imports
-                        .iter()
-                        .filter_map(|import| import.local_slot.map(|slot| slot as usize))
-                        .collect();
-                    let slots = code.scopes.first().cloned().unwrap_or_default();
+                    let prepared =
+                        self.prepare_linked_module_cells(code.scopes.first().map_or(0, Vec::len))?;
+                    let mut record = LinkedModule {
+                        cells: Default::default(),
+                        cells_charge: self.charge_module_cells(0),
+                        namespace: None,
+                        evaluated: false,
+                        evaluating: false,
+                        suspended: false,
+                        completion: None,
+                        error: None,
+                        host_error_pending: false,
+                        deferred_namespace: None,
+                        namespace_epochs: [0; 2],
+                    };
+                    prepared.install(&mut record);
+                    linked.insert_new(name, record, self.host_scheduling.as_ref())?;
+                }
+
+                // ModuleDeclarationInstantiation creates all own bindings before
+                // wiring imports.  A `var` binding is initialized immediately;
+                // lexical bindings deliberately have no `value` property yet.
+                for &name in new_names.iter() {
+                    let code = modules
+                        .get(name)
+                        .expect("reachable module was checked during collection");
+                    if !code.module {
+                        return Err(RuntimeError::ModuleResolution(format!(
+                            "{name} was not compiled using the module goal"
+                        )));
+                    }
+                    let imported_slots = module_binding_storage::ImportedSlots::prepare(
+                        code,
+                        self.host_scheduling.as_ref(),
+                    )?;
+                    let slots = code.scopes.first().map(Vec::as_slice).unwrap_or(&[]);
                     let record = linked
                         .get_mut(name)
                         .expect("linked record was allocated for every module");
                     for slot in slots {
-                        let slot = slot as usize;
-                        if imported_slots.contains(&slot) {
+                        let slot = *slot as usize;
+                        if imported_slots.contains(slot) {
                             continue;
                         }
+                        let root_slot = roots.prepare_slot(self.host_scheduling.as_ref())?;
                         let cell = self.with_roots(|heap| heap.alloc_object(None))?;
-                        roots.push(self.root_new_object(cell));
+                        root_slot.root_into(&mut roots, &mut self.heap, cell)?;
                         if !code.bindings[slot].lexical {
                             self.with_roots(|heap| heap.set(cell, "value", Value::Undefined))?;
                         }
@@ -428,11 +623,11 @@ impl Vm {
                 // mark it evaluated -- `evaluate_module_record` never touches
                 // its (empty) instruction stream for a record already
                 // marked evaluated.
-                for name in &new_names {
+                for &name in new_names.iter() {
                     let code = modules
                         .get(name)
                         .expect("reachable module was checked during collection");
-                    if let Some(value) = code.synthetic_default_export.clone() {
+                    if let Some(value) = code.synthetic_default_export.as_ref() {
                         let record = linked
                             .get_mut(name)
                             .expect("linked record was allocated for every module");
@@ -440,7 +635,7 @@ impl Vm {
                             .cells
                             .get(&0)
                             .expect("synthetic module's default slot has a cell");
-                        self.with_roots(|heap| heap.set(cell, "value", value))?;
+                        self.install_synthetic_export(cell, value)?;
                         record.evaluated = true;
                     }
                 }
@@ -451,7 +646,7 @@ impl Vm {
                 // body would otherwise call $DONOTEVALUATE().  Star exports do
                 // not themselves fail here; their ambiguity matters only when a
                 // particular name is resolved by an import or indirect export.
-                for name in &new_names {
+                for &name in new_names.iter() {
                     let code = modules
                         .get(name)
                         .expect("reachable module was checked during collection");
@@ -465,10 +660,19 @@ impl Vm {
                         else {
                             continue;
                         };
-                        let target =
-                            Self::resolve_module_target(name, module_request, *module_type)?;
-                        match Self::resolve_export(modules, &target, import_name, &mut Vec::new())?
-                        {
+                        let target = ResolvedModule::resolve(
+                            modules,
+                            name,
+                            module_request,
+                            *module_type,
+                            self.host_scheduling.as_ref(),
+                        )?;
+                        match Self::resolve_export(
+                            modules,
+                            &target,
+                            import_name,
+                            self.host_scheduling.as_ref(),
+                        )? {
                             ExportResolution::Binding { .. }
                             | ExportResolution::Namespace { .. }
                             | ExportResolution::DeferredNamespace { .. }
@@ -484,7 +688,13 @@ impl Vm {
                         let ModuleExport::Source { module_request, .. } = export else {
                             continue;
                         };
-                        let target = Self::resolve_module_request(name, module_request)?;
+                        let target = ResolvedModule::resolve(
+                            modules,
+                            name,
+                            module_request,
+                            ModuleType::JavaScript,
+                            self.host_scheduling.as_ref(),
+                        )?;
                         self.module_source_object(&target, modules)?;
                     }
                     // Source-phase requests are resolved while loading the graph,
@@ -496,7 +706,13 @@ impl Vm {
                         if !matches!(import.import_name, ModuleImportName::Source) {
                             continue;
                         }
-                        let target = Self::resolve_module_request(name, &import.module_request)?;
+                        let target = ResolvedModule::resolve(
+                            modules,
+                            name,
+                            &import.module_request,
+                            ModuleType::JavaScript,
+                            self.host_scheduling.as_ref(),
+                        )?;
                         self.module_source_object(&target, modules)?;
                     }
                 }
@@ -504,46 +720,46 @@ impl Vm {
                 // Import bindings are immutable aliases.  The importer stores the
                 // exporter's *cell*, so later stores in the exporting module are
                 // visible without any copy or notification mechanism.
-                for name in &new_names {
+                for &name in new_names.iter() {
                     let code = modules
                         .get(name)
                         .expect("reachable module was checked during collection");
-                    let mut aliases = Vec::new();
+                    let mut aliases = module_binding_storage::Aliases::prepare(
+                        code,
+                        self.host_scheduling.as_ref(),
+                    )?;
                     for import in &code.module_imports {
                         let Some(local_slot) = import.local_slot else {
                             continue;
                         };
                         // A source-phase import names the host's source record
                         // for the resource itself, whatever its `type` says.
-                        let target = if matches!(import.import_name, ModuleImportName::Source) {
-                            // The loop above already resolved this request.
-                            Self::resolve_module_request(name, &import.module_request)
-                                .expect("a source-phase request was resolved while it was loaded")
+                        let kind = if matches!(import.import_name, ModuleImportName::Source) {
+                            ModuleType::JavaScript
                         } else {
-                            Self::resolve_module_target(
-                                name,
-                                &import.module_request,
-                                import.module_type,
-                            )?
+                            import.module_type
                         };
+                        let target = ResolvedModule::resolve(
+                            modules,
+                            name,
+                            &import.module_request,
+                            kind,
+                            self.host_scheduling.as_ref(),
+                        )?;
                         let resolution = match &import.import_name {
                             ModuleImportName::Named(import_name) => Self::resolve_export(
                                 modules,
                                 &target,
                                 import_name,
-                                &mut Vec::new(),
+                                self.host_scheduling.as_ref(),
                             )?,
-                            ModuleImportName::Namespace => ExportResolution::Namespace {
-                                module: target.clone(),
-                            },
-                            ModuleImportName::DeferredNamespace => {
-                                ExportResolution::DeferredNamespace {
-                                    module: target.clone(),
-                                }
+                            ModuleImportName::Namespace => {
+                                ExportResolution::Namespace { module: target }
                             }
-                            ModuleImportName::Source => ExportResolution::Source {
-                                module: target.clone(),
-                            },
+                            ModuleImportName::DeferredNamespace => {
+                                ExportResolution::DeferredNamespace { module: target }
+                            }
+                            ModuleImportName::Source => ExportResolution::Source { module: target },
                         };
                         let deferred_target =
                             matches!(resolution, ExportResolution::DeferredNamespace { .. });
@@ -552,7 +768,7 @@ impl Vm {
                                 module: exporter,
                                 slot,
                             } => linked
-                                .get(&exporter)
+                                .get(exporter.as_str())
                                 .and_then(|record| record.cells.get(&slot))
                                 .copied()
                                 // Every module of the graph made a cell for
@@ -567,8 +783,10 @@ impl Vm {
                                     &mut linked,
                                     &mut roots,
                                 )?;
+                                let root_slot =
+                                    roots.prepare_slot(self.host_scheduling.as_ref())?;
                                 let cell = self.with_roots(|heap| heap.alloc_object(None))?;
-                                roots.push(self.root_new_object(cell));
+                                root_slot.root_into(&mut roots, &mut self.heap, cell)?;
                                 self.with_roots(|heap| {
                                     heap.set(cell, "value", Value::Object(namespace))
                                 })?;
@@ -579,8 +797,10 @@ impl Vm {
                                 let source = self
                                     .module_source_object(&module, modules)
                                     .expect("a source-phase record was made while it was loaded");
+                                let root_slot =
+                                    roots.prepare_slot(self.host_scheduling.as_ref())?;
                                 let cell = self.with_roots(|heap| heap.alloc_object(None))?;
-                                roots.push(self.root_new_object(cell));
+                                root_slot.root_into(&mut roots, &mut self.heap, cell)?;
                                 self.with_roots(|heap| {
                                     heap.set(cell, "value", Value::Object(source))
                                 })?;
@@ -594,52 +814,60 @@ impl Vm {
                                 )));
                             }
                         };
-                        aliases.push((local_slot as usize, cell));
+                        aliases.push(local_slot as usize, cell);
                     }
                     let record = linked
                         .get_mut(name)
                         .expect("linked record was allocated for every module");
-                    for (slot, cell) in aliases {
-                        record.cells.insert(slot, cell);
-                    }
+                    aliases.publish(&mut record.cells);
                 }
 
                 // Run declaration instantiation for every reachable module before
                 // evaluating any body.  This makes function exports callable
                 // across a cycle, while lexical exports remain in their TDZ.
-                for name in &new_names {
+                for &name in new_names.iter() {
                     let code = modules
                         .get(name)
                         .expect("reachable module was checked during collection");
                     let record = linked
                         .get_mut(name)
                         .expect("linked record was allocated for every module");
-                    self.initialize_module_record(name, code, &mut record.cells)?;
+                    self.initialize_linked_module_record(name, code, record)?;
                 }
             }
 
             // LoadRequestedModules has to have succeeded for every phase before
             // anything is evaluated: a missing module fails the whole request
             // even when the only edge to it is a deferred one.
-            Self::check_requested_modules_loaded(entry, modules)?;
+            Self::check_requested_modules_loaded(entry, modules, self.host_scheduling.as_ref())?;
             evaluation_started = true;
+            drop(previous_registry.take());
+            if !is_dynamic_import && self.host_error_reporting.is_some() {
+                if let Some(record) = linked.get_mut(entry) {
+                    record.host_error_pending = true;
+                }
+            }
             let (value, namespace) = if phase == ImportPhase::Defer {
                 // A deferred import evaluates nothing of `entry` itself; only
                 // the asynchronous part of its dependency graph runs now.
                 // Loading the requested modules resolved every request the walk
                 // follows.
-                let dependencies =
-                    Self::gather_async_dependencies(entry, modules, &linked, &mut HashSet::new())
-                        .expect("every request of the graph was resolved when it was loaded");
-                for dependency in &dependencies {
-                    self.evaluate_module_record(dependency, modules, &mut linked)?;
+                let dependencies = Self::gather_async_dependency_names(
+                    entry,
+                    modules,
+                    &linked,
+                    self.host_scheduling.as_ref(),
+                )?;
+                self.synchronize_scheduling_usage()?;
+                for dependency in dependencies.iter() {
+                    self.evaluate_module_record(dependency, &registry, &mut linked)?;
                 }
-                self.last_deferred_dependencies = dependencies;
+                *frontier = dependencies;
                 let namespace =
                     self.module_namespace(entry, true, modules, &mut linked, &mut roots)?;
                 (Value::Undefined, namespace)
             } else {
-                let value = self.evaluate_module_record(entry, modules, &mut linked)?;
+                let value = self.evaluate_module_record(entry, &registry, &mut linked)?;
                 if self.debugger_module_continuation.is_some() {
                     return Ok(Value::Undefined);
                 }
@@ -648,9 +876,9 @@ impl Vm {
                 (value, namespace)
             };
             self.last_module_namespace = Some(namespace);
-            self.last_module_namespace_root = Some(self.root_new_object(namespace));
+            self.last_module_namespace_root = Some(self.heap.root(namespace)?);
             if let Value::Object(id) = value {
-                self.result_root = Some(self.root_new_object(id));
+                self.result_root = Some(self.heap.root(id)?);
             }
             Ok(value)
         })();
@@ -660,17 +888,26 @@ impl Vm {
         // does for scripts.  In particular, Test262 needs to inspect an
         // Error's `name` after a module evaluation rejects.
         if let Err(RuntimeError::Thrown(Value::Object(id))) = &result {
-            self.result_root = Some(self.root_new_object(*id));
+            match self.heap.root(*id) {
+                Ok(root) => self.result_root = Some(root),
+                Err(error) => result = Err(error.into()),
+            }
         }
 
         if result.is_err() && evaluation_started {
             self.store_module_graph(ModuleGraphState { linked, roots }, nested_in_evaluation);
         } else if result.is_err() {
+            self.rollback_namespace_cache_from(namespace_checkpoint, &mut linked);
+            if let Some(previous) = previous_registry.take() {
+                self.module_registry = previous;
+            }
             if fresh_graph {
                 // The whole graph never became usable; discard everything.
                 for root in roots {
                     self.release_root(root);
                 }
+                drop(linked);
+                self.reconcile_scheduling_ownership();
             } else {
                 // Only `new_names`'s delta was attempted against an existing,
                 // still-otherwise-valid graph: roll back just that delta (see
@@ -678,17 +915,16 @@ impl Vm {
                 // so an unrelated later operation on the existing graph is
                 // unaffected and a retried dynamic import of the same
                 // specifier is treated as new again.
-                for name in &new_names {
+                for &name in new_names.iter() {
                     linked.remove(name);
                 }
-                for root in roots.split_off(roots_checkpoint) {
-                    self.release_root(root);
-                }
+                self.release_module_roots_from(&mut roots, roots_checkpoint);
                 self.store_module_graph(ModuleGraphState { linked, roots }, nested_in_evaluation);
             }
         } else {
             self.store_module_graph(ModuleGraphState { linked, roots }, nested_in_evaluation);
         }
+        drop(new_names);
         // A module can become asynchronous solely through a dependency.  The
         // host-facing evaluation path must advance that dependency's queued
         // continuation just as it does for an entry containing `await`
@@ -717,7 +953,7 @@ impl Vm {
                 .linked_record(entry)
                 .and_then(|record| record.error.clone())
             {
-                result = Err(RuntimeError::Thrown(error));
+                result = Err(self.propagate_module_error(error));
             }
         }
         if result.is_ok() && phase != ImportPhase::Defer {
@@ -725,7 +961,7 @@ impl Vm {
                 .linked_record(entry)
                 .and_then(|record| record.completion.clone())
             {
-                result = Ok(value);
+                result = Ok(value.value.clone());
             }
         }
         self.finish_module_graph_execution(result)
@@ -737,7 +973,7 @@ impl Vm {
     ) -> Result<Value, RuntimeError> {
         self.stack.clear();
         self.bindings.clear();
-        self.binding_metadata.clear();
+        self.binding_metadata = Default::default();
         self.cells.clear();
         self.active_scopes.clear();
         self.active_scope_slots.clear();
@@ -751,14 +987,21 @@ impl Vm {
         self.top_level_module = false;
         self.pending_completions.clear();
         self.completion_saves.clear();
-        self.collect_module_garbage();
-        self.enqueue_finalization_cleanup_jobs();
+        self.disposables = Default::default();
+        self.dispose_marks = Default::default();
+        if let Err(error) = self.collect_module_garbage() {
+            self.uncaught_throw_site = None;
+            self.pending_throw_site = None;
+            return Err(error);
+        }
+        self.enqueue_finalization_cleanup_jobs()?;
         self.uncaught_throw_site = if result.as_ref().is_err_and(RuntimeError::is_catchable) {
             self.pending_throw_site
         } else {
             None
         };
         self.pending_throw_site = None;
+        self.report_pending_host_module_errors()?;
         result
     }
 
@@ -766,24 +1009,34 @@ impl Vm {
     /// evaluation error): the records are not heap objects, so the collector
     /// would otherwise reclaim what a later run of the same graph replays.
     /// The root belongs to the graph, which takes it over once it is stored.
-    fn keep_module_value_alive(&mut self, value: &Value) {
+    fn keep_module_value_alive(&mut self, value: &Value) -> Result<(), RuntimeError> {
         if let Value::Object(id) = value {
-            let root = self.root_new_object(*id);
-            self.nested_module_roots.push(root);
+            self.nested_module_roots.root_object(
+                &mut self.heap,
+                self.host_scheduling.as_ref(),
+                *id,
+            )?;
         }
+        Ok(())
     }
 
     /// A major collection with everything the VM holds as a root. It reclaims
-    /// memory and cannot fail.
-    fn collect_module_garbage(&mut self) {
-        self.with_roots(|heap| {
-            heap.collect_major();
-            Ok(())
-        })
-        .expect("a collection has no way to fail");
+    /// memory after admitting the collector's native workspace.
+    fn collect_module_garbage(&mut self) -> Result<(), RuntimeError> {
+        self.with_roots(|heap| heap.try_collect_major())
     }
 
     pub(super) fn resume_debugger_module_inner(
+        &mut self,
+        suspension_point: Option<InterpreterSuspensionPoint>,
+    ) -> Result<VmDebuggerExecutionState, RuntimeError> {
+        self.module_execution_depth += 1;
+        let result = self.resume_debugger_module_scoped(suspension_point);
+        self.module_execution_depth -= 1;
+        result
+    }
+
+    fn resume_debugger_module_scoped(
         &mut self,
         suspension_point: Option<InterpreterSuspensionPoint>,
     ) -> Result<VmDebuggerExecutionState, RuntimeError> {
@@ -802,15 +1055,21 @@ impl Vm {
             ));
         };
         let ModuleDebuggerContinuation {
+            _storage,
             module,
+            mut module_charge,
             code,
             pc,
             execution,
             mut iterators,
             handlers,
-            previous_module,
         } = continuation;
+        if !module_charge.enabled() {
+            module_charge = self.charge_execution_control(module.capacity());
+        }
+        let previous_module = self.take_module_name();
         self.restore_module_execution(execution);
+        let modules = code.registry().clone();
         debug_assert!(self.evaluating_linked.is_none());
         self.evaluating_linked = Some(std::mem::take(&mut graph.linked));
         let outcome = self.interpret(
@@ -825,38 +1084,55 @@ impl Vm {
             .evaluating_linked
             .take()
             .expect("paused module records return after the entry body runs");
+        let (outcome, mut prepared_cells) = self.stage_module_exit_cells(outcome);
         let outcome = match ModuleRun::classify(outcome) {
             ModuleRun::Paused {
                 pc,
-                iterators,
-                handlers,
+                mut iterators,
+                mut handlers,
             } => {
-                let execution = self.suspend_module_execution();
-                let record = graph
-                    .linked
-                    .get_mut(&module)
-                    .expect("the stepped entry remains in its linked graph");
-                record.cells = execution.cells.clone();
-                record.suspended = true;
-                self.active_module_name = previous_module.clone();
-                self.debugger_module_continuation = Some(ModuleDebuggerContinuation {
-                    module,
-                    code,
-                    pc,
-                    execution,
-                    iterators,
-                    handlers,
-                    previous_module,
-                });
-                self.store_module_graph(graph, false);
-                return Ok(VmDebuggerExecutionState::Paused {
-                    bytecode_offset: u32::try_from(pc)
-                        .expect("verified BlueJS module offsets fit the debugger wire range"),
-                });
+                let mut execution = self.suspend_module_execution();
+                let retained = self
+                    .retain_debugger_execution_storage(
+                        &mut execution,
+                        &mut iterators,
+                        &mut handlers,
+                    )
+                    .and_then(|()| module_charge.retain_native(self, module.capacity()));
+                if let Err(error) = retained {
+                    self.restore_module_execution(execution);
+                    Err(error)
+                } else {
+                    let record = graph
+                        .linked
+                        .get_mut(&module)
+                        .expect("the stepped entry remains in its linked graph");
+                    prepared_cells
+                        .take()
+                        .expect("suspension cell table was admitted")
+                        .install(record);
+                    record.suspended = true;
+                    previous_module.restore(self);
+                    self.debugger_module_continuation = Some(ModuleDebuggerContinuation {
+                        module,
+                        module_charge,
+                        code,
+                        pc,
+                        execution,
+                        iterators,
+                        handlers,
+                        _storage,
+                    });
+                    self.store_module_graph(graph, false);
+                    return Ok(VmDebuggerExecutionState::Paused {
+                        bytecode_offset: u32::try_from(pc)
+                            .expect("verified BlueJS module offsets fit the debugger wire range"),
+                    });
+                }
             }
             ModuleRun::Completed(outcome) => outcome,
         };
-        self.active_module_name = previous_module;
+        previous_module.restore(self);
         let mut awaiting = false;
         let mut result = match outcome {
             Ok(StraightLineExit::Return(value)) => Ok(value),
@@ -864,17 +1140,23 @@ impl Vm {
                 promise,
                 pc,
                 handlers,
-            }) => {
+            }) => (|| {
+                let (next_module, next_module_charge) = self.prepare_module_frame_name(&module)?;
                 let execution = self.suspend_module_execution();
                 let record = graph
                     .linked
                     .get_mut(&module)
                     .expect("the paused entry remains in its linked graph");
-                record.cells = execution.cells.clone();
+                prepared_cells
+                    .take()
+                    .expect("suspension cell table was admitted")
+                    .install(record);
                 record.suspended = true;
                 match self.suspend_module_await(
                     ModuleContinuation {
-                        module: module.clone(),
+                        gc_live: false,
+                        module: next_module,
+                        module_charge: next_module_charge,
                         code,
                         pc,
                         execution,
@@ -889,7 +1171,7 @@ impl Vm {
                     }
                     Err(error) => Err(error),
                 }
-            }
+            })(),
             Err(error) => Err(error),
         };
         if !awaiting {
@@ -899,27 +1181,40 @@ impl Vm {
                 .get_mut(&module)
                 .expect("the paused entry remains in its linked graph");
             record.cells = std::mem::take(&mut self.cells);
+            record.refresh_cells_charge();
             record.suspended = false;
             record.evaluating = false;
             match &result {
-                Ok(value) => {
-                    record.evaluated = true;
-                    record.completion = Some(value.clone());
-                }
+                Ok(value) => match self.retain_module_completion(value).and_then(|completion| {
+                    self.keep_module_value_alive(value)?;
+                    Ok(completion)
+                }) {
+                    Ok(completion) => {
+                        record.evaluated = true;
+                        record.completion = Some(completion);
+                    }
+                    Err(error) => result = Err(error),
+                },
                 Err(error) => {
-                    if matches!(
-                        error,
-                        RuntimeError::Thrown(_)
-                            | RuntimeError::TypeError(_)
-                            | RuntimeError::ReferenceError(_)
-                            | RuntimeError::RangeError(_)
-                            | RuntimeError::SyntaxError(_)
-                    ) {
+                    if error.is_catchable() {
                         match self.error_value(error.clone()) {
                             Ok(value) => {
-                                record.evaluated = true;
-                                record.error = Some(value.clone());
-                                result = Err(RuntimeError::Thrown(value));
+                                let origin = ThrowOrigin {
+                                    source: self.pending_diagnostic_origin.clone(),
+                                    debugger_site: self.pending_throw_site,
+                                    epoch: self.throw_epoch,
+                                };
+                                match self.retain_module_error(&value, origin).and_then(|error| {
+                                    self.keep_module_value_alive(&value)?;
+                                    Ok(error)
+                                }) {
+                                    Ok(error) => {
+                                        record.evaluated = true;
+                                        record.error = Some(error);
+                                        result = Err(RuntimeError::Thrown(value));
+                                    }
+                                    Err(error) => result = Err(error),
+                                }
                             }
                             Err(error) => result = Err(error),
                         }
@@ -928,7 +1223,6 @@ impl Vm {
             }
         }
         if result.is_ok() {
-            let modules = self.module_registry.clone();
             match self.module_namespace(
                 &module,
                 false,
@@ -947,15 +1241,16 @@ impl Vm {
             }
         }
         let error_root = match &result {
-            Err(RuntimeError::Thrown(Value::Object(id))) => Some(self.heap.root(*id)),
+            Err(RuntimeError::Thrown(Value::Object(id))) => Some(graph.roots.root_object(
+                &mut self.heap,
+                self.host_scheduling.as_ref(),
+                *id,
+            )),
             _ => None,
         };
-        if let Some(Ok(root)) = &error_root {
-            graph.roots.push(*root);
-        }
         self.store_module_graph(graph, false);
         if let Some(Err(error)) = error_root {
-            result = Err(error.into());
+            result = Err(error);
         }
         if awaiting && result.is_ok() && !self.promise_jobs.is_empty() {
             self.remaining_instructions = self.config.instruction_budget;
@@ -968,12 +1263,12 @@ impl Vm {
                 .linked_record(&module)
                 .and_then(|record| record.error.clone())
             {
-                result = Err(RuntimeError::Thrown(error));
+                result = Err(self.propagate_module_error(error));
             } else if let Some(value) = self
                 .linked_record(&module)
                 .and_then(|record| record.completion.clone())
             {
-                result = Ok(value);
+                result = Ok(value.value.clone());
             }
         }
         match &result {
@@ -1021,24 +1316,35 @@ impl Vm {
     fn ensure_dynamic_module_compiled(
         &mut self,
         target: &str,
-        modules: &mut HashMap<String, Bytecode>,
+        modules: &mut ModuleRegistryDraft,
     ) -> Result<(), RuntimeError> {
         if modules.contains_key(target) {
             return Ok(());
         }
-        let Some(source) = self.dynamic_module_sources.get(target).cloned() else {
+        if !self.dynamic_module_sources.contains_key(target) {
             return Ok(());
-        };
-        let program = crate::parse_module(&source)
-            .map_err(|error| RuntimeError::SyntaxError(error.message))?;
-        let code = crate::compile_module_with_limit(&program, u32::MAX)
-            .map_err(|error| RuntimeError::SyntaxError(error.to_string()))?;
-        modules.insert(target.to_string(), code);
-        Ok(())
+        }
+        let result = (|| {
+            self.synchronize_scheduling_usage()?;
+            let source = self
+                .dynamic_module_sources
+                .get(target)
+                .expect("checked source is retained during compilation");
+            let input = module_compilation_input::ParsedModuleInput::parse(
+                source,
+                self.host_scheduling.as_ref(),
+            )?;
+            let code = input.compile(self.host_scheduling.as_ref())?;
+            modules.insert_prepared(target, code, self.host_scheduling.as_ref())
+        })();
+        self.reconcile_scheduling_ownership();
+        result
     }
 
     /// The module-registry key a request names: its specifier resolved
     /// against `referrer`, qualified by the request's module type.
+    /// Allocation-based reference for the admitted resolver's finite fixtures.
+    #[cfg(any(test, coverage))]
     pub(super) fn resolve_module_target(
         referrer: &str,
         request: &str,
@@ -1047,6 +1353,7 @@ impl Vm {
         Ok(module_type.module_key(&Self::resolve_module_request(referrer, request)?))
     }
 
+    #[cfg(any(test, coverage))]
     pub(super) fn resolve_module_request(
         referrer: &str,
         request: &str,
@@ -1088,18 +1395,27 @@ impl Vm {
     /// no URL-like fields in this embedding, but the required null prototype
     /// and module-local identity are observable and must be stable.
     pub(super) fn import_meta(&mut self) -> Result<Value, RuntimeError> {
-        let module = self
-            .active_module_name
-            .clone()
-            .unwrap_or_else(|| "<module>".to_string());
-        if let Some(meta) = self.module_import_meta.get(&module) {
+        let name = self.active_module_name.as_deref().unwrap_or("<module>");
+        if let Some(meta) = self.module_import_meta.get(name) {
             return Ok(Value::Object(*meta));
         }
-        let meta = self.with_roots(|heap| heap.alloc_object(None))?;
-        let root = self.root_new_object(meta);
-        self.module_import_meta.insert(module.clone(), meta);
-        self.module_import_meta_roots.insert(module, root);
-        Ok(Value::Object(meta))
+        self.synchronize_scheduling_usage()?;
+        let prepared = module_identity_cache::PreparedIdentity::prepare(
+            self,
+            self.active_module_name.as_deref().unwrap_or("<module>"),
+            module_identity_cache::IdentityKind::Meta,
+        )?;
+        let saved_capacity = self.preserve_promise_table_capacity;
+        self.preserve_promise_table_capacity = true;
+        let result = (|| {
+            let meta = self.with_roots(|heap| heap.alloc_object(None))?;
+            let root = self.heap.root(meta)?;
+            prepared.publish(self, meta, root);
+            Ok(Value::Object(meta))
+        })();
+        self.preserve_promise_table_capacity = saved_capacity;
+        self.reconcile_scheduling_ownership();
+        result
     }
 
     /// Dynamic `import()` first creates a Promise capability, then defers all
@@ -1121,41 +1437,49 @@ impl Vm {
         options: Value,
         phase: ImportPhase,
     ) -> Result<Value, RuntimeError> {
-        // The operands (already popped by the caller) and the promise are
-        // otherwise only in Rust locals while the promise is allocated and the
-        // arguments are coerced (user code that allocates): keep them on the
-        // operand stack, a GC root, until the import is queued or settled.
-        let base = self.stack.len();
-        self.stack.extend([specifier.clone(), options.clone()]);
+        // Move the popped operands without copies. Independent native ownership
+        // and prepared temporary roots cover them while coercion runs user code.
+        let base = self.async_frame_roots.len();
         let result = (|| {
+            let input_charge = self.prepare_import_call_inputs(&specifier, &options)?;
+            self.async_frame_roots.extend(
+                [specifier.object_id(), options.object_id()]
+                    .into_iter()
+                    .flatten(),
+            );
             let promise = self.new_promise()?;
-            self.stack.push(Value::Object(promise));
-            match self.evaluate_import_call_arguments(specifier, options) {
+            self.async_frame_roots.push(promise);
+            let argument_epoch = self.throw_epoch;
+            let arguments = self.evaluate_import_call_arguments(specifier, options);
+            drop(input_charge);
+            match arguments {
                 Ok((specifier, module_type)) if phase == ImportPhase::Source => {
                     self.dynamic_import_source(promise, &specifier, module_type)?;
                 }
                 Ok((specifier, module_type)) => {
-                    let referrer = self
-                        .active_module_name
-                        .clone()
-                        .unwrap_or_else(|| "<script>".to_string());
-                    self.promise_jobs.push_back(PromiseJob::DynamicImport {
+                    let referrer = ModuleName::copy(
+                        self.active_module_name.as_deref().unwrap_or("<script>"),
+                        self.host_scheduling.as_ref(),
+                    )?;
+                    self.publish_promise_job(PromiseJob::DynamicImport {
                         target: promise,
-                        referrer,
-                        specifier,
+                        referrer: referrer.into_unleased(),
+                        specifier: specifier.into_unleased(),
                         module_type,
                         phase,
-                    });
+                    })?;
                 }
+                Err(error) if !error.is_catchable() => return Err(error),
                 Err(error) => {
+                    let origin = self.caught_rejection_origin(argument_epoch);
                     let error = self.error_value(error)?;
-                    self.settle_promise(promise, PromiseStatus::Rejected(error))
-                        .expect("the promise of an import() call is one of this VM's");
+                    self.reject_promise_with_origin(promise, error, origin)?;
                 }
             }
             Ok(Value::Object(promise))
         })();
-        self.stack.truncate(base);
+        self.async_frame_roots.truncate(base);
+        self.reconcile_scheduling_ownership();
         result
     }
 
@@ -1172,56 +1496,70 @@ impl Vm {
         &mut self,
         specifier: Value,
         options: Value,
-    ) -> Result<(String, ModuleType), RuntimeError> {
-        let specifier = self.coerce_string(&specifier)?;
-        let specifier = specifier.to_utf8().map_err(|_| {
-            RuntimeError::TypeError("module specifier is not a Unicode string".into())
-        })?;
+    ) -> Result<(ModuleName, ModuleType), RuntimeError> {
+        let specifier = self.import_specifier_name(&specifier)?;
         let mut module_type = ModuleType::JavaScript;
-        if options != Value::Undefined {
-            if !matches!(options, Value::Object(_)) {
-                return Err(RuntimeError::TypeError(
-                    "import() options argument must be an object".into(),
-                ));
-            }
-            let attributes = self.get_property(&options, &"with".into())?;
-            if attributes != Value::Undefined {
-                let Value::Object(attributes_id) = attributes else {
+        let root_base = self.async_frame_roots.len();
+        let result = (|| {
+            if options != Value::Undefined {
+                if !matches!(options, Value::Object(_)) {
                     return Err(RuntimeError::TypeError(
-                        "import() attributes value must be an object".into(),
+                        "import() options argument must be an object".into(),
                     ));
-                };
-                // EnumerableOwnPropertyNames(attributesObj, KEY): own,
-                // String-keyed (never Symbol), and enumerable per a
-                // re-checked [[GetOwnProperty]] -- the same algorithm as
-                // Object.keys, including Proxy ownKeys/getOwnPropertyDescriptor
-                // trap observance.
-                let keys = self.object_own_property_keys(attributes_id)?;
-                for key in keys {
-                    if !matches!(key, PropertyName::String(_)) {
-                        continue;
-                    }
-                    let Some(descriptor) = self.object_get_own_property(attributes_id, &key)?
-                    else {
-                        continue;
-                    };
-                    if descriptor.enumerable != Some(true) {
-                        continue;
-                    }
-                    let Value::String(value) = self.get_property(&attributes, &key)? else {
+                }
+                let attributes = self.get_property(&options, &"with".into())?;
+                if attributes != Value::Undefined {
+                    let Value::Object(attributes_id) = attributes else {
                         return Err(RuntimeError::TypeError(
-                            "import attribute values must be strings".into(),
+                            "import() attributes value must be an object".into(),
                         ));
                     };
-                    if key == "type" {
-                        module_type = value.to_utf8().map_or(ModuleType::JavaScript, |value| {
-                            ModuleType::from_attribute_value(&value)
-                        });
+                    self.extend_async_frame_roots(std::iter::once(attributes_id))?;
+                    // EnumerableOwnPropertyNames(attributesObj, KEY): own,
+                    // String-keyed (never Symbol), and enumerable per a
+                    // re-checked [[GetOwnProperty]] -- the same algorithm as
+                    // Object.keys, including Proxy ownKeys/getOwnPropertyDescriptor
+                    // trap observance.
+                    let keys = self.object_own_property_keys(attributes_id)?;
+                    let keys = import_call_storage::ImportAttributeKeys::new(
+                        keys,
+                        self.host_scheduling.as_ref(),
+                    )?;
+                    for key in keys.iter() {
+                        if !matches!(key, PropertyName::String(_)) {
+                            continue;
+                        }
+                        let Some(descriptor) = self.object_get_own_property(attributes_id, key)?
+                        else {
+                            continue;
+                        };
+                        if descriptor.enumerable != Some(true) {
+                            continue;
+                        }
+                        let Value::String(value) = self.get_property(&attributes, key)? else {
+                            return Err(RuntimeError::TypeError(
+                                "import attribute values must be strings".into(),
+                            ));
+                        };
+                        if key == "type" {
+                            module_type = if value == "json" {
+                                ModuleType::Json
+                            } else if value == "text" {
+                                ModuleType::Text
+                            } else if value == "bytes" {
+                                ModuleType::Bytes
+                            } else {
+                                ModuleType::JavaScript
+                            };
+                        }
                     }
                 }
             }
-        }
-        Ok((specifier, module_type))
+            Ok(())
+        })();
+        self.async_frame_roots.truncate(root_base);
+        self.reconcile_scheduling_ownership();
+        result.map(|()| (specifier, module_type))
     }
 
     pub(super) fn dynamic_import_job(
@@ -1231,29 +1569,39 @@ impl Vm {
         module_type: ModuleType,
         phase: ImportPhase,
     ) -> Result<DynamicImportResult, RuntimeError> {
-        let entry = Self::resolve_module_target(referrer, specifier, module_type)?;
+        self.synchronize_scheduling_usage()?;
+        let entry = ModuleName::resolve(
+            referrer,
+            specifier,
+            module_type,
+            self.host_scheduling.as_ref(),
+        )?;
         if phase == ImportPhase::Defer {
             return self.dynamic_import_defer_job(&entry);
         }
         if let Some(record) = self.linked_record(&entry) {
             if let Some(error) = &record.error {
-                return Err(RuntimeError::Thrown(error.clone()));
+                let error = error.clone();
+                return Err(self.propagate_module_error(error));
             }
             if record.evaluated {
                 let modules = self.module_registry.clone();
                 return self
                     .with_module_records(|vm, linked| {
                         // Every request of an evaluated graph resolves.
-                        if let Some(error) = Self::cycle_root_error(&entry, &modules, linked)
-                            .expect("every request of the graph resolves")
-                        {
-                            return Err(RuntimeError::Thrown(error));
+                        if let Some(error) = Self::cycle_root_error(
+                            &entry,
+                            &modules,
+                            linked,
+                            vm.host_scheduling.as_ref(),
+                        )? {
+                            return Err(vm.propagate_module_error(error));
                         }
                         // A dependency can finish without ever being an entry
                         // or namespace import. Its namespace is then created
                         // here, with permanent cache ownership and temporary
                         // construction roots released after publication.
-                        let mut roots = Vec::new();
+                        let mut roots = ModuleRoots::default();
                         let result =
                             vm.module_namespace(&entry, false, &modules, linked, &mut roots);
                         for root in roots {
@@ -1272,7 +1620,7 @@ impl Vm {
             }
         }
         let modules = self.module_registry.clone();
-        self.execute_module_graph_inner(&entry, &modules, false, true, ImportPhase::Evaluation)?;
+        self.execute_module_registry_inner(&entry, &modules, false, true, ImportPhase::Evaluation)?;
         if self
             .linked_record(&entry)
             .is_some_and(|record| record.evaluating || record.suspended)
@@ -1309,15 +1657,21 @@ impl Vm {
     ) {
         if nested_in_evaluation {
             self.evaluating_linked = Some(state.linked);
-            self.nested_module_roots.append(&mut state.roots);
+            self.nested_module_roots.merge(state.roots);
         } else {
-            state.roots.append(&mut self.nested_module_roots);
+            state
+                .roots
+                .merge(std::mem::take(&mut self.nested_module_roots));
             self.module_graph = Some(state);
         }
     }
 
     pub(super) fn suspend_module_execution(&mut self) -> SuspendedModuleExecution {
         SuspendedModuleExecution {
+            disposables: std::mem::take(&mut self.disposables),
+            dispose_marks: std::mem::take(&mut self.dispose_marks),
+            payload_charge: self.charge_execution_payload(self.current_execution_payload_bytes()),
+            control_charge: self.charge_execution_control(self.current_execution_control_bytes()),
             result_root: self.result_root.take(),
             stack: std::mem::take(&mut self.stack),
             bindings: std::mem::take(&mut self.bindings),
@@ -1342,7 +1696,6 @@ impl Vm {
             script_global_slots: std::mem::take(&mut self.script_global_slots),
             variable_scope: std::mem::replace(&mut self.variable_scope, 0),
             variable_scope_lexicals: std::mem::take(&mut self.variable_scope_lexicals),
-            templates: std::mem::take(&mut self.templates),
             new_target: std::mem::replace(&mut self.new_target, Value::Undefined),
             new_target_allowed: std::mem::replace(&mut self.new_target_allowed, false),
             home_object: self.home_object.take(),
@@ -1352,6 +1705,8 @@ impl Vm {
     }
 
     pub(super) fn restore_module_execution(&mut self, execution: SuspendedModuleExecution) {
+        self.disposables = execution.disposables;
+        self.dispose_marks = execution.dispose_marks;
         self.result_root = execution.result_root;
         self.stack = execution.stack;
         self.bindings = execution.bindings;
@@ -1376,105 +1731,29 @@ impl Vm {
         self.script_global_slots = execution.script_global_slots;
         self.variable_scope = execution.variable_scope;
         self.variable_scope_lexicals = execution.variable_scope_lexicals;
-        self.templates = execution.templates;
         self.new_target = execution.new_target;
         self.new_target_allowed = execution.new_target_allowed;
         self.home_object = execution.home_object;
         self.class_field_initializer = execution.class_field_initializer;
         self.active_module_name = execution.active_module_name;
-    }
-
-    /// Heap edges held only by a displaced interpreter frame.  Keeping this
-    /// independent from the module machinery lets ordinary async functions
-    /// share the same GC contract and prevents continuation state from being
-    /// accidentally treated as Rust-only data.
-    pub(super) fn suspended_execution_references(
-        execution: &SuspendedModuleExecution,
-    ) -> Vec<ObjectId> {
-        let mut references = Vec::new();
-        let mut add_value = |value: &Value| {
-            if let Some(id) = value.object_id() {
-                references.push(id);
-            }
-        };
-        for value in execution
-            .stack
-            .iter()
-            .chain(execution.bindings.iter().flatten())
-            .chain(std::iter::once(&execution.completion))
-            .chain(execution.with_objects.iter())
-            .chain(std::iter::once(&execution.this))
-            .chain(execution.arguments.iter())
-            .chain(std::iter::once(&execution.callee))
-            .chain(std::iter::once(&execution.new_target))
-            .chain(execution.completion_saves.iter().map(|(value, _)| value))
-        {
-            add_value(value);
-        }
-        // A completion waits across an await only while a finalizer runs, and
-        // that is a return, a throw or a jump: a tail call is never compiled
-        // inside a try statement, and yields, resumptions and halts are
-        // handled where they arise.
-        for completion in &execution.pending_completions {
-            if let Completion::Return(value) | Completion::Throw(RuntimeError::Thrown(value)) =
-                completion
-            {
-                add_value(value);
-            }
-        }
-        references.extend(execution.cells.values().copied());
-        for binding in execution.dynamic_eval_bindings.values().chain(
-            execution
-                .dynamic_eval_outer_bindings
-                .iter()
-                .flat_map(|bindings| bindings.values()),
-        ) {
-            references.push(binding.cell);
-            references.extend(binding.shadowed_cells.iter().copied());
-        }
-        references.extend(execution.templates.values().copied());
-        references.extend(execution.home_object);
-        references
-    }
-
-    pub(super) fn continuation_references(&self) -> Vec<ObjectId> {
-        let mut references = Vec::new();
-        for continuation in self.module_continuations.values() {
-            references.extend(Self::suspended_execution_references(
-                &continuation.execution,
-            ));
-            references.extend(continuation.iterators.iter().filter_map(Value::object_id));
-        }
-        for continuation in self.async_continuations.values() {
-            references.extend(continuation.generator);
-            references.push(continuation.target);
-            references.extend(Self::suspended_execution_references(
-                &continuation.execution,
-            ));
-            references.extend(continuation.iterators.iter().filter_map(Value::object_id));
-        }
-        references
-    }
-
-    pub(super) fn root_suspended_module_execution(
-        &mut self,
-        execution: &SuspendedModuleExecution,
-    ) -> Vec<RootId> {
-        self.root_suspended_execution(execution)
-    }
-
-    /// Roots every heap edge of a displaced frame until the roots are handed
-    /// back to [`Self::release_root`].
-    fn root_suspended_execution(&mut self, execution: &SuspendedModuleExecution) -> Vec<RootId> {
-        Self::suspended_execution_references(execution)
-            .into_iter()
-            .map(|id| self.root_new_object(id))
-            .collect()
+        drop(execution.payload_charge);
+        drop(execution.control_charge);
+        self.reconcile_scheduling_ownership();
     }
 
     pub(super) fn run_next_job_while_module_suspended(&mut self) -> Result<bool, RuntimeError> {
+        self.check_scheduling_failure()?;
+        if self.promise_jobs.is_empty() {
+            return Ok(false);
+        }
         let execution = self.suspend_module_execution();
-        let roots = self.root_suspended_execution(&execution);
+        let roots = match self.root_suspended_module_execution(&execution) {
+            Ok(roots) => roots,
+            Err(error) => {
+                self.restore_module_execution(execution);
+                return Err(error);
+            }
+        };
         // Promise jobs run in a fresh ECMAScript execution context.  In
         // particular, a dynamic-import job can enter a module whose
         // top-level `await` must not inherit the suspended caller's function
@@ -1505,21 +1784,53 @@ impl Vm {
         value: Value,
         fulfilled: bool,
     ) -> Result<(), RuntimeError> {
+        let ambient = self.suspend_module_execution();
+        let root_base = self.async_frame_roots.len();
+        if let Err(error) =
+            self.extend_async_frame_roots(Self::suspended_execution_references(&ambient))
+        {
+            self.restore_module_execution(ambient);
+            return Err(error);
+        }
+        self.module_execution_depth += 1;
+        let result = self.resume_module_await_scoped(continuation, value, fulfilled);
+        self.module_execution_depth -= 1;
+        self.restore_module_execution(ambient);
+        self.async_frame_roots.truncate(root_base);
+        result
+    }
+
+    fn resume_module_await_scoped(
+        &mut self,
+        continuation: u64,
+        value: Value,
+        fulfilled: bool,
+    ) -> Result<(), RuntimeError> {
         // A reaction names the continuation of the await it was made for, and
         // fires once.
         let continuation = self
             .module_continuations
             .remove(&continuation)
             .expect("an await reaction names a stored continuation");
+        if self.module_continuations.is_empty() {
+            self.module_continuations.release_empty();
+        }
         let ModuleContinuation {
+            gc_live: _,
             module,
+            mut module_charge,
             code,
             pc,
             execution,
             mut iterators,
             handlers,
         } = continuation;
+        if !module_charge.enabled() {
+            module_charge = self.charge_execution_control(module.capacity());
+        }
         self.restore_module_execution(execution);
+        let _module_charge = module_charge;
+        let resume_epoch = self.throw_epoch;
         let outcome = if fulfilled {
             self.interpret(
                 &code,
@@ -1543,26 +1854,29 @@ impl Vm {
             .module_graph
             .take()
             .ok_or(RuntimeError::Unsupported("module graph continuation"))?;
+        let (outcome, mut prepared_cells) = self.stage_module_exit_cells(outcome);
         let outcome = straight_line_exit(outcome, "yield requires a generator function");
         // Keep the graph installed even if a later settlement, allocation,
         // or continuation registration refuses this turn.
         let result = (|| match outcome {
             Ok(StraightLineExit::Return(value)) => {
+                let completion = self.retain_module_completion(&value)?;
+                self.keep_module_value_alive(&value)?;
                 {
                     let record = graph
                         .linked
                         .get_mut(&module)
                         .expect("suspended module remains linked");
                     record.cells = std::mem::take(&mut self.cells);
+                    record.refresh_cells_charge();
                     record.evaluating = false;
                     record.suspended = false;
                     record.evaluated = true;
-                    record.completion = Some(value.clone());
+                    record.completion = Some(completion);
                 }
-                self.keep_module_value_alive(&value);
                 let modules = self.module_registry.clone();
                 self.settle_dynamic_import_waiters(&module, &mut graph.linked)?;
-                self.settle_module_parents(module.clone(), &modules, &mut graph.linked)?;
+                self.settle_module_parents(&module, &modules, &mut graph.linked)?;
                 Ok(value)
             }
             Ok(StraightLineExit::Await {
@@ -1570,16 +1884,22 @@ impl Vm {
                 pc,
                 handlers,
             }) => {
+                let (next_module, next_module_charge) = self.prepare_module_frame_name(&module)?;
                 let execution = self.suspend_module_execution();
                 let record = graph
                     .linked
                     .get_mut(&module)
                     .expect("suspended module remains linked");
-                record.cells = execution.cells.clone();
+                prepared_cells
+                    .take()
+                    .expect("suspension cell table was admitted")
+                    .install(record);
                 record.suspended = true;
                 self.suspend_module_await(
                     ModuleContinuation {
-                        module: module.clone(),
+                        gc_live: false,
+                        module: next_module,
+                        module_charge: next_module_charge,
                         code,
                         pc,
                         execution,
@@ -1591,19 +1911,22 @@ impl Vm {
                 Ok(Value::Undefined)
             }
             Err(error) => {
-                let error = self.error_value(error)?;
+                let origin = self.caught_rejection_origin(resume_epoch);
+                let value = self.error_value(error)?;
+                let error = self.retain_module_error(&value, origin)?;
+                self.keep_module_value_alive(&error.value)?;
                 let record = graph
                     .linked
                     .get_mut(&module)
                     .expect("suspended module remains linked");
                 record.cells = std::mem::take(&mut self.cells);
+                record.refresh_cells_charge();
                 record.evaluating = false;
                 record.suspended = false;
                 record.evaluated = true;
                 record.completion = None;
                 record.error = Some(error.clone());
-                self.keep_module_value_alive(&error);
-                self.reject_module_and_parents(module.clone(), error, &mut graph.linked);
+                self.reject_module_and_parents(&module, error, &mut graph.linked)?;
                 Ok(Value::Undefined)
             }
         })();
@@ -1611,14 +1934,15 @@ impl Vm {
             .linked
             .get(&module)
             .and_then(|record| record.error.as_ref())
-            .and_then(Value::object_id)
-            .map(|id| self.heap.root(id));
-        if let Some(Ok(root)) = &error_root {
-            graph.roots.push(*root);
-        }
+            .and_then(|error| error.value.object_id())
+            .map(|id| {
+                graph
+                    .roots
+                    .root_object(&mut self.heap, self.host_scheduling.as_ref(), id)
+            });
         self.module_graph = Some(graph);
         if let Some(Err(error)) = error_root {
-            return Err(error.into());
+            return Err(error);
         }
         result.map(|_| ())
     }
@@ -1629,147 +1953,177 @@ impl Vm {
     /// considered only after its direct siblings have had their turn.
     pub(super) fn settle_module_parents(
         &mut self,
-        completed: String,
-        modules: &HashMap<String, Bytecode>,
-        linked: &mut HashMap<String, LinkedModule>,
+        completed: &str,
+        modules: &ModuleRegistry,
+        linked: &mut ModuleRecords,
     ) -> Result<(), RuntimeError> {
-        let mut completed = std::collections::VecDeque::from([completed]);
+        let result = (|| {
+            self.synchronize_scheduling_usage()?;
+            let completed = module_notification_storage::NotificationQueue::singleton_copy(
+                completed,
+                self.host_scheduling.as_ref(),
+            )?;
+            self.settle_module_parents_owned(completed, modules, linked)
+        })();
+        self.reconcile_scheduling_ownership();
+        result
+    }
+
+    fn settle_module_parents_owned(
+        &mut self,
+        mut completed: module_notification_storage::NotificationQueue,
+        modules: &ModuleRegistry,
+        linked: &mut ModuleRecords,
+    ) -> Result<(), RuntimeError> {
         while let Some(child) = completed.pop_front() {
-            let parents = self.module_async_parents.remove(&child).unwrap_or_default();
-            for parent in parents {
+            let count = self
+                .module_async_parents
+                .get(child.as_str())
+                .map_or(0, Vec::len);
+            completed.reserve(count, self.host_scheduling.as_ref())?;
+            let mut parents = self.take_notification_parents(&child)?;
+            self.reclaim_module_dependency_storage();
+            self.synchronize_scheduling_usage()?;
+            for parent in parents.by_ref() {
                 let ready = self
                     .module_pending_dependencies
-                    .get_mut(&parent)
+                    .get_mut(parent.as_str())
                     .is_some_and(|dependencies| {
-                        dependencies.remove(&child);
+                        dependencies.remove(child.as_str());
                         dependencies.is_empty()
                     });
                 if !ready {
                     continue;
                 }
-                self.module_pending_dependencies.remove(&parent);
+                self.remove_module_dependency_parent(&parent);
+                self.synchronize_scheduling_usage()?;
                 let record = linked
-                    .get_mut(&parent)
+                    .get_mut(parent.as_str())
                     .expect("async parent remains linked");
                 record.evaluating = false;
                 record.suspended = false;
-                self.evaluate_module_record(&parent, modules, linked)?;
-                if linked.get(&parent).is_some_and(|record| record.evaluated) {
-                    self.settle_dynamic_import_waiters(&parent, linked)?;
-                    completed.push_back(parent);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Propagate an async module evaluation error through its static parents.
-    /// Dynamic imports observe rejection from each affected module, while the
-    /// surrounding promise checkpoint continues processing independent jobs.
-    pub(super) fn reject_module_and_parents(
-        &mut self,
-        module: String,
-        error: Value,
-        linked: &mut HashMap<String, LinkedModule>,
-    ) {
-        let mut rejected = std::collections::VecDeque::from([module]);
-        while let Some(module) = rejected.pop_front() {
-            self.reject_dynamic_import_waiters(&module, error.clone());
-            for parent in self
-                .module_async_parents
-                .remove(&module)
-                .unwrap_or_default()
-            {
-                self.module_pending_dependencies.remove(&parent);
-                let record = linked
-                    .get_mut(&parent)
-                    .expect("async parent remains linked");
-                if record.error.is_some() {
+                if let Err(error) = self.evaluate_module_record(&parent, modules, linked) {
+                    let retained = if error.is_catchable() {
+                        linked
+                            .get(parent.as_str())
+                            .and_then(|record| record.error.clone())
+                    } else {
+                        None
+                    };
+                    let Some(retained) = retained else {
+                        return Err(error);
+                    };
+                    // A language failure rejects this parent's waiters and
+                    // ancestors before processing the remaining ready siblings.
+                    self.reject_module_parents_from_name(parent, retained, linked)?;
                     continue;
                 }
+                if linked
+                    .get(parent.as_str())
+                    .is_some_and(|record| record.evaluated)
+                {
+                    self.settle_dynamic_import_waiters(&parent, linked)?;
+                    completed.push_prepared(parent, self.host_scheduling.as_ref())?;
+                }
+            }
+            drop(parents);
+        }
+        drop(completed);
+        self.reclaim_module_dependency_storage();
+        self.synchronize_scheduling_usage()
+    }
+
+    /// Propagate a module error in breadth-first order, preserving the ready
+    /// sibling and Promise-notification order of the completion path.
+    pub(super) fn reject_module_and_parents(
+        &mut self,
+        module: &str,
+        error: ModuleEvaluationError,
+        linked: &mut HashMap<String, LinkedModule>,
+    ) -> Result<(), RuntimeError> {
+        let result = (|| {
+            self.synchronize_scheduling_usage()?;
+            let rejected = module_notification_storage::NotificationQueue::singleton_copy(
+                module,
+                self.host_scheduling.as_ref(),
+            )?;
+            self.reject_module_parents_queue(rejected, error, linked)
+        })();
+        self.reconcile_scheduling_ownership();
+        result
+    }
+
+    fn reject_module_parents_from_name(
+        &mut self,
+        module: ModuleName,
+        error: ModuleEvaluationError,
+        linked: &mut HashMap<String, LinkedModule>,
+    ) -> Result<(), RuntimeError> {
+        let result = (|| {
+            self.synchronize_scheduling_usage()?;
+            let rejected = module_notification_storage::NotificationQueue::singleton_owned(
+                module,
+                self.host_scheduling.as_ref(),
+            )?;
+            self.reject_module_parents_queue(rejected, error, linked)
+        })();
+        self.reconcile_scheduling_ownership();
+        result
+    }
+
+    fn reject_module_parents_queue(
+        &mut self,
+        mut rejected: module_notification_storage::NotificationQueue,
+        error: ModuleEvaluationError,
+        linked: &mut HashMap<String, LinkedModule>,
+    ) -> Result<(), RuntimeError> {
+        while let Some(module) = rejected.pop_front() {
+            let count = self
+                .module_async_parents
+                .get(module.as_str())
+                .map_or(0, Vec::len);
+            rejected.reserve(count, self.host_scheduling.as_ref())?;
+            self.remove_module_dependency_parent(&module);
+            self.synchronize_scheduling_usage()?;
+            self.reject_dynamic_import_waiters(&module, error.clone())?;
+            // Waiter settlement may discover more work. Recheck the complete
+            // batch before detaching its owned reverse-row allocation.
+            let count = self
+                .module_async_parents
+                .get(module.as_str())
+                .map_or(0, Vec::len);
+            rejected.reserve(count, self.host_scheduling.as_ref())?;
+            let parents = self.take_notification_parents(&module)?;
+            self.reclaim_module_dependency_storage();
+            self.synchronize_scheduling_usage()?;
+            for parent in parents {
+                let already_rejected = linked
+                    .get(parent.as_str())
+                    .expect("async parent remains linked")
+                    .error
+                    .is_some();
+                if !already_rejected {
+                    self.keep_module_value_alive(&error.value)?;
+                }
+                self.remove_module_dependency_parent(&parent);
+                self.synchronize_scheduling_usage()?;
+                if already_rejected {
+                    continue;
+                }
+                let record = linked
+                    .get_mut(parent.as_str())
+                    .expect("async parent remains linked");
                 record.evaluating = false;
                 record.suspended = false;
                 record.evaluated = true;
                 record.completion = None;
                 record.error = Some(error.clone());
-                self.keep_module_value_alive(&error);
-                rejected.push_back(parent);
+                rejected.push_prepared(parent, self.host_scheduling.as_ref())?;
             }
         }
-    }
-
-    /// Resolves every waiting `import()` with its namespace, observing an
-    /// exported `then` through the same Promise resolution as an eager import.
-    pub(super) fn settle_dynamic_import_waiters(
-        &mut self,
-        module: &str,
-        linked: &mut HashMap<String, LinkedModule>,
-    ) -> Result<(), RuntimeError> {
-        // Importing an already suspended dependency registers a waiter without
-        // executing a new graph entry. Such a module need not have a namespace
-        // yet. Allocate it before removing any waiter, retaining both queues if
-        // construction refuses memory or root registration.
-        let namespace = if self.module_import_waiters.contains_key(module) {
-            let modules = self.module_registry.clone();
-            let mut roots = Vec::new();
-            let result = self.module_namespace(module, false, &modules, linked, &mut roots);
-            for root in roots {
-                self.release_root(root);
-            }
-            Some(result?)
-        } else {
-            None
-        };
-        // An `import.defer()` resolves once the last asynchronous dependency
-        // it was waiting for has finished.
-        let mut finished = Vec::new();
-        for waiter in &mut self.deferred_import_waiters {
-            waiter.pending.remove(module);
-        }
-        self.deferred_import_waiters.retain(|waiter| {
-            if waiter.pending.is_empty() {
-                finished.push((waiter.promise, waiter.namespace));
-                false
-            } else {
-                true
-            }
-        });
-        if let Some(namespace) = namespace {
-            let waiters = self
-                .module_import_waiters
-                .remove(module)
-                .expect("namespace construction cannot remove the retained import waiters");
-            finished.extend(waiters.into_iter().map(|promise| (promise, namespace)));
-        }
-        for (promise, namespace) in finished {
-            self.resolve_promise(promise, Value::Object(namespace))
-                .expect("completed import waiters retain initialized ordinary namespace exports or deferred namespaces without then; Promise resolution only queues callable exports");
-        }
-        Ok(())
-    }
-
-    /// Rejects every `import()` promise that waited for `module` with `error`.
-    pub(super) fn reject_dynamic_import_waiters(&mut self, module: &str, error: Value) {
-        let mut failed = Vec::new();
-        self.deferred_import_waiters.retain(|waiter| {
-            if waiter.pending.contains(module) {
-                failed.push(waiter.promise);
-                false
-            } else {
-                true
-            }
-        });
-        for promise in failed {
-            self.settle_promise(promise, PromiseStatus::Rejected(error.clone()))
-                .expect("a waiting import promise is one of this VM's");
-        }
-        let Some(waiters) = self.module_import_waiters.remove(module) else {
-            return;
-        };
-        for promise in waiters {
-            self.settle_promise(promise, PromiseStatus::Rejected(error.clone()))
-                .expect("a waiting import promise is one of this VM's");
-        }
+        drop(rejected);
+        self.reclaim_module_dependency_storage();
+        self.synchronize_scheduling_usage()
     }
 
     /// Registers a module frame on the Promise it awaits. A fulfilled input
@@ -1780,43 +2134,43 @@ impl Vm {
         continuation_state: ModuleContinuation,
         promise: ObjectId,
     ) -> Result<(), RuntimeError> {
+        let result = self.suspend_module_await_inner(continuation_state, promise);
+        if result.is_err() {
+            // The rejected frame has already dropped its execution leases.
+            // Publish those refunds for other realms even after terminal failure.
+            self.reconcile_scheduling_ownership();
+        }
+        result
+    }
+
+    fn suspend_module_await_inner(
+        &mut self,
+        continuation_state: ModuleContinuation,
+        promise: ObjectId,
+    ) -> Result<(), RuntimeError> {
         // Validate before publishing a frame or consuming its serial.
-        let status = self
-            .promises
-            .get(&promise)
-            .ok_or(RuntimeError::TypeError("invalid await Promise".into()))?
-            .status
-            .clone_for_await();
+        if !self.promises.contains_key(&promise) {
+            return Err(RuntimeError::TypeError("invalid await Promise".into()));
+        }
         let continuation = self.next_module_continuation;
-        self.next_module_continuation = self
+        let next = self
             .next_module_continuation
             .checked_add(1)
             .ok_or(RuntimeError::InstructionLimit)?;
+        let work = self.prepare_continuation_await(
+            promise,
+            AwaitContinuation::Module { continuation },
+            continuation_state.scheduling_payload_bytes(),
+        )?;
+        let growth = promise_queue_storage::PreparedMap::for_insert(
+            &self.module_continuations,
+            self.host_scheduling.as_ref(),
+        )?;
+        growth.commit(&mut self.module_continuations);
+        self.next_module_continuation = next;
         self.module_continuations
             .insert(continuation, continuation_state);
-        match status {
-            PromiseAwaitStatus::Pending => self
-                .promises
-                .get_mut(&promise)
-                .expect("checked await Promise exists")
-                .reactions
-                .push(PromiseReaction::ModuleAwait { continuation }),
-            PromiseAwaitStatus::Fulfilled(value) => {
-                self.promise_jobs.push_back(PromiseJob::ModuleAwait {
-                    continuation,
-                    value,
-                    fulfilled: true,
-                });
-            }
-            PromiseAwaitStatus::Rejected(value) => {
-                self.promise_jobs.push_back(PromiseJob::ModuleAwait {
-                    continuation,
-                    value,
-                    fulfilled: false,
-                });
-            }
-        }
-        Ok(())
+        work.publish_and_handle(self, promise)
     }
 
     /// Registers an ordinary async-function frame on the Promise it awaits
@@ -1838,43 +2192,41 @@ impl Vm {
         continuation_state: AsyncContinuation,
         promise: ObjectId,
     ) -> Result<(), RuntimeError> {
+        let result = self.suspend_async_frame_inner(continuation_state, promise);
+        if result.is_err() {
+            self.reconcile_scheduling_ownership();
+        }
+        result
+    }
+
+    fn suspend_async_frame_inner(
+        &mut self,
+        continuation_state: AsyncContinuation,
+        promise: ObjectId,
+    ) -> Result<(), RuntimeError> {
         // Validate before publishing a frame or consuming its serial.
-        let status = self
-            .promises
-            .get(&promise)
-            .ok_or(RuntimeError::TypeError("invalid await Promise".into()))?
-            .status
-            .clone_for_await();
+        if !self.promises.contains_key(&promise) {
+            return Err(RuntimeError::TypeError("invalid await Promise".into()));
+        }
         let continuation = self.next_async_continuation;
-        self.next_async_continuation = self
+        let next = self
             .next_async_continuation
             .checked_add(1)
             .ok_or(RuntimeError::InstructionLimit)?;
+        let work = self.prepare_continuation_await(
+            promise,
+            AwaitContinuation::Async { continuation },
+            continuation_state.scheduling_payload_bytes(),
+        )?;
+        let growth = promise_queue_storage::PreparedMap::for_insert(
+            &self.async_continuations,
+            self.host_scheduling.as_ref(),
+        )?;
+        growth.commit(&mut self.async_continuations);
+        self.next_async_continuation = next;
         self.async_continuations
             .insert(continuation, continuation_state);
-        match status {
-            PromiseAwaitStatus::Pending => self
-                .promises
-                .get_mut(&promise)
-                .expect("checked await Promise exists")
-                .reactions
-                .push(PromiseReaction::AsyncAwait { continuation }),
-            PromiseAwaitStatus::Fulfilled(value) => {
-                self.promise_jobs.push_back(PromiseJob::AsyncAwait {
-                    continuation,
-                    value,
-                    fulfilled: true,
-                });
-            }
-            PromiseAwaitStatus::Rejected(value) => {
-                self.promise_jobs.push_back(PromiseJob::AsyncAwait {
-                    continuation,
-                    value,
-                    fulfilled: false,
-                });
-            }
-        }
-        Ok(())
+        work.publish_and_handle(self, promise)
     }
 
     /// Continues a suspended ordinary async function in its own Promise job
@@ -1887,13 +2239,28 @@ impl Vm {
         value: Value,
         fulfilled: bool,
     ) -> Result<(), RuntimeError> {
+        // Reserve while the stored continuation still owns its frame. A
+        // refusal must not consume its only resumption owner.
+        let state = self
+            .async_continuations
+            .get(&continuation)
+            .expect("an await reaction names a stored continuation");
+        let additional = usize::from(state.generator.is_some())
+            + 1
+            + Self::suspended_execution_references(&state.execution).count()
+            + state.iterators.iter().filter_map(Value::object_id).count();
+        self.prepare_async_frame_root_slots(additional)?;
         // A reaction names the continuation of the await it was made for, and
         // fires once.
         let continuation = self
             .async_continuations
             .remove(&continuation)
             .expect("an await reaction names a stored continuation");
+        if self.async_continuations.is_empty() {
+            self.async_continuations.release_empty();
+        }
         let AsyncContinuation {
+            gc_live: _,
             generator,
             target,
             code,
@@ -1903,7 +2270,9 @@ impl Vm {
             handlers,
             call_depth,
         } = continuation;
+        let resume_epoch = self.throw_epoch;
         let root_base = self.async_frame_roots.len();
+        // All of these slots were admitted before removing the continuation.
         self.async_frame_roots.extend(generator);
         self.async_frame_roots.push(target);
         self.async_frame_roots
@@ -1917,9 +2286,13 @@ impl Vm {
                     fulfilled,
                 );
             }
-            let mut ambient = self.suspend_module_execution();
-            self.async_frame_roots
-                .extend(Self::suspended_execution_references(&ambient));
+            let ambient = self.suspend_module_execution();
+            if let Err(error) =
+                self.extend_async_frame_roots(Self::suspended_execution_references(&ambient))
+            {
+                self.restore_module_execution(ambient);
+                return Err(error);
+            }
             let ambient_call_depth = std::mem::replace(&mut self.call_depth, call_depth);
             self.restore_module_execution(execution);
             let outcome = if fulfilled {
@@ -1945,7 +2318,6 @@ impl Vm {
             let outcome = straight_line_exit(outcome, "yield requires an async generator function");
             let result = match outcome {
                 Ok(StraightLineExit::Return(value)) => {
-                    ambient.templates.extend(self.templates.clone());
                     self.restore_module_execution(ambient);
                     self.call_depth = ambient_call_depth;
                     self.resolve_promise(target, value)
@@ -1956,8 +2328,8 @@ impl Vm {
                     handlers,
                 }) => {
                     let execution = self.suspend_module_execution();
-                    ambient.templates.extend(execution.templates.clone());
                     let state = AsyncContinuation {
+                        gc_live: false,
                         generator,
                         target,
                         code,
@@ -1981,15 +2353,15 @@ impl Vm {
                         self.stack.push(value.clone());
                     }
                     self.stack.extend(iterators.iter().cloned());
-                    for record in iterators.into_iter().rev() {
-                        let _ = self.iterator_close(&record);
+                    while let Some(record) = iterators.pop() {
+                        self.iterator_close_preserving_throw(&record);
                     }
                     self.stack.truncate(base);
-                    ambient.templates.extend(self.templates.clone());
                     self.restore_module_execution(ambient);
                     self.call_depth = ambient_call_depth;
+                    let origin = self.caught_rejection_origin(resume_epoch);
                     let error = self.error_value(error)?;
-                    self.settle_promise(target, PromiseStatus::Rejected(error))
+                    self.reject_promise_with_origin(target, error, origin)
                 }
             };
             result
@@ -2006,24 +2378,29 @@ impl Vm {
         &mut self,
         generator: ObjectId,
         target: ObjectId,
-        code: Rc<Bytecode>,
+        code: SharedBytecode,
         pc: usize,
         execution: SuspendedModuleExecution,
-        mut iterators: Vec<Value>,
-        handlers: Vec<HandlerFrame>,
+        mut iterators: IteratorRecords,
+        handlers: HandlerRecords,
         call_depth: usize,
         value: Value,
         fulfilled: bool,
     ) -> Result<(), RuntimeError> {
         let mut ambient = Some(self.suspend_module_execution());
-        self.async_frame_roots
-            .extend(Self::suspended_execution_references(
-                ambient
-                    .as_ref()
-                    .expect("the async job's displaced frame is present"),
-            ));
+        if let Err(error) = self.extend_async_frame_roots(Self::suspended_execution_references(
+            ambient
+                .as_ref()
+                .expect("the async job's displaced frame is present"),
+        )) {
+            self.restore_module_execution(
+                ambient.take().expect("the ambient frame is still staged"),
+            );
+            return Err(error);
+        }
         let ambient_call_depth = std::mem::replace(&mut self.call_depth, call_depth);
         self.restore_module_execution(execution);
+        let resume_epoch = self.throw_epoch;
         let result = (|| {
             let outcome = if fulfilled {
                 self.interpret(
@@ -2050,10 +2427,9 @@ impl Vm {
                     self.heap
                         .set_generator_state(generator, GeneratorState::Done)
                         .expect("the resumed async frame retains its generator; Done cannot grow");
-                    let mut ambient = ambient
+                    let ambient = ambient
                         .take()
                         .expect("each async generator turn restores its displaced frame once");
-                    ambient.templates.extend(self.templates.clone());
                     self.restore_module_execution(ambient);
                     self.call_depth = ambient_call_depth;
                     let result = self.iterator_result(value, true)?;
@@ -2065,7 +2441,14 @@ impl Vm {
                     iterators,
                     handlers,
                 }) => {
-                    let stack = std::mem::take(&mut self.stack);
+                    let mut storage =
+                        self.prepare_suspension_storage(0, true).inspect_err(|_| {
+                            let _ = self
+                                .heap
+                                .set_generator_state(generator, GeneratorState::Done);
+                        })?;
+                    let stack = storage.take_stack(self);
+                    let pending = storage.take_pending(self);
                     let async_delegate = code
                         .async_yield_delegates
                         .iter()
@@ -2079,43 +2462,34 @@ impl Vm {
                             })
                         });
                     let state = GeneratorState::Suspended {
+                        disposables: std::mem::take(&mut self.disposables).into_vec(),
+                        dispose_marks: std::mem::take(&mut self.dispose_marks).into_vec(),
                         code,
                         pc,
                         stack,
                         bindings: std::mem::take(&mut self.bindings),
-                        cells: std::mem::take(&mut self.cells).into_iter().collect(),
+                        cells: std::mem::take(&mut self.cells),
                         this: std::mem::replace(&mut self.this, Value::Undefined),
                         args: std::mem::take(&mut self.arguments),
                         completion: std::mem::replace(&mut self.completion, Value::Undefined),
                         completion_empty: std::mem::replace(&mut self.completion_empty, true),
                         active_scopes: std::mem::take(&mut self.active_scopes),
-                        iterators,
-                        handlers,
-                        pending_completions: std::mem::take(&mut self.pending_completions)
-                            .into_iter()
-                            .map(|completion| {
-                                completion.into_generator_pending().expect(
-                                    "only catchable completions can survive a generator yield",
-                                )
-                            })
-                            .collect(),
+                        iterators: iterators.into_vec(),
+                        handlers: handlers.into_vec(),
+                        pending_completions: pending,
                         completion_saves: std::mem::take(&mut self.completion_saves),
                         async_delegate,
                         delegate: None,
-                        dynamic_bindings: std::mem::take(&mut self.dynamic_eval_bindings)
-                            .into_iter()
-                            .map(|(name, binding)| (name, binding.cell, binding.shadowed_cells))
-                            .collect(),
+                        dynamic_bindings: std::mem::take(&mut self.dynamic_eval_bindings),
                         home: std::mem::take(&mut self.home_object),
                         callee: std::mem::replace(&mut self.callee, Value::Undefined),
                         with_objects: std::mem::take(&mut self.with_objects),
                     };
-                    self.async_frame_roots.extend(value.object_id());
-                    self.with_roots(|heap| heap.set_generator_state(generator, state))?;
-                    let mut ambient = ambient
+                    self.extend_async_frame_roots(value.object_id().into_iter())?;
+                    storage.into_generator(self, state).store(self, generator)?;
+                    let ambient = ambient
                         .take()
                         .expect("each async generator turn restores its displaced frame once");
-                    ambient.templates.extend(self.templates.clone());
                     self.restore_module_execution(ambient);
                     self.call_depth = ambient_call_depth;
                     let result = self.iterator_result(value, false)?;
@@ -2127,11 +2501,11 @@ impl Vm {
                     handlers,
                 }) => {
                     let execution = self.suspend_module_execution();
-                    let mut ambient = ambient
+                    let ambient = ambient
                         .take()
                         .expect("each async generator turn restores its displaced frame once");
-                    ambient.templates.extend(execution.templates.clone());
                     let state = AsyncContinuation {
+                        gc_live: false,
                         generator: Some(generator),
                         target,
                         code,
@@ -2152,44 +2526,66 @@ impl Vm {
                         self.stack.push(value.clone());
                     }
                     self.stack.extend(iterators.iter().cloned());
-                    for record in iterators.into_iter().rev() {
-                        let _ = self.iterator_close(&record);
+                    while let Some(record) = iterators.pop() {
+                        self.iterator_close_preserving_throw(&record);
                     }
                     self.stack.truncate(base);
                     self.heap
                         .set_generator_state(generator, GeneratorState::Done)
                         .expect("the resumed async frame retains its generator; Done cannot grow");
-                    let mut ambient = ambient
+                    let ambient = ambient
                         .take()
                         .expect("each async generator turn restores its displaced frame once");
-                    ambient.templates.extend(self.templates.clone());
                     self.restore_module_execution(ambient);
                     self.call_depth = ambient_call_depth;
+                    let origin = self.caught_rejection_origin(resume_epoch);
                     let value = self.error_value(error)?;
-                    self.complete_async_generator_request(
-                        generator,
-                        target,
-                        PromiseStatus::Rejected(value),
-                    ).expect("the resumed async generator owns this retained FIFO head and tracked promise; rejection only removes its queue entry");
+                    self.with_rejection_origin(Some(origin), |vm| {
+                        vm.complete_async_generator_request(
+                            generator,
+                            target,
+                            PromiseStatus::Rejected(value),
+                        )
+                    })?;
                     self.resume_async_generator_next(generator)
                 }
             }
         })();
         // A failed frame store or iterator-result allocation must restore the
         // caller just as a successful turn does.
-        if let Some(mut ambient) = ambient {
-            ambient.templates.extend(self.templates.clone());
+        if let Some(ambient) = ambient {
             self.restore_module_execution(ambient);
             self.call_depth = ambient_call_depth;
         }
         result
     }
 
-    pub(super) fn enter_module_record(&mut self, code: &Bytecode, cells: HashMap<usize, ObjectId>) {
+    #[cfg(any(test, coverage))]
+    pub(super) fn enter_module_record(
+        &mut self,
+        code: &Bytecode,
+        cells: &mut crate::slot_map::CellMap,
+    ) -> Result<(), RuntimeError> {
+        self.enter_module_record_storage(code, cells, None)
+    }
+
+    fn enter_module_record_storage(
+        &mut self,
+        code: &Bytecode,
+        cells: &mut crate::slot_map::CellMap,
+        cells_charge: Option<&mut execution_payload::ExecutionPayloadCharge>,
+    ) -> Result<(), RuntimeError> {
+        let mut prepared = self.prepare_frame_bindings(code, FrameBindingKind::Script)?;
+        let (bindings, metadata, _) = prepared.take_parts();
         self.stack.clear();
-        self.bindings = vec![None; code.bindings.len()];
-        self.binding_metadata = code.bindings.clone();
-        self.cells = cells;
+        self.bindings = bindings;
+        self.binding_metadata = metadata;
+        self.cells = std::mem::take(cells);
+        if let Some(charge) = cells_charge {
+            charge.resize(0);
+        }
+
+        drop(prepared);
         self.completion = Value::Undefined;
         self.completion_empty = true;
         self.active_scopes.clear();
@@ -2199,25 +2595,56 @@ impl Vm {
         self.strict = true;
         self.this = Value::Undefined;
         self.top_level_module = true;
+        Ok(())
     }
 
+    #[cfg(any(test, coverage))]
     pub(super) fn initialize_module_record(
         &mut self,
         name: &str,
         code: &Bytecode,
-        cells: &mut HashMap<usize, ObjectId>,
+        cells: &mut crate::slot_map::CellMap,
+    ) -> Result<(), RuntimeError> {
+        let result = self.initialize_module_record_inner(name, code, cells, None);
+        self.reconcile_scheduling_ownership();
+        result
+    }
+
+    fn initialize_linked_module_record(
+        &mut self,
+        name: &str,
+        code: &Bytecode,
+        record: &mut LinkedModule,
+    ) -> Result<(), RuntimeError> {
+        let result = self.initialize_module_record_inner(
+            name,
+            code,
+            &mut record.cells,
+            Some(&mut record.cells_charge),
+        );
+        self.reconcile_scheduling_ownership();
+        result
+    }
+
+    fn initialize_module_record_inner(
+        &mut self,
+        name: &str,
+        code: &Bytecode,
+        cells: &mut crate::slot_map::CellMap,
+        mut cells_charge: Option<&mut execution_payload::ExecutionPayloadCharge>,
     ) -> Result<(), RuntimeError> {
         // Only a module compiled as one gets here, and it has an entry.
         let entry = code
             .module_evaluate_entry
             .expect("a module has an evaluation entry") as usize;
-        self.enter_module_record(code, std::mem::take(cells));
-        let mut iterators = Vec::new();
+        let mut previous_module = self.prepare_module_name(name)?;
+        self.enter_module_record_storage(code, cells, cells_charge.as_deref_mut())?;
+        let mut iterators = self.iterator_records(Vec::new());
         // The declaration prefix instantiates the module's hoisted functions;
         // each records the module it is created in (its [[ScriptOrModule]]),
         // which `import.meta` and `import()` inside it resolve against no
         // matter which module later calls it.
-        let previous_module = self.active_module_name.replace(name.to_string());
+        previous_module.swap_into(self);
         let result = self.interpret(
             code,
             &mut iterators,
@@ -2226,8 +2653,15 @@ impl Vm {
             Some(InterpreterSuspensionPoint::Offset(entry)),
             None,
         );
-        self.active_module_name = previous_module;
+        previous_module.restore(self);
         *cells = std::mem::take(&mut self.cells);
+        if let Some(charge) = cells_charge {
+            charge.resize(if charge.enabled() {
+                host_scheduling::map_slots(cells)
+            } else {
+                0
+            });
+        }
         self.stack.clear();
         self.active_scopes.clear();
         self.active_scope_slots.clear();
@@ -2241,43 +2675,22 @@ impl Vm {
         from: &str,
         goal: &str,
         modules: &HashMap<String, Bytecode>,
-        visited: &mut HashSet<String>,
+        scope: Option<&SchedulingScope>,
     ) -> Result<bool, RuntimeError> {
-        if from == goal {
-            return Ok(true);
-        }
-        if !visited.insert(from.to_string()) {
-            return Ok(false);
-        }
-        let code = modules.get(from).ok_or_else(|| {
-            RuntimeError::ModuleResolution(format!("module {from} was not linked"))
-        })?;
-        for request in &code.module_requests {
-            // A deferred request is not an edge of the evaluation DFS (its
-            // module only runs when a namespace of it is observed), so it can
-            // never put two modules into one dependency cycle.
-            if request.deferred {
-                continue;
-            }
-            let target =
-                Self::resolve_module_target(from, &request.module_request, request.module_type)?;
-            if Self::module_reaches(&target, goal, modules, visited)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        ModuleQueries::new(modules, scope)?.reaches(from, goal)
     }
 
     /// InnerModuleEvaluation attaches an importer to a suspended dependency's
     /// cycle root, not necessarily the particular module that appeared in
     /// the import declaration.  Without this distinction an outside importer
     /// can resume between a cycle leaf and its root's own top-level await.
-    pub(super) fn async_dependency_root(
-        &self,
-        dependency: &str,
+    pub(super) fn async_dependency_root<'a>(
+        &'a self,
+        dependency: &'a str,
         modules: &HashMap<String, Bytecode>,
         linked: &HashMap<String, LinkedModule>,
-    ) -> Result<String, RuntimeError> {
+    ) -> Result<&'a str, RuntimeError> {
+        let mut queries = ModuleQueries::new(modules, self.host_scheduling.as_ref())?;
         for candidate in self
             .module_async_parents
             .get(dependency)
@@ -2287,207 +2700,378 @@ impl Vm {
             if linked
                 .get(candidate)
                 .is_some_and(|record| record.evaluating || record.suspended)
-                && Self::module_reaches(dependency, candidate, modules, &mut HashSet::new())?
+                && queries.reaches(dependency, candidate)?
             {
-                return Ok(candidate.clone());
+                return Ok(candidate.as_str());
             }
         }
-        Ok(dependency.to_string())
+        Ok(dependency)
     }
 
     pub(super) fn evaluate_module_record(
         &mut self,
         name: &str,
-        modules: &HashMap<String, Bytecode>,
-        linked: &mut HashMap<String, LinkedModule>,
+        modules: &ModuleRegistry,
+        linked: &mut ModuleRecords,
     ) -> Result<Value, RuntimeError> {
-        // Loading the requested modules checked that every module of the graph
-        // exists, and linking made a record for each.
+        #[cfg(test)]
+        let _call = evaluation_stack_tests::CallProbe::enter();
+        if let Some(result) = self.cached_module_evaluation(name, linked) {
+            return result;
+        }
+        self.synchronize_scheduling_usage()?;
+        let mut frames = module_walk_storage::Storage::default();
+        frames.reserve(1, self.host_scheduling.as_ref())?;
+        let root = EvaluationFrame::new(name, modules, self.throw_epoch);
+        linked
+            .get_mut(root.name)
+            .expect("every module is linked")
+            .evaluating = true;
+        frames.data.push(root);
+        loop {
+            let result = match self.advance_module_evaluation(&mut frames, modules, linked) {
+                Ok(EvaluationStep::Dependency(target)) => {
+                    match self.push_module_dependency(target, modules, linked, &mut frames) {
+                        Ok(()) => continue,
+                        Err(error) => Err(error),
+                    }
+                }
+                Ok(EvaluationStep::Body) => {
+                    let frame = frames.data.last().unwrap();
+                    self.evaluate_module_body(frame.name, &frame.code, linked)
+                }
+                Ok(EvaluationStep::Suspend) => {
+                    let frame = frames.data.last_mut().unwrap();
+                    let pending = std::mem::take(&mut frame.pending);
+                    self.register_async_module_dependencies(frame.name, pending.into_unleased())
+                        .map(|()| {
+                            linked
+                                .get_mut(frame.name)
+                                .expect("every module is linked")
+                                .suspended = true;
+                            Value::Undefined
+                        })
+                }
+                Err(error) => Err(error),
+            };
+            let mut result = result;
+            loop {
+                let frame = frames
+                    .data
+                    .pop()
+                    .expect("completion has an active module frame");
+                let name = frame.name;
+                let epoch = frame.epoch;
+                // Request iterators, target names and pending lists release
+                // their independent owners before completion/error retention.
+                drop(frame);
+                result = self.finish_module_evaluation(name, epoch, result, linked);
+                if frames.data.is_empty() {
+                    return result;
+                }
+                if result.is_ok() {
+                    break;
+                }
+                // A dependency's abrupt completion finishes every active
+                // importer in DFS order without growing the native call stack.
+            }
+        }
+    }
+
+    fn cached_module_evaluation(
+        &mut self,
+        name: &str,
+        linked: &ModuleRecords,
+    ) -> Option<Result<Value, RuntimeError>> {
         let record = linked
             .get(name)
             .expect("every module of the graph is linked");
         if let Some(error) = &record.error {
-            return Err(RuntimeError::Thrown(error.clone()));
+            let error = error.clone();
+            Some(Err(self.propagate_module_error(error)))
+        } else if record.evaluated || record.evaluating {
+            Some(Ok(Value::Undefined))
+        } else {
+            None
         }
-        if record.evaluated || record.evaluating {
-            return Ok(Value::Undefined);
-        }
-        linked
-            .get_mut(name)
-            .expect("checked module record exists")
-            .evaluating = true;
-        let result = (|| {
-            let code = modules.get(name).expect("linked module has bytecode");
-            let mut pending_dependencies = Vec::new();
-            for request in &code.module_requests {
-                // Loading the requested modules resolved every request.
-                let target =
-                    Self::resolve_module_target(name, &request.module_request, request.module_type)
-                        .expect("every request of the graph resolves");
-                // A deferred request contributes only the asynchronous part of
-                // its graph; an eager one contributes the module itself.
-                let evaluation_list = if request.deferred {
-                    Self::gather_async_dependencies(&target, modules, linked, &mut HashSet::new())
-                        .expect("every request of the graph resolves")
-                } else {
-                    vec![target]
-                };
-                for target in evaluation_list {
-                    self.evaluate_module_record(&target, modules, linked)?;
-                    if linked.get(&target).is_some_and(|record| record.suspended) {
-                        // `target` is part of the graph, whose requests all
-                        // resolve.
-                        pending_dependencies.push(
-                            self.async_dependency_root(&target, modules, linked)
-                                .expect("every request of the graph resolves"),
-                        );
-                    }
-                }
-            }
-            if !pending_dependencies.is_empty() {
-                let dependencies = self
-                    .module_pending_dependencies
-                    .entry(name.to_string())
-                    .or_default();
-                for dependency in pending_dependencies {
-                    if dependencies.insert(dependency.clone()) {
-                        self.module_async_parents
-                            .entry(dependency)
-                            .or_default()
-                            .push(name.to_string());
-                    }
-                }
-                linked
-                    .get_mut(name)
-                    .expect("checked module record exists")
-                    .suspended = true;
-                return Ok(Value::Undefined);
-            }
-            // Linking already instantiated this module's declarations.
-            let entry = code
-                .module_evaluate_entry
-                .expect("a linked module has an evaluation entry") as usize;
-            let cells = std::mem::take(
-                &mut linked
-                    .get_mut(name)
-                    .expect("checked module record exists")
-                    .cells,
-            );
-            self.enter_module_record(code, cells);
-            // A sibling Source Text Module runs in a fresh execution context.
-            // A suspended async dependency deliberately leaves its displaced
-            // frame with zero ambient fuel, which must not exhaust this
-            // independent module before its first instruction.
-            self.remaining_instructions = self.config.instruction_budget;
-            self.active_scopes.push(0);
-            self.active_scope_slots
-                .push(code.scopes.first().cloned().unwrap_or_default());
-            let mut iterators = Vec::new();
-            let previous_module = self.active_module_name.replace(name.to_string());
-            // Park the graph's records where user code can reach them: a
-            // deferred namespace observed by this module (or a module it
-            // triggers) evaluates other modules of the same graph.
-            self.evaluating_linked = Some(std::mem::take(linked));
-            let suspension = self
-                .debugger_module_pause_request
-                .as_ref()
-                .filter(|request| request.entry == name)
-                .map(|request| InterpreterSuspensionPoint::Offset(request.target));
-            let outcome = self.interpret(code, &mut iterators, entry, None, suspension, None);
-            *linked = self
-                .evaluating_linked
-                .take()
-                .expect("module records are restored after the module body ran");
-            match ModuleRun::classify(outcome) {
-                ModuleRun::Completed(Ok(StraightLineExit::Return(value))) => {
-                    self.active_module_name = previous_module;
-                    let cells = std::mem::take(&mut self.cells);
-                    let record = linked.get_mut(name).expect("checked module record exists");
-                    record.cells = cells;
-                    record.completion = Some(value.clone());
-                    Ok(value)
-                }
-                ModuleRun::Completed(Ok(StraightLineExit::Await {
-                    promise,
-                    pc,
-                    handlers,
-                })) => {
-                    // Move the realm frame out before another sibling module
-                    // evaluates. The continuation is attached to the Await
-                    // promise and resumes in its own Promise job turn.
-                    let execution = self.suspend_module_execution();
-                    self.active_module_name = previous_module;
-                    let record = linked.get_mut(name).expect("checked module record exists");
-                    record.cells = execution.cells.clone();
-                    record.suspended = true;
-                    self.suspend_module_await(
-                        ModuleContinuation {
-                            module: name.to_string(),
-                            code: code.clone(),
-                            pc,
-                            execution,
-                            iterators,
-                            handlers,
-                        },
-                        promise,
+    }
+
+    fn advance_module_evaluation(
+        &mut self,
+        frames: &mut module_walk_storage::Storage<EvaluationFrame<'_>>,
+        modules: &ModuleRegistry,
+        linked: &ModuleRecords,
+    ) -> Result<EvaluationStep, RuntimeError> {
+        loop {
+            let frame = frames
+                .data
+                .last_mut()
+                .expect("module evaluation has a frame");
+            if let Some(target) = frame.waiting.take() {
+                if linked
+                    .get(target.as_str())
+                    .is_some_and(|record| record.suspended)
+                {
+                    frame.pending.push_copy(
+                        self.async_dependency_root(&target, modules, linked)?,
+                        self.host_scheduling.as_ref(),
                     )?;
-                    Ok(Value::Undefined)
                 }
-                ModuleRun::Paused {
-                    pc,
-                    iterators,
-                    handlers,
-                } => {
-                    let execution = self.suspend_module_execution();
-                    let record = linked.get_mut(name).expect("checked module record exists");
-                    record.cells = execution.cells.clone();
-                    record.suspended = true;
-                    self.active_module_name = previous_module.clone();
-                    self.debugger_module_continuation = Some(ModuleDebuggerContinuation {
-                        module: name.to_string(),
+            }
+            if let Some(targets) = &mut frame.targets {
+                if let Some(target) = targets.next() {
+                    return Ok(EvaluationStep::Dependency(target));
+                }
+                frame.targets = None;
+            }
+            if let Some(request) = frame.code.module_requests.get(frame.next_request) {
+                frame.next_request += 1;
+                let target = ModuleName::resolve(
+                    frame.name,
+                    &request.module_request,
+                    request.module_type,
+                    self.host_scheduling.as_ref(),
+                )?;
+                let targets = if request.deferred {
+                    Self::gather_async_dependency_names(
+                        &target,
+                        modules,
+                        linked,
+                        self.host_scheduling.as_ref(),
+                    )?
+                } else {
+                    ModuleNames::singleton(target, self.host_scheduling.as_ref())?
+                };
+                frame.targets = Some(targets.into_iter());
+                continue;
+            }
+            return Ok(if frame.pending.is_empty() {
+                EvaluationStep::Body
+            } else {
+                EvaluationStep::Suspend
+            });
+        }
+    }
+
+    fn push_module_dependency<'a>(
+        &mut self,
+        target: ModuleName,
+        modules: &'a ModuleRegistry,
+        linked: &mut ModuleRecords,
+        frames: &mut module_walk_storage::Storage<EvaluationFrame<'a>>,
+    ) -> Result<(), RuntimeError> {
+        if let Some(result) = self.cached_module_evaluation(&target, linked) {
+            result?;
+            frames.data.last_mut().unwrap().waiting = Some(target);
+            return Ok(());
+        }
+        self.synchronize_scheduling_usage()?;
+        frames.reserve(1, self.host_scheduling.as_ref())?;
+        let child = EvaluationFrame::new(&target, modules, self.throw_epoch);
+        frames.data.last_mut().unwrap().waiting = Some(target);
+        linked
+            .get_mut(child.name)
+            .expect("every module is linked")
+            .evaluating = true;
+        frames.data.push(child);
+        Ok(())
+    }
+
+    fn evaluate_module_body(
+        &mut self,
+        name: &str,
+        code: &ModuleCode,
+        linked: &mut ModuleRecords,
+    ) -> Result<Value, RuntimeError> {
+        // Linking already instantiated this module's declarations.
+        let entry = code
+            .module_evaluate_entry
+            .expect("a linked module has an evaluation entry") as usize;
+        let mut previous_module = self.prepare_module_name(name)?;
+        let record = linked.get_mut(name).expect("checked module record exists");
+        self.enter_module_record_storage(code, &mut record.cells, Some(&mut record.cells_charge))?;
+        // A sibling Source Text Module runs in a fresh execution context.
+        // A suspended async dependency deliberately leaves its displaced
+        // frame with zero ambient fuel, which must not exhaust this
+        // independent module before its first instruction.
+        self.remaining_instructions = self.config.instruction_budget;
+        self.enter_scope(code, 0)?;
+        let mut iterators = self.iterator_records(Vec::new());
+        previous_module.swap_into(self);
+        // Park the graph's records where user code can reach them: a
+        // deferred namespace observed by this module (or a module it
+        // triggers) evaluates other modules of the same graph.
+        self.evaluating_linked = Some(std::mem::take(linked));
+        let suspension = self
+            .debugger_module_pause_request
+            .as_ref()
+            .filter(|request| &*request.entry == name)
+            .map(|request| InterpreterSuspensionPoint::Offset(request.target));
+        let outcome = self.interpret(code, &mut iterators, entry, None, suspension, None);
+        *linked = self
+            .evaluating_linked
+            .take()
+            .expect("module records are restored after the module body ran");
+        let (outcome, mut prepared_cells) = self.stage_module_exit_cells(outcome);
+        match ModuleRun::classify(outcome) {
+            ModuleRun::Completed(Ok(StraightLineExit::Return(value))) => {
+                previous_module.restore(self);
+                let cells = std::mem::take(&mut self.cells);
+                let record = linked.get_mut(name).expect("checked module record exists");
+                record.cells = cells;
+                record.refresh_cells_charge();
+                let completion = self.retain_module_completion(&value)?;
+                self.keep_module_value_alive(&value)?;
+                record.completion = Some(completion);
+                Ok(value)
+            }
+            ModuleRun::Completed(Ok(StraightLineExit::Await {
+                promise,
+                pc,
+                handlers,
+            })) => {
+                // Move the realm frame out before another sibling module
+                // evaluates. The continuation is attached to the Await
+                // promise and resumes in its own Promise job turn.
+                let (module, module_charge) = match self.prepare_module_frame_name(name) {
+                    Ok(prepared) => prepared,
+                    Err(error) => {
+                        previous_module.restore(self);
+                        linked
+                            .get_mut(name)
+                            .expect("checked module record exists")
+                            .cells = std::mem::take(&mut self.cells);
+                        linked
+                            .get_mut(name)
+                            .expect("checked module record exists")
+                            .refresh_cells_charge();
+                        return Err(error);
+                    }
+                };
+                let execution = self.suspend_module_execution();
+                previous_module.restore(self);
+                let record = linked.get_mut(name).expect("checked module record exists");
+                prepared_cells
+                    .take()
+                    .expect("suspension cell table was admitted")
+                    .install(record);
+                record.suspended = true;
+                self.suspend_module_await(
+                    ModuleContinuation {
+                        gc_live: false,
+                        module,
+                        module_charge,
                         code: code.clone(),
                         pc,
                         execution,
                         iterators,
                         handlers,
-                        previous_module,
-                    });
-                    Ok(Value::Undefined)
-                }
-                ModuleRun::Completed(Err(error)) => {
-                    self.active_module_name = previous_module;
-                    let cells = std::mem::take(&mut self.cells);
-                    let record = linked.get_mut(name).expect("checked module record exists");
-                    record.cells = cells;
-                    Err(error)
-                }
+                    },
+                    promise,
+                )?;
+                Ok(Value::Undefined)
             }
-        })();
-        // Evaluate() records an abrupt completion as the module's
-        // [[EvaluationError]]: every module on the DFS stack finishes
-        // `evaluated` with that same error, which later importers, deferred
-        // namespace triggers and dynamic imports all observe unchanged.
-        // Errors raised by the engine itself become one JavaScript value here
-        // so that identity survives the propagation to the importers.
-        let result = match result {
-            Err(
-                error @ (RuntimeError::Thrown(_)
-                | RuntimeError::TypeError(_)
-                | RuntimeError::ReferenceError(_)
-                | RuntimeError::RangeError(_)
-                | RuntimeError::SyntaxError(_)),
-            ) if !linked.get(name).is_some_and(|record| record.suspended) => {
+            ModuleRun::Paused {
+                pc,
+                mut iterators,
+                mut handlers,
+            } => {
+                let (module, mut module_charge, storage) = match self
+                    .prepare_module_frame_name(name)
+                    .and_then(|(module, charge)| {
+                        let storage =
+                            self.prepare_debugger_control_storage(std::mem::size_of::<
+                                ModuleDebuggerContinuation,
+                            >())?;
+                        Ok((module, charge, storage))
+                    }) {
+                    Ok(prepared) => prepared,
+                    Err(error) => {
+                        previous_module.restore(self);
+                        linked
+                            .get_mut(name)
+                            .expect("checked module record exists")
+                            .cells = std::mem::take(&mut self.cells);
+                        linked
+                            .get_mut(name)
+                            .expect("checked module record exists")
+                            .refresh_cells_charge();
+                        return Err(error);
+                    }
+                };
+                let mut execution = self.suspend_module_execution();
+                let retained = self
+                    .retain_debugger_execution_storage(
+                        &mut execution,
+                        &mut iterators,
+                        &mut handlers,
+                    )
+                    .and_then(|()| module_charge.retain_native(self, module.capacity()));
+                if let Err(error) = retained {
+                    self.restore_module_execution(execution);
+                    previous_module.restore(self);
+                    let record = linked.get_mut(name).expect("checked module record exists");
+                    record.cells = std::mem::take(&mut self.cells);
+                    record.refresh_cells_charge();
+                    return Err(error);
+                }
+                let record = linked.get_mut(name).expect("checked module record exists");
+                prepared_cells
+                    .take()
+                    .expect("suspension cell table was admitted")
+                    .install(record);
+                record.suspended = true;
+                previous_module.restore(self);
+                self.debugger_module_continuation = Some(ModuleDebuggerContinuation {
+                    module,
+                    module_charge,
+                    code: code.clone(),
+                    pc,
+                    execution,
+                    iterators,
+                    handlers,
+                    _storage: storage,
+                });
+                Ok(Value::Undefined)
+            }
+            ModuleRun::Completed(Err(error)) => {
+                previous_module.restore(self);
+                let cells = std::mem::take(&mut self.cells);
+                let record = linked.get_mut(name).expect("checked module record exists");
+                record.cells = cells;
+                record.refresh_cells_charge();
+                Err(error)
+            }
+        }
+    }
+
+    fn finish_module_evaluation(
+        &mut self,
+        name: &str,
+        evaluation_epoch: u64,
+        result: Result<Value, RuntimeError>,
+        linked: &mut ModuleRecords,
+    ) -> Result<Value, RuntimeError> {
+        // Error conversion/retention may itself refuse. Always clear an
+        // unsuspended frame's active flag, including those resource exits.
+        let result = (|| match result {
+            Err(error)
+                if error.is_catchable()
+                    && !linked.get(name).is_some_and(|record| record.suspended) =>
+            {
+                let origin = self.caught_rejection_origin(evaluation_epoch);
                 let value = self.error_value(error)?;
+                let retained = self.retain_module_error(&value, origin)?;
                 let record = linked.get_mut(name).expect("checked module record exists");
                 record.evaluating = false;
+                self.keep_module_value_alive(&value)?;
                 record.evaluated = true;
                 record.completion = None;
-                record.error = Some(value.clone());
-                self.keep_module_value_alive(&value);
+                record.error = Some(retained);
                 Err(RuntimeError::Thrown(value))
             }
             result => result,
-        };
+        })();
         let record = linked.get_mut(name).expect("checked module record exists");
         if !record.suspended {
             record.evaluating = false;

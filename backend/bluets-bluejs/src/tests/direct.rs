@@ -508,22 +508,16 @@ fn a_class_script_with_an_exported_class_needs_the_module_bridge() {
 }
 
 #[test]
-fn class_bodies_with_shapes_the_bridge_cannot_lower_are_refused() {
-    for source in [
-        // A destructured parameter has no name to lower.
-        "class A { m({ a }: { a: number }): number { return a; } }",
-        // A nested function declaration has no direct lowering yet.
-        "class A { m(): number { function f(): number { return 1; } return f(); } }",
-    ] {
-        let result = compile_direct_script(
-            ENTRY,
-            &MapLoader::from([ModuleSource::new(ENTRY, source)]),
-            CompilerOptions {
-                ..CompilerOptions::default()
-            },
-        );
-        assert!(result.is_err(), "{source}");
-    }
+fn class_methods_with_destructured_parameters_are_refused() {
+    let source = "class A { m({ a }: { a: number }): number { return a; } }";
+    let result = compile_direct_script(
+        ENTRY,
+        &MapLoader::from([ModuleSource::new(ENTRY, source)]),
+        CompilerOptions {
+            ..CompilerOptions::default()
+        },
+    );
+    assert!(result.is_err(), "{source}");
 }
 
 #[test]
@@ -1094,6 +1088,27 @@ fn lowers_checked_member_calls_with_the_receiver() {
     assert_eq!(
         bluejs::Vm::default().execute(&artifact.bytecode).unwrap(),
         bluejs::Value::String("ADA".into())
+    );
+}
+
+#[test]
+fn lowers_checked_call_and_constructor_type_arguments_with_nested_closers() {
+    let artifact = compile_direct_script(
+        ENTRY,
+        &MapLoader::from([ModuleSource::new(
+            ENTRY,
+            "function identity<T>(value: T): T { return value; } \
+             const target = { value: 42 }; \
+             const ref = new WeakRef<{ value: number }>(target); \
+             const nested = new WeakRef<WeakRef<{ value: number }>>(ref); \
+             identity<number>(nested.deref()!.deref()!.value);",
+        )]),
+        CompilerOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        bluejs::Vm::default().execute(&artifact.bytecode).unwrap(),
+        bluejs::Value::Number(42.0)
     );
 }
 

@@ -158,6 +158,29 @@ pub(crate) enum DateMethod {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StreamNative {
+    Constructor(u8),
+    Locked,
+    GetReader,
+    Cancel,
+    Read,
+    Release,
+    Closed,
+    DesiredSize,
+    Enqueue,
+    Close,
+    Error,
+    ByobRequest,
+    View,
+    Respond(bool),
+    Blob(bool),
+    Tee,
+    Values,
+    IteratorNext,
+    IteratorReturn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DateSetter {
     Date,
     FullYear,
@@ -183,9 +206,157 @@ pub(crate) enum DatePart {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EventNative {
+    Constructor(u8),
+    Get(&'static str, u8),
+    SetCancellation(bool),
+    PreventDefault,
+    StopPropagation(bool),
+    ComposedPath,
+    InitEvent,
+    InitUIEvent,
+    InitMouseEvent,
+    InitCustomEvent,
+    GetModifierState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HostErrorNative {
+    Report,
+    Handler(bool),
+    Event(TargetNative),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DragNative {
+    DataTransfer,
+    DragEvent,
+    IllegalConstructor,
+    Items,
+    Files,
+    Types,
+    DropEffect,
+    EffectAllowed,
+    SetEffect(bool),
+    GetData,
+    SetData,
+    ClearData,
+    SetDragImage,
+    ItemsLength,
+    ItemsAdd,
+    ItemsRemove,
+    ItemsClear,
+    ItemKind,
+    ItemType,
+    GetAsFile,
+    GetAsString,
+    EventTransfer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TargetNative {
+    Constructor,
+    Add,
+    Remove,
+    Dispatch,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReaderNative {
+    Constructor,
+    Ready,
+    Result,
+    Error,
+    Read(crate::heap::FileReadKind),
+    Abort,
+    Handler(&'static str, bool),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UrlNative {
+    Constructor,
+    Part(u8, bool),
+    Serialize,
+    Parse(bool),
+    Create,
+    Revoke,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AbortNative {
+    Controller,
+    Signal,
+    ControllerSignal,
+    Abort,
+    Aborted,
+    Reason,
+    ThrowIfAborted,
+    StaticAbort,
+    Any,
+    Timeout,
+    Handler(bool),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NativeFunction {
+    WebAbort(AbortNative),
+    WebUrl(UrlNative),
+    DOMException,
+    DOMExceptionName,
+    DOMExceptionMessage,
+    DOMExceptionCode,
+    WebDrag(DragNative),
+    WebEvent(EventNative),
+    WebTarget(TargetNative),
+    WebReader(ReaderNative),
+    WebStream(StreamNative),
+    StreamIteration {
+        request: ObjectId,
+        action: u8,
+        rejected: bool,
+    },
+    StreamReaction {
+        stream: ObjectId,
+        action: u8,
+        rejected: bool,
+    },
+    TeePull {
+        tee: ObjectId,
+        branch: u8,
+    },
+    TeeCancel {
+        tee: ObjectId,
+        branch: u8,
+    },
+    TeeReaction {
+        tee: ObjectId,
+        reader: ObjectId,
+        action: u8,
+        rejected: bool,
+    },
+    Blob,
+    File,
+    BlobSize,
+    BlobType,
+    BlobSlice,
+    BlobText,
+    BlobArrayBuffer,
+    BlobBytes,
+    FileName,
+    FileLastModified,
+    FileList,
+    FileListLength,
+    FileListItem,
+    FileListIterator,
+    FileListIteratorNext,
+    HostInputFiles(u32),
+    HostSelectionCurrentTarget,
+    HostSelectionPreventDefault,
+    HostSelectionStopPropagation(bool),
     /// A realm-private embedding callback stored in [`crate::Vm`].
     Host(u32),
+    /// A realm-owned Promise-returning embedding operation.
+    HostAsync(u32),
     /// A realm-private callback whose opaque key is materialized as a rooted
     /// JavaScript object by the VM, never as a page-visible numeric value.
     HostObjectFactory(u32),
@@ -197,8 +368,18 @@ pub(crate) enum NativeFunction {
     /// VM-owned click-listener registration on one exact host-object family.
     HostClickListenerAdd(u32),
     HostClickListenerRemove(u32),
+    HostNodeDispatch(u32),
     /// Can cancel only the currently dispatching VM-owned click event.
     HostClickPreventDefault,
+    /// VM-owned timer and `queueMicrotask` globals; callbacks stay rooted
+    /// in the VM and never cross the embedding callback ABI.
+    HostTimer(crate::vm::HostTimerFunction),
+    HostAnimationFrame(crate::vm::HostAnimationFrameFunction),
+    WindowAliasGet,
+    WindowAliasSet(&'static str),
+    Console(crate::vm::ConsoleFunction),
+    HostError(HostErrorNative),
+    HostRejectionHandler(&'static str, bool),
     Function,
     /// The intrinsic constructor reached through an async function's
     /// `constructor` property. It is deliberately not installed as a global.
@@ -811,20 +992,34 @@ impl NativeFunction {
     /// Native closures can carry heap identities outside ordinary property
     /// storage.  Keep those identities visible to both allocation protection
     /// and tracing, just like captured JavaScript closures.
-    pub(crate) fn references(self) -> Vec<ObjectId> {
+    pub(crate) fn visit_references(self, visit: &mut dyn FnMut(ObjectId)) {
         match self {
-            Self::ProxyRevoker(proxy) => vec![proxy],
-            Self::PromiseResolvingFunction { promise, state, .. } => vec![promise, state],
-            Self::PromiseCapabilityExecutor { storage } => vec![storage],
-            Self::ArrayFromAsyncResume { state, .. } => vec![state],
-            Self::AsyncFromSyncFulfill { target, .. } => vec![target],
-            Self::AsyncFromSyncReject { target, record } => vec![target, record],
+            Self::ProxyRevoker(proxy) => [proxy].into_iter().for_each(&mut *visit),
+            Self::StreamReaction { stream, .. } => [stream].into_iter().for_each(&mut *visit),
+            Self::StreamIteration { request, .. } => [request].into_iter().for_each(&mut *visit),
+            Self::TeePull { tee, .. } | Self::TeeCancel { tee, .. } => {
+                [tee].into_iter().for_each(&mut *visit)
+            }
+            Self::TeeReaction { tee, reader, .. } => {
+                [tee, reader].into_iter().for_each(&mut *visit)
+            }
+            Self::PromiseResolvingFunction { promise, state, .. } => {
+                [promise, state].into_iter().for_each(&mut *visit)
+            }
+            Self::PromiseCapabilityExecutor { storage } => {
+                [storage].into_iter().for_each(&mut *visit)
+            }
+            Self::ArrayFromAsyncResume { state, .. } => [state].into_iter().for_each(&mut *visit),
+            Self::AsyncFromSyncFulfill { target, .. } => [target].into_iter().for_each(&mut *visit),
+            Self::AsyncFromSyncReject { target, record } => {
+                [target, record].into_iter().for_each(&mut *visit)
+            }
             Self::PromiseElement { state, .. }
             | Self::PromiseFinallyFunction { state, .. }
             | Self::PromiseValueThunk { state, .. }
             | Self::DecoratorAddInitializer { state }
-            | Self::DecoratorAccess { state, .. } => vec![state],
-            _ => Vec::new(),
+            | Self::DecoratorAccess { state, .. } => [state].into_iter().for_each(&mut *visit),
+            _ => (),
         }
     }
 }

@@ -28,11 +28,8 @@ pub(super) enum PreparedScript {
     },
     BlueTsEmittedClassic {
         ordinal: u32,
-        source: PageHostSource,
         program: BlueJsProgramV1,
-        source_map: SourceMap,
-        top_level_spans: Vec<ParsedStatementSpan>,
-        identifier_spans: Vec<blueice_bluejs::ParsedIdentifierSpan>,
+        bound: Box<BoundEmittedMap>,
     },
     BlueTsEmittedModule {
         ordinal: u32,
@@ -105,18 +102,11 @@ pub(super) fn prepare_script(
                 emitted_profile,
                 emitted_classic_page_console_ambient,
             )
-            .map(
-                |(source, program, source_map, top_level_spans, identifier_spans)| {
-                    PreparedScript::BlueTsEmittedClassic {
-                        ordinal,
-                        source,
-                        program,
-                        source_map,
-                        top_level_spans,
-                        identifier_spans,
-                    }
-                },
-            )
+            .map(|(program, bound)| PreparedScript::BlueTsEmittedClassic {
+                ordinal,
+                program,
+                bound,
+            })
         }
         (PageHostScriptLanguage::BlueTsEmitted, PageHostScriptKind::Module) => {
             prepare_bluets_emitted_module_graph(
@@ -151,13 +141,7 @@ pub(super) fn prepare_script(
     })
 }
 
-type PreparedEmittedClassic = (
-    PageHostSource,
-    BlueJsProgramV1,
-    SourceMap,
-    Vec<ParsedStatementSpan>,
-    Vec<blueice_bluejs::ParsedIdentifierSpan>,
-);
+type PreparedEmittedClassic = (BlueJsProgramV1, Box<BoundEmittedMap>);
 
 type PreparedEmittedModule = (
     PageHostModuleGraph,
@@ -184,26 +168,33 @@ pub(super) fn emitted_bluets_compiler_options(
     let mut options =
         bluets_compiler_options(graph, page_dom_profile).map_err(PreparedScriptFailure::plain)?;
     options.source_map = true;
+    options.diagnostic_source_map = true;
     options.inline_sources = true;
     match emitted_profile {
         PageHostBlueTsEmissionProfile::Standard => {}
         PageHostBlueTsEmissionProfile::ModulePageConsole => {
-            options
-                .ambient_declaration_modules
-                .push(blueice_bluets::ModuleSource::new(
-                    MODULE_PAGE_CONSOLE_AMBIENT_ID,
-                    MODULE_PAGE_CONSOLE_AMBIENT_SOURCE,
-                ));
+            // File DOM already supplies a verified console declaration and
+            // runtime value. A page-loader declaration would duplicate it.
+            if page_dom_profile != PageDomProfile::File {
+                options
+                    .ambient_declaration_modules
+                    .push(blueice_bluets::ModuleSource::new(
+                        MODULE_PAGE_CONSOLE_AMBIENT_ID,
+                        MODULE_PAGE_CONSOLE_AMBIENT_SOURCE,
+                    ));
+            }
         }
         PageHostBlueTsEmissionProfile::Es5 => options.target = EcmaTarget::Es5,
         PageHostBlueTsEmissionProfile::System => {
             options.module_kind = ModuleKind::System;
-            options
-                .ambient_declaration_modules
-                .push(blueice_bluets::ModuleSource::new(
-                    SYSTEM_LOADER_CONSOLE_AMBIENT_ID,
-                    SYSTEM_LOADER_CONSOLE_AMBIENT_SOURCE,
-                ));
+            if page_dom_profile != PageDomProfile::File {
+                options
+                    .ambient_declaration_modules
+                    .push(blueice_bluets::ModuleSource::new(
+                        SYSTEM_LOADER_CONSOLE_AMBIENT_ID,
+                        SYSTEM_LOADER_CONSOLE_AMBIENT_SOURCE,
+                    ));
+            }
         }
         PageHostBlueTsEmissionProfile::LegacyDecorators => {
             options.experimental_decorators = true;
@@ -240,7 +231,7 @@ pub(super) fn prepare_bluets_emitted_classic(
             "BlueTS classic page console ambient conflicts with emission profile",
         ));
     }
-    if page_console_ambient {
+    if page_console_ambient && page_dom_profile != PageDomProfile::File {
         options
             .ambient_declaration_modules
             .push(blueice_bluets::ModuleSource::new(
@@ -278,13 +269,21 @@ pub(super) fn prepare_bluets_emitted_classic(
     program
         .compile()
         .map_err(|error| PreparedScriptFailure::plain(compile_category(error)))?;
-    Ok((
+    let original = graph
+        .modules
+        .iter()
+        .find(|source| source.canonical_module_id == graph.entry)
+        .expect("validated entry exists");
+    let bound = BoundEmittedMap::new(
         generated,
-        program,
         source_map,
+        emitted_profile,
         top_level_spans,
         identifier_spans,
-    ))
+    )
+    .and_then(|bound| bound.with_original(original))
+    .map_err(PreparedScriptFailure::plain)?;
+    Ok((program, Box::new(bound)))
 }
 
 /// Compiles every module in the caller-authorized graph to JavaScript and
@@ -321,7 +320,7 @@ pub(super) fn prepare_bluets_emitted_module_graph(
     let mut total_source_bytes = 0_usize;
     let mut total_map_bytes = 0_usize;
     for source in graph.modules {
-        let module_id = source.canonical_module_id;
+        let module_id = source.canonical_module_id.clone();
         let artifact = output
             .artifacts
             .get(&module_id)
@@ -370,6 +369,7 @@ pub(super) fn prepare_bluets_emitted_module_graph(
             identifier_spans,
             non_evaluating,
         )
+        .and_then(|bound| bound.with_original(&source))
         .map_err(PreparedScriptFailure::plain)?;
         total_map_bytes = total_map_bytes
             .checked_add(bound.retained_bytes().ok_or_else(|| {
@@ -440,7 +440,19 @@ pub(super) fn attach_emitted_module_graph(
                 return Err(category);
             }
         };
-        match runtime.install_program(tab_id, origin, identity, program) {
+        match runtime.install_program_with_diagnostics(
+            tab_id,
+            origin,
+            identity,
+            program,
+            |registry, handle| {
+                super::source_diagnostics::emitted_diagnostic_source_map(
+                    registry,
+                    handle,
+                    &emitted_maps[module_id],
+                )
+            },
+        ) {
             Ok(handle) => {
                 installed.push(handle);
                 modules.insert(module_id.clone(), handle);
@@ -601,6 +613,10 @@ pub(super) fn bluets_compiler_options(
             .verified_dom_mutation_ambient_module(&page_host_dom_mutation_runtime_bindings_v1()),
         PageDomProfile::Event => PageHostDocumentTypingsV1::generate_dom_event()
             .verified_dom_event_ambient_module(&page_host_dom_event_runtime_bindings_v1()),
+        PageDomProfile::File => PageHostDocumentTypingsV1::generate_dom_rejections()
+            .verified_dom_rejections_ambient_module(
+                &page_host_dom_rejections_runtime_bindings_v16(),
+            ),
     }
     .map_err(|_| "verified page-host BlueTS typings are unavailable")?;
     let mut options = CompilerOptions {
@@ -768,11 +784,48 @@ pub(super) fn execute_classic(
     source: PageHostSource,
     program: BlueJsProgramV1,
 ) -> PageHostScriptOutcome {
-    let source = match source_identity(&source) {
+    let identity = match source_identity(&source) {
+        Ok(identity) => identity,
+        Err(category) => return rejected(category),
+    };
+    let handle = match runtime.install_program_with_diagnostics(
+        tab_id,
+        origin,
+        identity,
+        &program,
+        |registry, handle| {
+            super::source_diagnostics::javascript_diagnostic_source_map(registry, handle, &source)
+        },
+    ) {
+        Ok(handle) => handle,
+        Err(error) => return rejected(page_runtime_category(error)),
+    };
+    match runtime.execute_program(tab_id, handle).map(|_: Value| ()) {
+        Ok(()) => PageHostScriptOutcome::Executed,
+        Err(error) => rejected(page_runtime_category(error)),
+    }
+}
+
+pub(super) fn execute_emitted_classic(
+    runtime: &mut BlueJsPageRuntime,
+    tab_id: u64,
+    origin: &BlueJsPageOrigin,
+    bound: &BoundEmittedMap,
+    program: BlueJsProgramV1,
+) -> PageHostScriptOutcome {
+    let source = match source_identity(&bound.generated) {
         Ok(source) => source,
         Err(category) => return rejected(category),
     };
-    let handle = match runtime.install_program(tab_id, origin, source, &program) {
+    let handle = match runtime.install_program_with_diagnostics(
+        tab_id,
+        origin,
+        source,
+        &program,
+        |registry, handle| {
+            super::source_diagnostics::emitted_diagnostic_source_map(registry, handle, bound)
+        },
+    ) {
         Ok(handle) => handle,
         Err(error) => return rejected(page_runtime_category(error)),
     };
@@ -805,7 +858,17 @@ pub(super) fn execute_module_graph(
                 return rejected(category);
             }
         };
-        match runtime.install_program(tab_id, origin, identity, program) {
+        match runtime.install_program_with_diagnostics(
+            tab_id,
+            origin,
+            identity,
+            program,
+            |registry, handle| {
+                super::source_diagnostics::javascript_diagnostic_source_map(
+                    registry, handle, source,
+                )
+            },
+        ) {
             Ok(handle) => installed.push(handle),
             Err(error) => {
                 discard_programs(runtime, tab_id, &installed);
@@ -819,6 +882,31 @@ pub(super) fn execute_module_graph(
         .and_then(|index| installed.get(index).copied())
         .expect("prepared graph has an installed entry module");
     match runtime.execute_module_graph(tab_id, entry, installed) {
+        Ok(_) => PageHostScriptOutcome::Executed,
+        Err(error) => rejected(page_runtime_category(error)),
+    }
+}
+
+pub(super) fn execute_emitted_module_graph(
+    runtime: &mut BlueJsPageRuntime,
+    tab_id: u64,
+    origin: &BlueJsPageOrigin,
+    graph: PageHostModuleGraph,
+    programs: BTreeMap<String, BlueJsProgramV1>,
+    emitted_maps: BTreeMap<String, BoundEmittedMap>,
+) -> PageHostScriptOutcome {
+    let attachment = match attach_emitted_module_graph(
+        runtime,
+        tab_id,
+        origin,
+        &graph,
+        &programs,
+        &emitted_maps,
+    ) {
+        Ok(attachment) => attachment,
+        Err(category) => return rejected(category),
+    };
+    match runtime.execute_module_graph(tab_id, attachment.entry, attachment.modules.into_values()) {
         Ok(_) => PageHostScriptOutcome::Executed,
         Err(error) => rejected(page_runtime_category(error)),
     }
@@ -861,6 +949,17 @@ mod tests {
             resolutions: Vec::new(),
             resolver_fingerprint: "test-fingerprint".to_string(),
         }
+    }
+
+    #[test]
+    fn bluets_module_file_profile_keeps_live_iteration_tee_and_node_events() {
+        let graph=graph_with_one_module("blueice://page/iteration.ts","export function read(stream: BlueIceReadableStream): BlueIceFilePromise<BlueIceStreamReadResult> { return stream.tee()[0].values().next(); }\nexport function emit(node: BlueIceNode): boolean { return node.dispatchEvent(new CustomEvent('data', {detail:7})); }");
+        let prepared = prepare_bluets_module_graph(graph, PageDomProfile::File);
+        assert!(
+            prepared.is_ok(),
+            "current live profile must prepare the authorized module graph: {:?}",
+            prepared.err()
+        );
     }
 
     #[test]

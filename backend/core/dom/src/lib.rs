@@ -13,6 +13,8 @@
 
 use std::collections::HashMap;
 
+mod snapshot;
+
 /// Stable identity for a DOM node, assigned once at construction and
 /// never reused -- a monotonic counter, not a slab/array index, so a
 /// freed node's ID can never be handed to an unrelated later node (the
@@ -43,7 +45,7 @@ impl NodeId {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 struct NodeIdAllocator {
     next: u64,
 }
@@ -69,7 +71,7 @@ pub enum NodeData {
     },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct NodeRecord {
     data: NodeData,
     parent: Option<NodeId>,
@@ -84,14 +86,133 @@ struct NodeRecord {
 /// (not `Rc<RefCell<..>>` cycles) so removed subtrees actually free
 /// their memory rather than leaking on a reference cycle -- load-bearing
 /// for `core`'s low-memory requirement (plan §1).
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Document {
     allocator: NodeIdAllocator,
     nodes: HashMap<NodeId, NodeRecord>,
     root: Option<NodeId>,
+    // Browser-owned display names are separate from author attributes. This
+    // carries no path or bytes and survives frozen print-document cloning.
+    file_names: HashMap<NodeId, Vec<String>>,
+    // What changed since a consumer last took it; see [`Document::take_changes`].
+    journal: Changes,
+    // Counts every change made to this copy of the document, so a holder of another
+    // copy can tell whether this one has moved on since it was copied.
+    revision: u64,
+    // Parsed without a doctype (or with a legacy one): CSS and layout keep their historical quirks.
+    quirks: bool,
+    // Shadow hosts and their shadow roots (`host -> root`). A root is a node of its own with no
+    // parent; what is drawn is the *composed* tree, see [`Document::composed_children`].
+    shadow_roots: HashMap<NodeId, NodeId>,
+}
+
+/// A node's data as it was before it was first touched in a journal period.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Before {
+    Element {
+        tag_name: String,
+        attributes: Vec<(String, String)>,
+    },
+    Text {
+        data: String,
+    },
+}
+
+/// Most entries a journal keeps before it gives up and reports `overflow`.
+const JOURNAL_LIMIT: usize = 100_000;
+
+/// One detachment recorded in [`Changes::detached`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Detached {
+    pub parent: NodeId,
+    pub child: NodeId,
+    pub prev: Option<NodeId>,
+    pub next: Option<NodeId>,
+}
+
+/// What happened to a document since [`Document::take_changes`] was last called,
+/// for a consumer (the style system) that wants to redo only what changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// Nodes whose data was handed out for mutation, with the data as it was before
+    /// the first time. A node whose data ends up equal to this changed in no way.
+    pub touched: HashMap<NodeId, Before>,
+    /// `(parent, child)`: `child` was attached under `parent`.
+    pub attached: Vec<(NodeId, NodeId)>,
+    /// `child` was detached from `parent`, between `prev` and `next` (the siblings it
+    /// had then, which may since have moved or gone).
+    pub detached: Vec<Detached>,
+    /// More happened than is worth tracking: treat everything as changed.
+    pub overflow: bool,
+}
+
+impl Changes {
+    pub fn is_empty(&self) -> bool {
+        !self.overflow
+            && self.touched.is_empty()
+            && self.attached.is_empty()
+            && self.detached.is_empty()
+    }
+
+    fn len(&self) -> usize {
+        self.touched.len() + self.attached.len() + self.detached.len()
+    }
 }
 
 impl Document {
+    /// The record of what changed since the last [`take_changes`](Self::take_changes), left in
+    /// place.
+    pub fn pending_changes(&self) -> &Changes {
+        &self.journal
+    }
+
+    /// Takes (and clears) the record of what changed since the last call.
+    pub fn take_changes(&mut self) -> Changes {
+        std::mem::take(&mut self.journal)
+    }
+
+    fn note_attached(&mut self, parent: NodeId, child: NodeId) {
+        if self.journal.overflow {
+            return;
+        }
+        self.journal.attached.push((parent, child));
+        self.check_journal_limit();
+    }
+
+    fn note_detached(&mut self, detached: Detached) {
+        if self.journal.overflow {
+            return;
+        }
+        self.journal.detached.push(detached);
+        self.check_journal_limit();
+    }
+
+    fn check_journal_limit(&mut self) {
+        if self.journal.len() > JOURNAL_LIMIT {
+            self.journal = Changes {
+                overflow: true,
+                ..Changes::default()
+            };
+        }
+    }
+}
+
+impl Document {
+    pub fn file_control_names(&self, id: NodeId) -> &[String] {
+        self.file_names.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn set_file_control_names(&mut self, id: NodeId, names: Vec<String>) {
+        self.revision += 1;
+        if self.contains(id) {
+            if names.is_empty() {
+                self.file_names.remove(&id);
+        self.shadow_roots.remove(&id);
+            } else {
+                self.file_names.insert(id, names);
+            }
+        }
+    }
     pub fn new() -> Self {
         Self::new_continuing_from(0)
     }
@@ -117,6 +238,160 @@ impl Document {
         doc
     }
 
+    /// Makes `root` (a node with no parent) the shadow root of `host`. What `host` draws is then
+    /// the root's tree, with the host's own children shown where its `<slot>`s are.
+    pub fn attach_shadow(&mut self, host: NodeId, root: NodeId) {
+        self.revision += 1;
+        self.shadow_roots.insert(host, root);
+        self.journal.overflow = true;
+    }
+
+    /// The shadow root `host` carries, if any.
+    pub fn shadow_root(&self, host: NodeId) -> Option<NodeId> {
+        self.shadow_roots.get(&host).copied()
+    }
+
+    /// The host of the shadow root `root`.
+    pub fn shadow_host(&self, root: NodeId) -> Option<NodeId> {
+        self.shadow_roots.iter().find(|(_, r)| **r == root).map(|(h, _)| *h)
+    }
+
+    /// Every shadow root, for tests that style a shadow tree by hand.
+    pub fn shadow_roots_for_test(&self) -> Vec<NodeId> {
+        self.shadow_roots.values().copied().collect()
+    }
+
+    /// Every element that carries a shadow root.
+    pub fn shadow_hosts(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.shadow_roots.keys().copied()
+    }
+
+    /// Whether any element carries a shadow root.
+    pub fn has_shadow_roots(&self) -> bool {
+        !self.shadow_roots.is_empty()
+    }
+
+    /// The `slot` name of `node` (`""` for the default slot), for an element.
+    fn slot_name(&self, node: NodeId) -> String {
+        match self.data(node) {
+            NodeData::Element { attributes, .. } => attributes
+                .iter()
+                .find(|(k, _)| k == "slot")
+                .map_or_else(String::new, |(_, v)| v.clone()),
+            _ => String::new(),
+        }
+    }
+
+    fn is_slot(&self, node: NodeId) -> bool {
+        matches!(self.data(node), NodeData::Element { tag_name, .. } if tag_name == "slot")
+    }
+
+    /// The root of the tree `node` is in (a shadow root, or the document).
+    pub fn tree_root(&self, node: NodeId) -> NodeId {
+        let mut at = node;
+        while let Some(parent) = self.parent(at) {
+            at = parent;
+        }
+        at
+    }
+
+    /// The first `<slot>` in a shadow tree with this name: the one that takes the host's children
+    /// of that slot name.
+    fn slot_for(&self, root: NodeId, name: &str) -> Option<NodeId> {
+        let mut stack = vec![root];
+        while let Some(node) = stack.pop() {
+            if node != root && self.is_slot(node) {
+                let own = match self.data(node) {
+                    NodeData::Element { attributes, .. } => attributes
+                        .iter()
+                        .find(|(k, _)| k == "name")
+                        .map_or("", |(_, v)| v.as_str()),
+                    _ => "",
+                };
+                if own == name {
+                    return Some(node);
+                }
+            }
+            let kids: Vec<NodeId> = self.children(node).collect();
+            stack.extend(kids.into_iter().rev());
+        }
+        None
+    }
+
+    /// The nodes the `<slot>` `slot` shows: the children of its shadow host that name it (or, for
+    /// the default slot, name none). Empty when the slot is not in a shadow tree.
+    pub fn assigned_nodes(&self, slot: NodeId) -> Vec<NodeId> {
+        let root = self.tree_root(slot);
+        let Some(host) = self.shadow_host(root) else {
+            return Vec::new();
+        };
+        let name = match self.data(slot) {
+            NodeData::Element { attributes, .. } => attributes
+                .iter()
+                .find(|(k, _)| k == "name")
+                .map_or("", |(_, v)| v.as_str())
+                .to_string(),
+            _ => return Vec::new(),
+        };
+        if self.slot_for(root, &name) != Some(slot) {
+            return Vec::new();
+        }
+        self.children(host)
+            .filter(|&c| match self.data(c) {
+                NodeData::Element { .. } => self.slot_name(c) == name,
+                NodeData::Text { data } => name.is_empty() && !data.trim().is_empty(),
+                NodeData::Document => false,
+            })
+            .collect()
+    }
+
+    /// The children of `node` as they are drawn: a shadow host shows its shadow root's children,
+    /// a `<slot>` the nodes assigned to it (or its own children when none are), anything else its
+    /// own children.
+    pub fn composed_children(&self, node: NodeId) -> Vec<NodeId> {
+        if let Some(root) = self.shadow_root(node) {
+            return self.children(root).collect();
+        }
+        if self.is_slot(node) && self.shadow_host(self.tree_root(node)).is_some() {
+            let assigned = self.assigned_nodes(node);
+            if !assigned.is_empty() {
+                return assigned;
+            }
+        }
+        self.children(node).collect()
+    }
+
+    /// The parent of `node` in the composed tree: a shadow root's child has the host, a node
+    /// assigned to a slot has that slot.
+    pub fn composed_parent(&self, node: NodeId) -> Option<NodeId> {
+        let parent = self.parent(node)?;
+        if let Some(host) = self.shadow_host(parent) {
+            return Some(host);
+        }
+        if self.shadow_root(parent).is_some() {
+            let name = self.slot_name(node);
+            let root = self.shadow_root(parent)?;
+            return self.slot_for(root, &name).filter(|slot| self.assigned_nodes(*slot).contains(&node));
+        }
+        Some(parent)
+    }
+
+    /// Whether the document is in quirks mode.
+    pub fn quirks_mode(&self) -> bool {
+        self.quirks
+    }
+
+    pub fn set_quirks_mode(&mut self, quirks: bool) {
+        self.quirks = quirks;
+    }
+
+    /// How many changes this copy of the document has had. Two copies of one
+    /// document that report the same revision since they were last made equal
+    /// have had no change in between.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     /// The `NodeId` value this document would allocate next -- for a
     /// caller (e.g. `Page::load_html`) about to replace this document
     /// with a new one via [`Document::new_continuing_from`], so the
@@ -133,6 +408,7 @@ impl Document {
     /// node starts detached; use [`Document::append_child`] to place it
     /// in the tree.
     pub fn create_node(&mut self, data: NodeData) -> NodeId {
+        self.revision += 1;
         let id = self.allocator.allocate();
         self.nodes.insert(
             id,
@@ -168,6 +444,24 @@ impl Document {
     /// `NodeId`, breaking plan §1's "stable ID across mutations"
     /// guarantee for the very node being mutated).
     pub fn data_mut(&mut self, id: NodeId) -> &mut NodeData {
+        self.revision += 1;
+        if !self.journal.overflow && !self.journal.touched.contains_key(&id) {
+            let before = match &self.nodes[&id].data {
+                NodeData::Element {
+                    tag_name,
+                    attributes,
+                } => Some(Before::Element {
+                    tag_name: tag_name.clone(),
+                    attributes: attributes.clone(),
+                }),
+                NodeData::Text { data } => Some(Before::Text { data: data.clone() }),
+                NodeData::Document => None,
+            };
+            if let Some(before) = before {
+                self.journal.touched.insert(id, before);
+                self.check_journal_limit();
+            }
+        }
         &mut self
             .nodes
             .get_mut(&id)
@@ -214,6 +508,7 @@ impl Document {
     /// Panics if `child` is already attached somewhere in the tree --
     /// call [`Document::detach`] first.
     pub fn append_child(&mut self, parent: NodeId, child: NodeId) {
+        self.revision += 1;
         assert!(
             self.nodes[&child].parent.is_none(),
             "child is already attached; detach it first"
@@ -231,6 +526,7 @@ impl Document {
         child_rec.prev_sibling = prev_last;
 
         self.nodes.get_mut(&parent).unwrap().last_child = Some(child);
+        self.note_attached(parent, child);
     }
 
     /// Inserts `child` into `parent`'s children, immediately before
@@ -244,6 +540,7 @@ impl Document {
     /// Panics if `child` is already attached, or if `reference` is not
     /// currently a child of `parent`.
     pub fn insert_before(&mut self, parent: NodeId, child: NodeId, reference: Option<NodeId>) {
+        self.revision += 1;
         let Some(reference) = reference else {
             return self.append_child(parent, child);
         };
@@ -269,12 +566,14 @@ impl Document {
         child_rec.parent = Some(parent);
         child_rec.prev_sibling = prev;
         child_rec.next_sibling = Some(reference);
+        self.note_attached(parent, child);
     }
 
     /// Detaches `id` from its parent/siblings, but keeps it (and its
     /// subtree) resolvable in the node table. Use
     /// [`Document::remove_subtree`] to actually reclaim memory.
     pub fn detach(&mut self, id: NodeId) {
+        self.revision += 1;
         let (parent, prev, next) = {
             let rec = &self.nodes[&id];
             (rec.parent, rec.prev_sibling, rec.next_sibling)
@@ -296,12 +595,21 @@ impl Document {
         rec.parent = None;
         rec.prev_sibling = None;
         rec.next_sibling = None;
+        if let Some(parent) = parent {
+            self.note_detached(Detached {
+                parent,
+                child: id,
+                prev,
+                next,
+            });
+        }
     }
 
     /// Detaches `id` (if attached) and frees it and its entire subtree
     /// from the node table, reclaiming their memory. `id` and every
     /// descendant [`NodeId`] are invalid to use after this call.
     pub fn remove_subtree(&mut self, id: NodeId) {
+        self.revision += 1;
         self.detach(id);
         self.free_subtree(id);
     }
@@ -313,6 +621,7 @@ impl Document {
             self.free_subtree(current);
         }
         self.nodes.remove(&id);
+        self.file_names.remove(&id);
     }
 }
 
@@ -370,6 +679,122 @@ fn dump_node(doc: &Document, id: NodeId, depth: usize, out: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn element(doc: &mut Document, tag: &str, attrs: &[(&str, &str)]) -> NodeId {
+        doc.create_node(NodeData::Element {
+            tag_name: tag.to_string(),
+            attributes: attrs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        })
+    }
+
+    #[test]
+    fn attaching_and_detaching_are_journaled_with_their_parent() {
+        let mut doc = Document::new();
+        let root = doc.root();
+        let (a, b, c) = (
+            element(&mut doc, "a", &[]),
+            element(&mut doc, "b", &[]),
+            element(&mut doc, "c", &[]),
+        );
+        doc.take_changes();
+        doc.append_child(root, a);
+        doc.insert_before(root, b, Some(a));
+        doc.append_child(a, c);
+        doc.detach(c);
+        doc.remove_subtree(b);
+        let changes = doc.take_changes();
+        assert_eq!(changes.attached, vec![(root, a), (root, b), (a, c)]);
+        assert_eq!(
+            changes.detached,
+            vec![
+                Detached {
+                    parent: a,
+                    child: c,
+                    prev: None,
+                    next: None
+                },
+                Detached {
+                    parent: root,
+                    child: b,
+                    prev: None,
+                    next: Some(a)
+                }
+            ],
+            "with the siblings each had at the time"
+        );
+        assert!(changes.touched.is_empty());
+        assert!(!changes.overflow);
+    }
+
+    #[test]
+    fn a_touched_node_keeps_its_data_from_before_the_first_touch() {
+        let mut doc = Document::new();
+        let node = element(&mut doc, "p", &[("class", "one")]);
+        let text = doc.create_node(NodeData::Text {
+            data: "hello".to_string(),
+        });
+        doc.take_changes();
+        for value in ["two", "three"] {
+            if let NodeData::Element { attributes, .. } = doc.data_mut(node) {
+                attributes[0].1 = value.to_string();
+            }
+        }
+        if let NodeData::Text { data } = doc.data_mut(text) {
+            data.push('!');
+        }
+        let changes = doc.take_changes();
+        assert_eq!(
+            changes.touched[&node],
+            Before::Element {
+                tag_name: "p".to_string(),
+                attributes: vec![("class".to_string(), "one".to_string())]
+            },
+            "the first value, not the intermediate one"
+        );
+        assert_eq!(
+            changes.touched[&text],
+            Before::Text {
+                data: "hello".to_string()
+            }
+        );
+        assert_eq!(changes.touched.len(), 2);
+    }
+
+    #[test]
+    fn taking_changes_starts_a_new_period() {
+        let mut doc = Document::new();
+        let node = element(&mut doc, "p", &[]);
+        let root = doc.root();
+        doc.append_child(root, node);
+        assert!(!doc.take_changes().is_empty());
+        assert!(doc.take_changes().is_empty());
+        // The first touch of the new period is recorded afresh.
+        doc.data_mut(node);
+        assert_eq!(doc.take_changes().touched.len(), 1);
+    }
+
+    #[test]
+    fn a_journal_that_grows_too_large_reports_overflow_and_stops_growing() {
+        let mut doc = Document::new();
+        let root = doc.root();
+        doc.take_changes();
+        for _ in 0..(JOURNAL_LIMIT / 2 + 10) {
+            let n = element(&mut doc, "i", &[]);
+            doc.append_child(root, n);
+            doc.detach(n);
+        }
+        let changes = doc.take_changes();
+        assert!(changes.overflow);
+        assert!(
+            changes.attached.is_empty()
+                && changes.detached.is_empty()
+                && changes.touched.is_empty()
+        );
+        assert!(!changes.is_empty(), "an overflow is a change");
+    }
 
     #[test]
     fn dump_renders_nested_elements_and_text() {
@@ -622,5 +1047,86 @@ mod tests {
         doc.append_child(other_parent, reference);
         let child = doc.create_node(text("x"));
         doc.insert_before(root, child, Some(reference));
+    }
+}
+
+#[cfg(test)]
+mod shadow_tests {
+    use super::*;
+
+    fn el(doc: &mut Document, parent: NodeId, tag: &str, attrs: &[(&str, &str)]) -> NodeId {
+        let id = doc.create_node(NodeData::Element {
+            tag_name: tag.to_string(),
+            attributes: attrs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        });
+        doc.append_child(parent, id);
+        id
+    }
+
+    /// `<my-card><a slot=x/><b/><i slot=gone/></my-card>` with the shadow tree
+    /// `<div><slot name=x/><slot><u/></slot></div>`.
+    struct Fixture {
+        doc: Document,
+        host: NodeId,
+        shadow: NodeId,
+        div: NodeId,
+        named: NodeId,
+        default: NodeId,
+        a: NodeId,
+        b: NodeId,
+        gone: NodeId,
+    }
+
+    fn fixture() -> Fixture {
+        let mut doc = Document::new();
+        let root = doc.root();
+        let host = el(&mut doc, root, "my-card", &[]);
+        let a = el(&mut doc, host, "a", &[("slot", "x")]);
+        let b = el(&mut doc, host, "b", &[]);
+        let gone = el(&mut doc, host, "i", &[("slot", "gone")]);
+        let shadow = doc.create_node(NodeData::Element { tag_name: "#fragment".into(), attributes: vec![] });
+        let div = el(&mut doc, shadow, "div", &[]);
+        let named = el(&mut doc, div, "slot", &[("name", "x")]);
+        let default = el(&mut doc, div, "slot", &[]);
+        doc.attach_shadow(host, shadow);
+        Fixture { doc, host, shadow, div, named, default, a, b, gone }
+    }
+
+    #[test]
+    fn a_host_draws_its_shadow_tree_with_its_children_where_the_slots_are() {
+        let f = fixture();
+        assert_eq!(f.doc.composed_children(f.host), vec![f.div]);
+        assert_eq!(f.doc.composed_children(f.div), vec![f.named, f.default]);
+        assert_eq!(f.doc.composed_children(f.named), vec![f.a], "the named slot takes slot=x");
+        assert_eq!(f.doc.composed_children(f.default), vec![f.b], "the default slot takes the rest that names none");
+        // A child that names no slot of the shadow tree is drawn nowhere.
+        let drawn: Vec<NodeId> = f.doc.composed_children(f.named).into_iter().chain(f.doc.composed_children(f.default)).collect();
+        assert!(!drawn.contains(&f.gone));
+    }
+
+    #[test]
+    fn a_slot_without_assigned_nodes_shows_its_fallback() {
+        let mut f = fixture();
+        f.doc.detach(f.b);
+        let fallback = el(&mut f.doc, f.default, "u", &[]);
+        assert_eq!(f.doc.composed_children(f.default), vec![fallback]);
+    }
+
+    #[test]
+    fn composed_parents_follow_the_composed_tree() {
+        let f = fixture();
+        assert_eq!(f.doc.composed_parent(f.div), Some(f.host), "a shadow root's child belongs to the host");
+        assert_eq!(f.doc.composed_parent(f.a), Some(f.named));
+        assert_eq!(f.doc.composed_parent(f.b), Some(f.default));
+        assert_eq!(f.doc.composed_parent(f.gone), None, "unassigned: drawn nowhere");
+        assert_eq!(f.doc.shadow_host(f.shadow), Some(f.host));
+    }
+
+    #[test]
+    fn shadow_roots_survive_encode_and_decode() {
+        let f = fixture();
+        let copy = Document::decode(&f.doc.encode()).expect("decodes");
+        assert_eq!(copy.shadow_root(f.host), Some(f.shadow));
+        assert_eq!(copy.composed_children(f.named), vec![f.a]);
     }
 }

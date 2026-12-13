@@ -94,6 +94,18 @@ fn sources(target: EcmaTarget) -> Vec<(&'static str, &'static str)> {
     } else {
         profiles::sources(target)
     };
+    if target >= EcmaTarget::Es2021 {
+        sources.push((
+            "ecma-weakrefs.v3.d.ts",
+            include_str!("standard_library/ecma-weakrefs.v3.d.ts"),
+        ));
+    }
+    if target >= EcmaTarget::Es2023 {
+        sources.push((
+            "ecma-weakref-symbols.v3.d.ts",
+            include_str!("standard_library/ecma-weakref-symbols.v3.d.ts"),
+        ));
+    }
     sources.push(DECORATORS);
     sources.extend(manifest::sources(target));
     sources

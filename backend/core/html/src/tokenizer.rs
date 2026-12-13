@@ -81,15 +81,6 @@ enum State {
     SelfClosingStartTag,
 }
 
-const NAMED_REFERENCES: &[(&str, &str)] = &[
-    ("amp;", "&"),
-    ("lt;", "<"),
-    ("gt;", ">"),
-    ("quot;", "\""),
-    ("apos;", "'"),
-    ("nbsp;", "\u{A0}"),
-];
-
 fn is_html_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\x0C' | '\r')
 }
@@ -149,6 +140,7 @@ pub struct Tokenizer {
     /// The tag name of the most recently emitted start tag -- an "end tag
     /// token is appropriate" (spec term) if its name matches this one.
     last_start_tag_name: Option<String>,
+    last_comment: String,
 
     tag_name: String,
     tag_is_end: bool,
@@ -175,6 +167,7 @@ impl Tokenizer {
             state: State::Data,
             content_model: ContentModel::Data,
             last_start_tag_name: None,
+            last_comment: String::new(),
             tag_name: String::new(),
             tag_is_end: false,
             tag_self_closing: false,
@@ -238,7 +231,7 @@ impl Tokenizer {
                         }
                         Some('&') => {
                             self.advance();
-                            let s = self.consume_character_reference();
+                            let s = self.consume_character_reference(false);
                             self.text_buffer.push_str(&s);
                         }
                         Some(c) => {
@@ -492,7 +485,7 @@ impl Tokenizer {
                     }
                     Some('&') => {
                         self.advance();
-                        let s = self.consume_character_reference();
+                        let s = self.consume_character_reference(true);
                         self.attr_value.push_str(&s);
                     }
                     Some(c) => {
@@ -518,7 +511,7 @@ impl Tokenizer {
                     }
                     Some('&') => {
                         self.advance();
-                        let s = self.consume_character_reference();
+                        let s = self.consume_character_reference(true);
                         self.attr_value.push_str(&s);
                     }
                     Some(c) => {
@@ -544,7 +537,7 @@ impl Tokenizer {
                     }
                     Some('&') => {
                         self.advance();
-                        let s = self.consume_character_reference();
+                        let s = self.consume_character_reference(true);
                         self.attr_value.push_str(&s);
                     }
                     Some('>') => {
@@ -680,7 +673,7 @@ impl Tokenizer {
     /// a literal `&` on no match, per the spec's "ambiguous ampersand"
     /// behavior -- no separate lookahead/backtrack needed since an
     /// unmatched reference is just treated as plain text either way.
-    fn consume_character_reference(&mut self) -> String {
+    fn consume_character_reference(&mut self, in_attribute: bool) -> String {
         if self.peek() == Some('#') {
             // Looked ahead first, without consuming anything yet: per
             // spec, "absence of digits in numeric character reference"
@@ -724,17 +717,61 @@ impl Tokenizer {
             return resolve_numeric_character_reference(code).to_string();
         }
 
-        for (name, value) in NAMED_REFERENCES {
-            if self.matches_ahead(name) {
-                self.pos += name.chars().count();
-                return value.to_string();
+        // The longest name that matches here, with or without its semicolon.
+        let longest = crate::entities::NAMED_REFERENCES
+            .iter()
+            .map(|(name, _)| name.len())
+            .max()
+            .unwrap_or(0);
+        let available = self.input.len().saturating_sub(self.pos).min(longest);
+        let ahead: String = self.input[self.pos..self.pos + available].iter().collect();
+        for length in (1..=ahead.chars().count()).rev() {
+            let candidate: String = ahead.chars().take(length).collect();
+            let Ok(index) = crate::entities::NAMED_REFERENCES
+                .binary_search_by(|(name, _)| (*name).cmp(candidate.as_str()))
+            else {
+                continue;
+            };
+            let value = crate::entities::NAMED_REFERENCES[index].1;
+            let terminated = candidate.ends_with(';');
+            // In an attribute, a legacy name with no semicolon followed by `=`
+            // or a letter/digit stays literal (`?a=1&copy=2`).
+            if !terminated && in_attribute {
+                let next = self.input.get(self.pos + length).copied();
+                if next.is_some_and(|c| c == '=' || c.is_ascii_alphanumeric()) {
+                    continue;
+                }
             }
+            self.pos += length;
+            return value.to_string();
         }
 
         "&".to_string()
     }
 
+    /// The text of the comment `consume_comment`/`consume_bogus_comment` just ended: what the
+    /// tree builder keeps for the few comments a page's scripts read (Lit's markers).
+    pub fn last_comment(&self) -> &str {
+        &self.last_comment
+    }
+
+    fn record_comment(&mut self, start: usize) {
+        let raw: String = self.input[start..self.pos.min(self.input.len())].iter().collect();
+        let text = ["-->", "--!>", ">"]
+            .iter()
+            .find_map(|end| raw.strip_suffix(end))
+            .unwrap_or(&raw);
+        self.last_comment = text.to_string();
+    }
+
     fn consume_comment(&mut self) -> Token {
+        let start = self.pos;
+        let token = self.consume_comment_text();
+        self.record_comment(start);
+        token
+    }
+
+    fn consume_comment_text(&mut self) -> Token {
         // WHATWG "comment start"/"comment start dash" states: `<!-->`
         // (immediate `>`) and `<!--->` (one extra dash then `>`) abruptly
         // close an empty/near-empty comment right there -- an
@@ -779,6 +816,13 @@ impl Tokenizer {
     }
 
     fn consume_bogus_comment(&mut self) -> Token {
+        let start = self.pos;
+        let token = self.consume_bogus_comment_text();
+        self.record_comment(start);
+        token
+    }
+
+    fn consume_bogus_comment_text(&mut self) -> Token {
         while !matches!(self.peek(), None | Some('>')) {
             self.advance();
         }
@@ -873,7 +917,7 @@ impl Tokenizer {
                 }
                 Some('&') if rcdata => {
                     self.advance();
-                    let s = self.consume_character_reference();
+                    let s = self.consume_character_reference(false);
                     self.text_buffer.push_str(&s);
                 }
                 Some(c) => {
@@ -1585,5 +1629,32 @@ mod tests {
                 Token::Eof
             ]
         );
+    }
+
+    #[test]
+    fn the_full_named_reference_table_is_decoded() {
+        let tokens = tokenize_all("&copy; &hellip; &rarr; &eacute; &frac12; &NotEqualTilde; &lt");
+        assert_eq!(
+            tokens,
+            vec![
+                text("\u{a9} \u{2026} \u{2192} \u{e9} \u{bd} \u{2242}\u{338} <"),
+                Token::Eof
+            ]
+        );
+    }
+
+    #[test]
+    fn legacy_names_without_a_semicolon_decode_in_text_but_not_before_alphanumerics_in_attributes()
+    {
+        assert_eq!(
+            tokenize_all("a&copy b &notit; c"),
+            vec![text("a\u{a9} b \u{ac}it; c"), Token::Eof],
+            "&not is a legacy name, so `&notit;` is the symbol then `it;`"
+        );
+        let tokens = tokenize_all(r#"<a href="?a=1&copy=2&amp;b=3&copy;">x</a>"#);
+        let Token::StartTag { attrs, .. } = &tokens[0] else {
+            panic!("a start tag first");
+        };
+        assert_eq!(attrs[0].1, "?a=1&copy=2&b=3\u{a9}");
     }
 }

@@ -93,6 +93,28 @@ fn module_debugger_spans_follow_only_executable_items_and_original_utf8_bytes() 
 }
 
 #[test]
+fn iteration_cover_lookahead_handles_nested_and_truncated_token_streams() {
+    for source in [
+        "[value = call({nested: []})] in source",
+        "{value} of source",
+    ] {
+        assert!(
+            Parser::new(source).destructuring_for_head_ahead(),
+            "{source}"
+        );
+    }
+    for source in ["value", "[value]", "{value};", "[", "{"] {
+        assert!(
+            !Parser::new(source).destructuring_for_head_ahead(),
+            "{source}"
+        );
+    }
+    let mut truncated = Parser::new("[");
+    truncated.tokens.pop();
+    assert!(!truncated.destructuring_for_head_ahead());
+}
+
+#[test]
 fn assignment_cover_lookahead_stops_at_the_matching_delimiter() {
     assert!(Parser::new("[value].property").cover_assignment_target_has_lhs_suffix());
     assert!(!Parser::new("{value}").cover_assignment_target_has_lhs_suffix());
@@ -178,7 +200,7 @@ fn advance_stops_at_the_terminal_token() {
 #[test]
 fn template_placeholder_parser_rejects_tokens_after_one_expression() {
     let error = Parser::new("value")
-        .parse_template_placeholder("value; other")
+        .parse_template_placeholder("value; other", None)
         .expect_err("a placeholder contains exactly one expression");
     assert!(
         error
@@ -190,14 +212,18 @@ fn template_placeholder_parser_rejects_tokens_after_one_expression() {
 
 #[test]
 fn template_placeholder_errors_propagate_through_template_construction() {
-    let parser = Parser::new("value");
+    let mut parser = Parser::new("value");
     let direct = parser
-        .parse_template_placeholder("value +")
+        .parse_template_placeholder("value +", None)
         .expect_err("an incomplete placeholder is invalid");
     assert!(direct.known_syntax, "{direct:?}");
 
     let template = parser
-        .parse_template(vec!["head".into(), "tail".into()], vec!["value +".into()])
+        .parse_template(
+            vec!["head".into(), "tail".into()],
+            vec!["value +".into()],
+            Vec::new(),
+        )
         .expect_err("a template cannot contain an incomplete placeholder");
     assert!(template.known_syntax, "{template:?}");
 }

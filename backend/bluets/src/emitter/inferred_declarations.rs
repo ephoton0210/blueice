@@ -36,6 +36,8 @@ pub(super) struct Context<'a> {
     max_expansions: usize,
     output_options: CompilerOptions,
     map_origins: BTreeMap<usize, Type>,
+    value_query_types: &'a BTreeMap<String, Type>,
+    rendering_queries: BTreeSet<String>,
 }
 
 impl<'a> Context<'a> {
@@ -90,6 +92,8 @@ impl<'a> Context<'a> {
             checking: checked.checking,
             max_expansions: options.limits.max_type_expansions,
             map_origins: BTreeMap::new(),
+            value_query_types: &checked.value_query_types,
+            rendering_queries: BTreeSet::new(),
         };
         for (declaration, _) in super::runtime_declarations(&module.declarations) {
             let Declaration::Variable(variable) = declaration else {
@@ -583,6 +587,32 @@ impl<'a> Context<'a> {
             }
             _ => {}
         }
+    }
+
+    fn public_value_query(&self, name: &str) -> Option<String> {
+        let (owner, query) = name.strip_prefix("\0ambient:")?.split_once('\0')?;
+        let (query, _) = query.strip_prefix("typeof ")?.rsplit_once('@')?;
+        let root = query.split('.').next()?;
+        let source = self.project.modules.get(owner)?;
+        if self.project.is_external_module(source) {
+            return None;
+        }
+        let shadowed = self
+            .module
+            .declarations
+            .iter()
+            .any(|declaration| match declaration {
+                Declaration::Variable(value) => value.name == root,
+                Declaration::Function(value) => value.name == root,
+                Declaration::Class(value) => value.name == root,
+                Declaration::Enum(value) => value.name == root,
+                Declaration::Namespace(value) => value.name == root,
+                Declaration::Import(value) => {
+                    value.bindings.iter().any(|binding| binding.local == root)
+                }
+                _ => false,
+            });
+        (!shadowed).then(|| query.to_string())
     }
 
     fn function_initializer(&self, variable: &VariableDeclaration) -> Option<String> {

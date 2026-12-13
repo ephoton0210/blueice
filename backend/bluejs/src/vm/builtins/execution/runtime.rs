@@ -445,7 +445,9 @@ impl Vm {
                 // Adding the marker property grows the helper's state, which
                 // can run a major collection: root the result first.
                 self.stack.push(values.clone());
-                self.with_roots(|heap| heap.set(state.record, "zipStarted", Value::Bool(true)))?;
+                self.with_roots_lazy(|heap| {
+                    heap.set(state.record, "zipStarted", Value::Bool(true))
+                })?;
                 let result = self.iterator_result(values, false);
                 self.stack.pop();
                 result
@@ -492,7 +494,7 @@ impl Vm {
         metadata: ObjectId,
         values: Vec<Value>,
     ) -> Result<Value, RuntimeError> {
-        let result = self.with_roots(|heap| heap.alloc_object(None))?;
+        let result = self.with_roots_lazy(|heap| heap.alloc_object(None))?;
         let base = self.stack.len();
         self.stack.push(Value::Object(result));
         let outcome = (|| {
@@ -843,7 +845,10 @@ impl Vm {
         if let RuntimeError::Thrown(value) = &error {
             self.stack.push(value.clone());
         }
+        let origin = self.take_pending_throw_origin();
+        let _origin_charge = self.charge_diagnostic_payload(origin.payload_bytes());
         let _ = self.iterator_close_direct(iterator);
+        self.restore_pending_throw_origin(origin);
         self.stack.truncate(base);
         Err(error)
     }
@@ -1181,7 +1186,7 @@ impl Vm {
                 if let RuntimeError::Thrown(value) = &error {
                     self.stack.push(value.clone());
                 }
-                let _ = self.iterator_close(record);
+                self.iterator_close_preserving_throw(record);
                 self.stack.truncate(base);
                 Err(error)
             }
@@ -1407,64 +1412,6 @@ impl Vm {
         Ok(Value::Undefined)
     }
 
-    pub(in super::super::super) fn template_object(
-        &mut self,
-        site: &crate::bytecode::TemplateSite,
-    ) -> Result<Value, RuntimeError> {
-        if let Some(&id) = self.templates.get(&site.id) {
-            return Ok(Value::Object(id));
-        }
-        let base = self.stack.len();
-        let result = (|| {
-            for string in site.raw.iter().chain(site.cooked.iter().flatten()) {
-                self.check_string(&Value::String(string.clone()))?;
-            }
-            let raw = self.array_from(site.raw.iter().cloned().map(Value::String).collect())?;
-            self.stack.push(raw.clone());
-            let cooked = self.array_from(
-                site.cooked
-                    .iter()
-                    .cloned()
-                    .map(|s| s.map_or(Value::Undefined, Value::String))
-                    .collect(),
-            )?;
-            self.stack.push(cooked.clone());
-            self.define_data(
-                cooked.object_id().unwrap(),
-                "raw",
-                raw.clone(),
-                false,
-                false,
-                false,
-            )?;
-            for array in [&raw, &cooked] {
-                let id = array.object_id().unwrap();
-                for key in self
-                    .heap
-                    .own_property_keys(id)
-                    .expect("the unpublished template array remains rooted")
-                {
-                    let mut desc = self
-                        .heap
-                        .get_own_property_descriptor(id, &key)
-                        .expect("a fresh ordinary template array has no namespace export cells")
-                        .expect("the key came from this template array");
-                    desc.writable = Some(false);
-                    desc.configurable = Some(false);
-                    self.with_roots(|heap| heap.define_own_property(id, key, desc))?;
-                }
-                self.heap
-                    .prevent_extensions(id)
-                    .expect("the unpublished template array remains rooted");
-            }
-            self.heap.root(cooked.object_id().unwrap())?;
-            self.templates
-                .insert(site.id.clone(), cooked.object_id().unwrap());
-            Ok(cooked)
-        })();
-        self.stack.truncate(base);
-        result
-    }
     pub(in super::super::super) fn get_iterator(
         &mut self,
         value: &Value,
@@ -1487,11 +1434,11 @@ impl Vm {
             self.stack.push(iterator.clone());
             let next = self.get_property(&iterator, &"next".into())?;
             self.stack.push(next.clone());
-            let record = self.with_roots(|heap| heap.alloc_object(None))?;
+            let record = self.with_roots_lazy(|heap| heap.alloc_object(None))?;
             self.stack.push(Value::Object(record));
-            self.with_roots(|heap| heap.set(record, "iterator", iterator))?;
-            self.with_roots(|heap| heap.set(record, "next", next))?;
-            self.with_roots(|heap| heap.set(record, "done", Value::Bool(false)))?;
+            self.with_roots_lazy(|heap| heap.set(record, "iterator", iterator.clone()))?;
+            self.with_roots_lazy(|heap| heap.set(record, "next", next.clone()))?;
+            self.with_roots_lazy(|heap| heap.set(record, "done", Value::Bool(false)))?;
             Ok(Value::Object(record))
         })();
         self.stack.truncate(base);
@@ -1524,7 +1471,7 @@ impl Vm {
             .expect("GetIterator creates an iterator record");
         self.stack.push(Value::Object(record_id));
         let result =
-            self.with_roots(|heap| heap.set(record_id, "asyncFromSync", Value::Bool(true)));
+            self.with_roots_lazy(|heap| heap.set(record_id, "asyncFromSync", Value::Bool(true)));
         self.stack.pop();
         result?;
         Ok(Value::Object(record_id))
@@ -1547,11 +1494,11 @@ impl Vm {
             self.stack.push(iterator.clone());
             let next = self.get_property(&iterator, &"next".into())?;
             self.stack.push(next.clone());
-            let record = self.with_roots(|heap| heap.alloc_object(None))?;
+            let record = self.with_roots_lazy(|heap| heap.alloc_object(None))?;
             self.stack.push(Value::Object(record));
-            self.with_roots(|heap| heap.set(record, "iterator", iterator))?;
-            self.with_roots(|heap| heap.set(record, "next", next))?;
-            self.with_roots(|heap| heap.set(record, "done", Value::Bool(false)))?;
+            self.with_roots_lazy(|heap| heap.set(record, "iterator", iterator.clone()))?;
+            self.with_roots_lazy(|heap| heap.set(record, "next", next.clone()))?;
+            self.with_roots_lazy(|heap| heap.set(record, "done", Value::Bool(false)))?;
             Ok(Value::Object(record))
         })();
         self.stack.truncate(base);
@@ -1584,6 +1531,8 @@ impl Vm {
             .get_own(record, "next")
             .expect("the validated private iterator record remains live")
             .unwrap_or(Value::Undefined);
+        self.with_roots_lazy(|heap| heap.set(record, "asyncNextPending", Value::Bool(true)))?;
+        let epoch = self.throw_epoch;
         let result = self.call_native(next, iterator, argument.into_iter().collect(), false);
         if !matches!(
             self.heap
@@ -1595,11 +1544,26 @@ impl Vm {
         }
         match result {
             Ok(result) => self.async_from_sync_continue(record, result, true),
-            Err(error) => {
-                let error = self.error_value(error)?;
-                self.promise_reject(error)
-            }
+            Err(error) => self.async_iterator_rejection(error, epoch),
         }
+    }
+
+    fn async_iterator_rejection(
+        &mut self,
+        error: RuntimeError,
+        previous_epoch: u64,
+    ) -> Result<Value, RuntimeError> {
+        if !error.is_catchable() {
+            return Err(error);
+        }
+        // Preserve a fresh getter/callback throw, including explicit absence.
+        // A native validation error without a callee throw uses the protocol
+        // instruction's certified operand site.
+        let origin = self.caught_rejection_origin(previous_epoch);
+        self.with_rejection_origin(Some(origin), |vm| {
+            let error = vm.error_value(error)?;
+            vm.promise_reject(error)
+        })
     }
 
     pub(in super::super::super) fn async_from_sync_handler(
@@ -1609,7 +1573,8 @@ impl Vm {
         let prototype = self
             .function_prototype()
             .expect("the AsyncFromSync continuation already created a native Promise");
-        let id = self.with_roots(|heap| heap.alloc_native_function(function, "", prototype))?;
+        let id =
+            self.with_roots_lazy(|heap| heap.alloc_native_function(function, "", prototype))?;
         self.stack.push(Value::Object(id));
         let result = (|| {
             self.define_data(id, "name", Value::String("".into()), false, false, true)?;
@@ -1633,6 +1598,7 @@ impl Vm {
         close_on_rejection: bool,
     ) -> Result<Value, RuntimeError> {
         let base = self.stack.len();
+        let epoch = self.throw_epoch;
         let outcome = (|| {
             if !matches!(result, Value::Object(_)) {
                 return Err(RuntimeError::TypeError(
@@ -1655,15 +1621,15 @@ impl Vm {
                         if let RuntimeError::Thrown(thrown) = &error {
                             self.stack.push(thrown.clone());
                         }
-                        let _ = self.iterator_close(&Value::Object(record));
+                        self.iterator_close_preserving_throw(&Value::Object(record));
                         self.stack.truncate(error_base);
                     }
                     return Err(error);
                 }
             };
+            self.stack.push(value_wrapper.clone());
             let target = self.new_promise()?;
-            self.stack
-                .extend([value_wrapper.clone(), Value::Object(target)]);
+            self.stack.push(Value::Object(target));
             let fulfilled = self
                 .async_from_sync_handler(NativeFunction::AsyncFromSyncFulfill { target, done })?;
             // Each later allocation (the other handler, the derived
@@ -1690,10 +1656,7 @@ impl Vm {
         self.stack.truncate(base);
         match outcome {
             Ok(value) => Ok(value),
-            Err(error) => {
-                let error = self.error_value(error)?;
-                self.promise_reject(error)
-            }
+            Err(error) => self.async_iterator_rejection(error, epoch),
         }
     }
 
@@ -1762,6 +1725,16 @@ impl Vm {
                 .set(record, "done", Value::Bool(true))
                 .expect("the private iterator record owns its existing Boolean done field");
             self.stack.truncate(base);
+        }
+        if outcome.is_ok() {
+            let base = self.stack.len();
+            if let Ok(Some(value)) = &outcome {
+                self.stack.push(value.clone());
+            }
+            let updated = self
+                .with_roots_lazy(|heap| heap.set(record, "asyncNextPending", Value::Bool(false)));
+            self.stack.truncate(base);
+            updated?;
         }
         outcome
     }

@@ -10,6 +10,10 @@
 use super::*;
 use std::collections::HashMap;
 
+mod module;
+mod source_parser;
+use source_parser::JsonSourceParser;
+
 type JsonSourceMap = HashMap<(ObjectId, JsString), (Value, JsString)>;
 
 impl Vm {
@@ -69,7 +73,9 @@ impl Vm {
                 Ok(value)
             }
             Err(error) => {
-                self.heap.unroot(root)?;
+                self.heap
+                    .unroot(root)
+                    .expect("this initializer owns its temporary root");
                 Err(error)
             }
         }
@@ -86,9 +92,7 @@ impl Vm {
             let input = input
                 .to_utf8()
                 .map_err(|_| RuntimeError::SyntaxError("invalid JSON text".into()))?;
-            let parsed = JsonSourceParser::new(&input)
-                .parse()
-                .map_err(|_| RuntimeError::SyntaxError("invalid JSON text".into()))?;
+            let parsed = JsonSourceParser::new(&input).parse()?;
             let mut sources = JsonSourceMap::new();
             let value = self.json_from_node(&parsed, &mut sources)?;
             let reviver = reviver.cloned().unwrap_or(Value::Undefined);
@@ -106,7 +110,11 @@ impl Vm {
             self.stack.push(Value::Object(wrapper));
             self.define_data(wrapper, "", value, true, true, true)?;
             if let Some(source) = parsed.primitive_source() {
-                let value = self.get_property(&Value::Object(wrapper), &"".into())?;
+                let value = self
+                    .heap
+                    .get_own(wrapper, "")
+                    .expect("the fresh rooted wrapper remains live")
+                    .expect("JSON parsing installed its own root slot");
                 sources.insert((wrapper, "".into()), (value, source.clone()));
             }
             self.json_internalize(&Value::Object(wrapper), &"".into(), &reviver, &sources)
@@ -129,9 +137,13 @@ impl Vm {
         {
             return Err(RuntimeError::SyntaxError("invalid raw JSON text".into()));
         }
-        let parsed = JsonSourceParser::new(&utf8)
-            .parse()
-            .map_err(|_| RuntimeError::SyntaxError("invalid raw JSON text".into()))?;
+        let parsed = JsonSourceParser::new(&utf8).parse().map_err(|error| {
+            if matches!(error, RuntimeError::SyntaxError(_)) {
+                RuntimeError::SyntaxError("invalid raw JSON text".into())
+            } else {
+                error
+            }
+        })?;
         if parsed.is_container() {
             return Err(RuntimeError::SyntaxError("invalid raw JSON text".into()));
         }
@@ -140,25 +152,12 @@ impl Vm {
         let base = self.stack.len();
         self.stack.push(Value::Object(raw));
         let result = (|| {
-            self.define_data(raw, "rawJSON", Value::String(text), true, true, true)?;
-            if !self.object_define_own_property(
-                raw,
-                "rawJSON".into(),
-                PropertyDescriptor {
-                    writable: Some(false),
-                    configurable: Some(false),
-                    ..Default::default()
-                },
-            )? {
-                return Err(RuntimeError::TypeError(
-                    "cannot freeze raw JSON text".into(),
-                ));
-            }
-            if !self.object_prevent_extensions(raw)? {
-                return Err(RuntimeError::TypeError(
-                    "cannot freeze raw JSON object".into(),
-                ));
-            }
+            // This fresh, unexposed ordinary object has no user callbacks or
+            // exotic methods. Install its frozen data descriptor directly.
+            self.define_data(raw, "rawJSON", Value::String(text), false, true, false)?;
+            self.heap
+                .prevent_extensions(raw)
+                .expect("the rooted fresh raw JSON object remains live");
             Ok(Value::Object(raw))
         })();
         self.stack.truncate(base);
@@ -191,13 +190,13 @@ impl Vm {
             self.stack.push(holder.clone());
             let value = self.get_property(holder, &PropertyName::from(name))?;
             self.stack.push(value.clone());
-            let source = match holder {
-                Value::Object(object) => sources
-                    .get(&(*object, name.clone()))
-                    .filter(|(parsed, _)| crate::heap::same_value(parsed, &value))
-                    .map(|(_, source)| source.clone()),
-                _ => None,
-            };
+            let object = holder
+                .object_id()
+                .expect("JSON internalization receives its ordinary wrapper or an object child");
+            let source = sources
+                .get(&(object, name.clone()))
+                .filter(|(parsed, _)| crate::heap::same_value(parsed, &value))
+                .map(|(_, source)| source.clone());
             if let Value::Object(object) = value {
                 if self.is_array(&Value::Object(object))? {
                     let length = self.get_property(&Value::Object(object), &"length".into())?;
@@ -290,8 +289,9 @@ impl Vm {
             }
             JsonNode::Array(values) => {
                 let prototype = self.array_prototype;
-                let array =
-                    self.with_roots(|heap| heap.alloc_array(values.len() as u32, Some(prototype)))?;
+                let array = self.with_roots_lazy(|heap| {
+                    heap.alloc_array(values.len() as u32, Some(prototype))
+                })?;
                 self.stack.push(Value::Object(array));
                 let result = (|| {
                     for (index, child) in values.iter().enumerate() {
@@ -299,7 +299,7 @@ impl Vm {
                         let value = self.json_from_node(child, sources)?;
                         self.stack.push(value.clone());
                         let key: JsString = index.to_string().into();
-                        self.with_roots(|heap| heap.set(array, key.clone(), value.clone()))?;
+                        self.with_roots_lazy(|heap| heap.set(array, key.clone(), value.clone()))?;
                         self.json_record_source(array, key, child, &value, sources);
                         self.stack.pop();
                     }
@@ -310,14 +310,14 @@ impl Vm {
             }
             JsonNode::Object(values) => {
                 let prototype = self.object_prototype;
-                let object = self.with_roots(|heap| heap.alloc_object(Some(prototype)))?;
+                let object = self.with_roots_lazy(|heap| heap.alloc_object(Some(prototype)))?;
                 self.stack.push(Value::Object(object));
                 let result = (|| {
                     for (key, child) in values {
                         self.charge_step()?;
                         let value = self.json_from_node(child, sources)?;
                         self.stack.push(value.clone());
-                        self.with_roots(|heap| heap.set(object, key.clone(), value.clone()))?;
+                        self.with_roots_lazy(|heap| heap.set(object, key.clone(), value.clone()))?;
                         self.json_record_source(object, key.clone(), child, &value, sources);
                         self.stack.pop();
                     }
@@ -439,7 +439,12 @@ impl Vm {
         let primitive = if let Value::Object(object) = space {
             if self.heap.boxed_string(*object)?.is_some() {
                 Value::String(self.coerce_string(space)?)
-            } else if matches!(self.heap.boxed_primitive(*object)?, Some(Value::Number(_))) {
+            } else if matches!(
+                self.heap
+                    .boxed_primitive(*object)
+                    .expect("the preceding boxed-string lookup validated this receiver"),
+                Some(Value::Number(_))
+            ) {
                 Value::Number(self.coerce_number(space)?)
             } else {
                 Value::Undefined
@@ -467,35 +472,30 @@ impl Vm {
 
     fn json_property_list_key(&mut self, item: &Value) -> Result<Option<JsString>, RuntimeError> {
         match item {
-            Value::String(_) | Value::Number(_) => Ok(Some(self.coerce_string(item)?)),
-            Value::Object(object) if self.heap.boxed_string(*object)?.is_some() => {
+            Value::String(_) | Value::Number(_) => Ok(Some(
+                primitive::string(item)
+                    .expect("primitive String and Number property-list keys cannot throw"),
+            )),
+            Value::Object(object)
+                if self
+                    .heap
+                    .boxed_string(*object)
+                    .expect("Get returned a value retained on the property-list stack")
+                    .is_some() =>
+            {
                 Ok(Some(self.coerce_string(item)?))
             }
             Value::Object(object)
                 if matches!(
-                    self.heap.boxed_primitive(*object)?,
-                    Some(Value::String(_) | Value::Number(_))
+                    self.heap
+                        .boxed_primitive(*object)
+                        .expect("the preceding boxed-string lookup validated this receiver"),
+                    Some(Value::Number(_))
                 ) =>
             {
                 Ok(Some(self.coerce_string(item)?))
             }
             _ => Ok(None),
-        }
-    }
-
-    /// ECMAScript `IsArray`, including the transparent Proxy recursion.
-    pub(super) fn is_array(&self, value: &Value) -> Result<bool, RuntimeError> {
-        let Value::Object(mut object) = value else {
-            return Ok(false);
-        };
-        loop {
-            if self.heap.is_array(object)? {
-                return Ok(true);
-            }
-            let Some((target, _)) = self.heap.proxy(object)? else {
-                return Ok(false);
-            };
-            object = target;
         }
     }
 
@@ -516,7 +516,10 @@ impl Vm {
             self.stack.push(value.clone());
             if matches!(value, Value::Object(_) | Value::BigInt(_)) {
                 let to_json = self.get_property(&value, &"toJSON".into())?;
-                if self.is_callable(&to_json)? {
+                if self
+                    .is_callable(&to_json)
+                    .expect("Get returned a live local value or an imported facade")
+                {
                     value = self.call_native(
                         to_json,
                         value.clone(),
@@ -552,7 +555,8 @@ impl Vm {
             Value::Null => Ok(Some("null".into())),
             Value::Bool(value) => Ok(Some(if *value { "true" } else { "false" }.into())),
             Value::Number(value) => Ok(Some(if value.is_finite() {
-                primitive::string(&Value::Number(*value))?
+                primitive::string(&Value::Number(*value))
+                    .expect("primitive Number formatting cannot fail")
             } else {
                 "null".into()
             })),
@@ -561,35 +565,54 @@ impl Vm {
             )),
             Value::String(value) => Ok(Some(json_quote(value).into())),
             Value::Object(object) => {
-                if self.heap.is_raw_json(*object)? {
-                    let text = self.get_property(value, &"rawJSON".into())?;
-                    let Value::String(text) = text else {
-                        unreachable!("a branded raw JSON object retains its frozen text");
-                    };
-                    return Ok(Some(text));
+                if self
+                    .heap
+                    .is_raw_json(*object)
+                    .expect("JSON Str retains values returned by validated Get and calls")
+                {
+                    let text = self
+                        .heap
+                        .get_own(*object, "rawJSON")
+                        .expect("the validated raw JSON object remains live")
+                        .expect("a branded raw JSON object retains its frozen text");
+                    return Ok(Some(
+                        text.as_string()
+                            .expect("raw JSON publication installs a frozen String")
+                            .clone(),
+                    ));
                 }
-                if self.heap.boxed_string(*object)?.is_some() {
+                if self
+                    .heap
+                    .boxed_string(*object)
+                    .expect("raw JSON classification validated this retained object")
+                    .is_some()
+                {
                     let string = Value::String(self.coerce_string(value)?);
                     return self.json_serialize(&string, state, indent);
                 }
                 if let Some(primitive) = self
                     .heap
-                    .boxed_primitive(*object)?
-                    .or(self.test262_foreign_boxed_primitive(*object)?)
+                    .boxed_primitive(*object)
+                    .expect("raw JSON classification validated this retained object")
+                    .or(self.test262_foreign_boxed_primitive(*object).expect(
+                        "successful Get validated the facade whose membrane retains its realm and target",
+                    ))
                 {
                     return match primitive {
                         Value::Number(_) => {
                             let number = Value::Number(self.coerce_number(value)?);
                             self.json_serialize(&number, state, indent)
                         }
-                        Value::String(_) => {
-                            let string = Value::String(self.coerce_string(value)?);
-                            self.json_serialize(&string, state, indent)
-                        }
+                        // String wrappers use their distinct BoxedString kind
+                        // and were handled above; other scalar wrappers need
+                        // no observable numeric coercion here.
                         primitive => self.json_serialize(&primitive, state, indent),
                     };
                 }
-                if self.is_callable(value)? {
+                if self
+                    .is_callable(value)
+                    .expect("raw JSON classification validated this retained receiver")
+                {
                     return Ok(None);
                 }
                 if state.stack.borrow().contains(object) {
@@ -730,9 +753,8 @@ impl Vm {
     }
 }
 
-/// A parsed JSON value retaining each primitive's original JSON source text.
-/// `JSON.parse` needs this record only while it invokes a reviver; the public
-/// result remains ordinary ECMAScript values and objects.
+/// Parsed JSON. Reviver parses retain primitive source text; module parses
+/// omit it. Public results remain ordinary ECMAScript values and objects.
 enum JsonNode {
     Primitive { value: Value, source: JsString },
     Array(Vec<JsonNode>),
@@ -749,249 +771,6 @@ impl JsonNode {
 
     fn is_container(&self) -> bool {
         matches!(self, Self::Array(_) | Self::Object(_))
-    }
-}
-
-/// Small JSON grammar reader used instead of a data-only deserializer so the
-/// reviver can receive its normative source-text context. It deliberately
-/// records duplicate object names in source order: ordinary property creation
-/// retains the first key position while the final occurrence supplies both the
-/// final value and source text.
-/// Decodes an already-validated JSON string token's body (the bytes between
-/// its quotes) into UTF-16 code units. A `\uXXXX` escape is taken as its raw
-/// code unit with no surrogate-pairing requirement, matching JSON's own
-/// grammar and the WTF-16 strings JS itself allows -- unlike `serde_json`'s
-/// UTF-8-`String`-based decoder, this can represent a lone surrogate.
-fn decode_json_string_body(body: &str) -> Vec<u16> {
-    let bytes = body.as_bytes();
-    let mut units = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' {
-            match bytes[i + 1] {
-                b'"' => units.push(u16::from(b'"')),
-                b'\\' => units.push(u16::from(b'\\')),
-                b'/' => units.push(u16::from(b'/')),
-                b'b' => units.push(0x08),
-                b'f' => units.push(0x0c),
-                b'n' => units.push(u16::from(b'\n')),
-                b'r' => units.push(u16::from(b'\r')),
-                b't' => units.push(u16::from(b'\t')),
-                b'u' => {
-                    let code = u16::from_str_radix(&body[i + 2..i + 6], 16)
-                        .expect("the scan above validated four hex digits");
-                    units.push(code);
-                    i += 6;
-                    continue;
-                }
-                _ => unreachable!("the scan above validated this escape"),
-            }
-            i += 2;
-        } else {
-            let character = body[i..].chars().next().expect("i is a character boundary");
-            let mut buf = [0u16; 2];
-            units.extend_from_slice(character.encode_utf16(&mut buf));
-            i += character.len_utf8();
-        }
-    }
-    units
-}
-
-struct JsonSourceParser<'a> {
-    input: &'a str,
-    index: usize,
-}
-
-impl<'a> JsonSourceParser<'a> {
-    fn new(input: &'a str) -> Self {
-        Self { input, index: 0 }
-    }
-
-    fn parse(mut self) -> Result<JsonNode, ()> {
-        self.skip_whitespace();
-        let value = self.value()?;
-        self.skip_whitespace();
-        (self.index == self.input.len()).then_some(value).ok_or(())
-    }
-
-    fn value(&mut self) -> Result<JsonNode, ()> {
-        self.skip_whitespace();
-        let start = self.index;
-        match self.peek() {
-            Some(b'{') => self.object(),
-            Some(b'[') => self.array(),
-            Some(b'"') => {
-                let value = Value::String(self.string()?);
-                Ok(JsonNode::Primitive {
-                    value,
-                    source: self.input[start..self.index].into(),
-                })
-            }
-            Some(b't') => self.keyword("true", Value::Bool(true), start),
-            Some(b'f') => self.keyword("false", Value::Bool(false), start),
-            Some(b'n') => self.keyword("null", Value::Null, start),
-            Some(b'-' | b'0'..=b'9') => self.number(start),
-            _ => Err(()),
-        }
-    }
-
-    fn array(&mut self) -> Result<JsonNode, ()> {
-        self.expect(b'[')?;
-        self.skip_whitespace();
-        if self.take(b']') {
-            return Ok(JsonNode::Array(Vec::new()));
-        }
-        let mut values = Vec::new();
-        loop {
-            values.push(self.value()?);
-            self.skip_whitespace();
-            if self.take(b']') {
-                return Ok(JsonNode::Array(values));
-            }
-            self.expect(b',')?;
-            self.skip_whitespace();
-        }
-    }
-
-    fn object(&mut self) -> Result<JsonNode, ()> {
-        self.expect(b'{')?;
-        self.skip_whitespace();
-        if self.take(b'}') {
-            return Ok(JsonNode::Object(Vec::new()));
-        }
-        let mut values = Vec::new();
-        loop {
-            self.skip_whitespace();
-            let key = self.string()?;
-            self.skip_whitespace();
-            self.expect(b':')?;
-            let value = self.value()?;
-            values.push((key, value));
-            self.skip_whitespace();
-            if self.take(b'}') {
-                return Ok(JsonNode::Object(values));
-            }
-            self.expect(b',')?;
-            self.skip_whitespace();
-        }
-    }
-
-    fn keyword(&mut self, keyword: &str, value: Value, start: usize) -> Result<JsonNode, ()> {
-        if !self.input[self.index..].starts_with(keyword) {
-            return Err(());
-        }
-        self.index += keyword.len();
-        Ok(JsonNode::Primitive {
-            value,
-            source: self.input[start..self.index].into(),
-        })
-    }
-
-    fn number(&mut self, start: usize) -> Result<JsonNode, ()> {
-        self.take(b'-');
-        match self.peek() {
-            Some(b'0') => self.index += 1,
-            Some(b'1'..=b'9') => {
-                self.index += 1;
-                while matches!(self.peek(), Some(b'0'..=b'9')) {
-                    self.index += 1;
-                }
-            }
-            _ => return Err(()),
-        }
-        if self.take(b'.') {
-            let decimal_start = self.index;
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.index += 1;
-            }
-            if self.index == decimal_start {
-                return Err(());
-            }
-        }
-        if matches!(self.peek(), Some(b'e' | b'E')) {
-            self.index += 1;
-            self.take(b'+');
-            self.take(b'-');
-            let exponent_start = self.index;
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.index += 1;
-            }
-            if self.index == exponent_start {
-                return Err(());
-            }
-        }
-        let source: JsString = self.input[start..self.index].into();
-        let value = self.input[start..self.index]
-            .parse::<f64>()
-            .map_err(|_| ())?;
-        Ok(JsonNode::Primitive {
-            value: Value::Number(value),
-            source,
-        })
-    }
-
-    fn string(&mut self) -> Result<JsString, ()> {
-        let start = self.index;
-        self.expect(b'"')?;
-        loop {
-            match self.peek() {
-                Some(b'"') => {
-                    let body = &self.input[start + 1..self.index];
-                    self.index += 1;
-                    return Ok(JsString::from_code_units(decode_json_string_body(body)));
-                }
-                Some(b'\\') => {
-                    self.index += 1;
-                    match self.peek() {
-                        Some(b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't') => {
-                            self.index += 1;
-                        }
-                        Some(b'u') => {
-                            self.index += 1;
-                            for _ in 0..4 {
-                                if !matches!(
-                                    self.peek(),
-                                    Some(b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F')
-                                ) {
-                                    return Err(());
-                                }
-                                self.index += 1;
-                            }
-                        }
-                        _ => return Err(()),
-                    }
-                }
-                Some(byte) if byte < 0x20 => return Err(()),
-                Some(_) => {
-                    let character = self.input[self.index..].chars().next().ok_or(())?;
-                    self.index += character.len_utf8();
-                }
-                None => return Err(()),
-            }
-        }
-    }
-
-    fn skip_whitespace(&mut self) {
-        while matches!(self.peek(), Some(b' ' | b'\n' | b'\r' | b'\t')) {
-            self.index += 1;
-        }
-    }
-
-    fn expect(&mut self, byte: u8) -> Result<(), ()> {
-        self.take(byte).then_some(()).ok_or(())
-    }
-
-    fn take(&mut self, byte: u8) -> bool {
-        if self.peek() == Some(byte) {
-            self.index += 1;
-            true
-        } else {
-            false
-        }
-    }
-
-    fn peek(&self) -> Option<u8> {
-        self.input.as_bytes().get(self.index).copied()
     }
 }
 

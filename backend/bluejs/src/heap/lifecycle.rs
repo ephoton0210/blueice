@@ -54,7 +54,7 @@ impl Heap {
         HeapStats {
             nursery_objects: self.nursery.len(),
             tenured_objects: self.objects.len() - self.nursery.len(),
-            managed_bytes: self.managed_bytes,
+            managed_bytes: self.managed_bytes.get(),
             next_major_bytes: self.next_major_bytes,
             minor_collections: self.minor_collections,
             major_collections: self.major_collections,
@@ -66,13 +66,27 @@ impl Heap {
     /// Old objects are not reclaimed here; their current young edges are
     /// conservatively retained until a major collection proves them dead.
     pub fn collect_minor(&mut self) {
-        self.minor_gc(&[]);
+        if let Err(error) = self.try_collect_minor() {
+            self.collection_error = Some(error);
+        }
     }
 
     /// Reclaims unreachable objects in both generations, including cycles.
     /// This is also the future process-pressure monitor's collection hook.
     pub fn collect_major(&mut self) {
-        self.major_gc(&[]);
+        if let Err(error) = self.try_collect_major() {
+            self.collection_error = Some(error);
+        }
+    }
+
+    /// Reclaims the nursery after admitting all native marking storage.
+    pub fn try_collect_minor(&mut self) -> Result<(), HeapError> {
+        self.minor_gc(ProtectedRoots::Slice(&[]))
+    }
+
+    /// Reclaims both generations after admitting all native marking storage.
+    pub fn try_collect_major(&mut self) -> Result<(), HeapError> {
+        self.major_gc(ProtectedRoots::Slice(&[]))
     }
 
     pub(super) fn object(&self, id: ObjectId) -> Result<&Object, HeapError> {
@@ -91,12 +105,26 @@ impl Heap {
     /// next `pop_scoped_roots` releases. Unlike `root`, this does no per-object
     /// table work; an id that is not (or no longer) in this heap is ignored
     /// when marking, and is still reported by whichever operation uses it.
-    pub(crate) fn push_scoped_roots(&mut self, roots: Vec<ObjectId>) {
-        self.scoped_roots.push(roots);
+    pub(crate) fn push_scoped_roots(&mut self, batch: GcTraceBatch) {
+        assert!(
+            self.scoped_trace.is_none(),
+            "heap operations cannot reenter the VM"
+        );
+        self.scoped_trace = Some(batch);
     }
 
-    pub(crate) fn pop_scoped_roots(&mut self) {
-        self.scoped_roots.pop();
+    pub(crate) fn pop_scoped_roots(&mut self) -> GcTraceBatch {
+        self.scoped_trace
+            .take()
+            .expect("the safepoint batch is still attached")
+    }
+
+    /// While `deferred`, an operation that would have to collect fails with
+    /// [`HeapError::CollectionDeferred`] before it changes anything, so a caller that has
+    /// not gathered its roots can try again with them. Used to skip gathering them for
+    /// the great majority of operations, which never collect.
+    pub(crate) fn set_collection_deferred(&mut self, deferred: bool) {
+        self.collection_deferred = deferred;
     }
 
     pub(super) fn ensure_room(
@@ -104,14 +132,32 @@ impl Heap {
         additional: usize,
         protected: &[ObjectId],
     ) -> Result<(), HeapError> {
+        self.ensure_room_protected(additional, ProtectedRoots::Slice(protected))
+    }
+
+    pub(super) fn ensure_room_protected(
+        &mut self,
+        additional: usize,
+        protected: ProtectedRoots<'_>,
+    ) -> Result<(), HeapError> {
+        if let Some(error) = &self.collection_error {
+            return Err(*error);
+        }
         if additional == 0 {
+            self.managed_bytes.check_room(0)?;
             return Ok(());
         }
-        let proposed = self.managed_bytes.checked_add(additional);
-        if proposed.is_none_or(|bytes| bytes >= self.next_major_bytes) {
-            self.major_gc(protected);
+        let proposed = self.managed_bytes.get().checked_add(additional);
+        if proposed.is_none_or(|bytes| bytes >= self.next_major_bytes)
+            || self.managed_bytes.would_exceed(additional)
+        {
+            if self.collection_deferred {
+                return Err(HeapError::CollectionDeferred);
+            }
+            self.major_gc(protected)?;
         }
-        let required = self.managed_bytes.checked_add(additional);
+        self.managed_bytes.check_room(additional)?;
+        let required = self.managed_bytes.get().checked_add(additional);
         if required.is_none_or(|bytes| bytes > self.config.max_heap_bytes) {
             #[cfg(any(test, coverage))]
             self.first_failed_allocation
@@ -123,133 +169,30 @@ impl Heap {
         Ok(())
     }
 
-    // Mark and sweep are separate phases, with an explicit worklist so
-    // a deep user-created graph never turns into recursive Rust calls.
-    pub(super) fn mark(&self, young_only: bool, protected: &[ObjectId]) -> HashSet<ObjectId> {
-        let mut work: Vec<_> = self
-            .roots
-            .values()
-            .copied()
-            .chain(
-                self.scoped_roots
-                    .iter()
-                    .flatten()
-                    .copied()
-                    .filter(|id| self.objects.contains_key(id)),
-            )
-            .chain(protected.iter().copied())
-            .collect();
-        if young_only {
-            for id in &self.remembered {
-                work.extend(self.objects[id].references());
-                if let Some(metadata) = self.closure_metadata.get(id) {
-                    work.extend(metadata.references());
-                }
-            }
+    pub(super) fn minor_gc(&mut self, protected: ProtectedRoots<'_>) -> Result<(), HeapError> {
+        let marked = self.mark_without_roots(true, protected, &HashSet::new())?;
+        if let Err(error) = self.prepare_finalization_index(true, &marked) {
+            self.recycle_collector_marks(marked)?;
+            return Err(error);
         }
-        let mut marked = HashSet::new();
-        while let Some(id) = work.pop() {
-            let obj = &self.objects[&id];
-            if (young_only && !obj.young) || !marked.insert(id) {
-                continue;
-            }
-            work.extend(obj.references());
-            if let Some(metadata) = self.closure_metadata.get(&id) {
-                work.extend(metadata.references());
-            }
-        }
-        // WeakMap/WeakSet entries are ephemerons, rather than ordinary
-        // object edges. Once a live key has independently been marked, its
-        // value joins the mark worklist, and that value may in turn make
-        // another key, or a whole other table, reachable. During a minor
-        // collection old objects are retained conservatively, so old tables
-        // and old keys participate even though only young objects are marked.
-        //
-        // The fixed point is computed with a worklist rather than by
-        // rescanning every table until nothing changes: a chain in which each
-        // key's only reference is the previous key's value needs as many
-        // rescans as it has links, which is quadratic (475 seconds for a
-        // 20,000-entry WeakMap chain). Instead a table is *activated* once,
-        // when it becomes live: each of its entries either releases its value
-        // straight away (its key is already live) or waits on its key, and
-        // marking a key releases exactly the values waiting on it.
-        let key_is_live = |key: &ObjectId, marked: &HashSet<ObjectId>| {
-            if young_only {
-                self.objects
-                    .get(key)
-                    .is_some_and(|key_object| !key_object.young || marked.contains(key))
-            } else {
-                marked.contains(key)
-            }
+        self.release_realm_roots();
+        // Nursery identities are appended in serial order and drained together.
+        // Borrow that index instead of allocating a second set during collection.
+        let nursery = &self.nursery;
+        let identity = self.identity;
+        let is_young = |id: &ObjectId| {
+            id.heap == identity
+                && nursery
+                    .binary_search_by_key(&id.serial, |id| id.serial)
+                    .is_ok()
         };
-        let mut waiting: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
-        let mut ephemeron_work = Vec::new();
-        // Called once per table, at the moment it is known to be live.
-        let activate = |entries: &HashMap<WeakCollectionKey, Value>,
-                        marked: &HashSet<ObjectId>,
-                        waiting: &mut HashMap<ObjectId, Vec<ObjectId>>,
-                        ephemeron_work: &mut Vec<ObjectId>| {
-            for (key, value) in entries {
-                let Some(value) = value
-                    .object_id()
-                    .filter(|value| self.objects.contains_key(value))
-                else {
-                    continue;
-                };
-                match key {
-                    WeakCollectionKey::Object(target) if !key_is_live(target, marked) => {
-                        waiting.entry(*target).or_default().push(value);
-                    }
-                    _ => ephemeron_work.push(value),
-                }
-            }
-        };
-        for (owner, object) in &self.objects {
-            let ObjectKind::WeakCollection { entries, .. } = &object.kind else {
-                continue;
-            };
-            let table_live = if young_only {
-                !object.young || marked.contains(owner)
-            } else {
-                marked.contains(owner)
-            };
-            if table_live {
-                activate(entries, &marked, &mut waiting, &mut ephemeron_work);
-            }
-        }
-        while let Some(id) = ephemeron_work.pop() {
-            let obj = &self.objects[&id];
-            if (young_only && !obj.young) || !marked.insert(id) {
-                continue;
-            }
-            ephemeron_work.extend(obj.references());
-            if let Some(metadata) = self.closure_metadata.get(&id) {
-                ephemeron_work.extend(metadata.references());
-            }
-            // A newly marked key releases the values waiting on it, and a
-            // newly marked table becomes live for the first time.
-            if let Some(released) = waiting.remove(&id) {
-                ephemeron_work.extend(released);
-            }
-            if let ObjectKind::WeakCollection { entries, .. } = &obj.kind {
-                activate(entries, &marked, &mut waiting, &mut ephemeron_work);
-            }
-        }
-        marked
-    }
-
-    pub(super) fn minor_gc(&mut self, protected: &[ObjectId]) {
-        let marked = self.mark(true, protected);
-        let young: HashSet<_> = self.nursery.iter().copied().collect();
         let mut released_weak_entries: usize = 0;
-        for object in self.objects.values_mut() {
+        for (id, object) in &mut self.objects {
             if let ObjectKind::WeakCollection { entries, .. } = &mut object.kind {
                 let mut released: usize = 0;
                 entries.retain(|key, value| {
                     let keep = match key {
-                        WeakCollectionKey::Object(key) => {
-                            !young.contains(key) || marked.contains(key)
-                        }
+                        WeakCollectionKey::Object(key) => !is_young(key) || marked.contains(key),
                         WeakCollectionKey::Symbol(_) => true,
                     };
                     if !keep {
@@ -262,22 +205,31 @@ impl Heap {
             }
             if let ObjectKind::WeakRef { target } = &mut object.kind {
                 if target.as_ref().is_some_and(|target| {
-                    matches!(target, WeakCollectionKey::Object(key) if young.contains(key) && !marked.contains(key))
+                    matches!(target, WeakCollectionKey::Object(key) if is_young(key) && !marked.contains(key))
                 }) {
                     *target = None;
                 }
             }
             if let ObjectKind::FinalizationRegistry { cells, .. } = &mut object.kind {
-                for cell in cells {
+                for cell in cells.iter_mut() {
                     if cell.target.as_ref().is_some_and(|target| {
-                        matches!(target, WeakCollectionKey::Object(key) if young.contains(key) && !marked.contains(key))
+                        matches!(target, WeakCollectionKey::Object(key) if is_young(key) && !marked.contains(key))
                     }) {
                         cell.target = None;
                     }
                 }
+                if let Some(index) = cells
+                    .iter()
+                    .position(|cell| cell.target.is_none())
+                    .filter(|_| !object.young || marked.contains(id))
+                {
+                    self.pending_finalization.insert(*id, index);
+                } else {
+                    self.pending_finalization.remove(id);
+                }
             }
         }
-        self.managed_bytes -= released_weak_entries;
+        self.managed_bytes.sub(released_weak_entries);
         for id in self.nursery.drain(..) {
             if marked.contains(&id) {
                 self.objects
@@ -285,24 +237,34 @@ impl Heap {
                     .expect("nursery handle is live")
                     .young = false;
             } else {
-                self.managed_bytes -= self
-                    .objects
-                    .remove(&id)
-                    .expect("nursery handle is live")
-                    .bytes;
+                self.managed_bytes.sub(
+                    self.objects
+                        .remove(&id)
+                        .expect("nursery handle is live")
+                        .bytes,
+                );
                 if self.closure_metadata.remove(&id).is_some() {
-                    self.managed_bytes -= CLOSURE_METADATA_BYTES;
+                    self.managed_bytes.sub(CLOSURE_METADATA_BYTES);
                 }
             }
         }
         self.remembered.clear();
+        self.clean_abort_weak_edges();
+        self.prune_finalization_cleanup_index();
+        self.prune_host_code_cache();
         self.minor_collections += 1;
+        self.recycle_collector_marks(marked)
     }
 
-    pub(super) fn major_gc(&mut self, protected: &[ObjectId]) {
-        let marked = self.mark(false, protected);
+    pub(super) fn major_gc(&mut self, protected: ProtectedRoots<'_>) -> Result<(), HeapError> {
+        let marked = self.mark_without_roots(false, protected, &HashSet::new())?;
+        if let Err(error) = self.prepare_finalization_index(false, &marked) {
+            self.recycle_collector_marks(marked)?;
+            return Err(error);
+        }
+        self.release_realm_roots();
         let mut released_weak_entries: usize = 0;
-        for object in self.objects.values_mut() {
+        for (id, object) in &mut self.objects {
             if let ObjectKind::WeakCollection { entries, .. } = &mut object.kind {
                 let mut released: usize = 0;
                 entries.retain(|key, value| {
@@ -326,16 +288,25 @@ impl Heap {
                 }
             }
             if let ObjectKind::FinalizationRegistry { cells, .. } = &mut object.kind {
-                for cell in cells {
+                for cell in cells.iter_mut() {
                     if cell.target.as_ref().is_some_and(
                         |target| matches!(target, WeakCollectionKey::Object(key) if !marked.contains(key)),
                     ) {
                         cell.target = None;
                     }
                 }
+                if let Some(index) = cells
+                    .iter()
+                    .position(|cell| cell.target.is_none())
+                    .filter(|_| marked.contains(id))
+                {
+                    self.pending_finalization.insert(*id, index);
+                } else {
+                    self.pending_finalization.remove(id);
+                }
             }
         }
-        self.managed_bytes -= released_weak_entries;
+        self.managed_bytes.sub(released_weak_entries);
         let reclaimed_metadata = self
             .closure_metadata
             .keys()
@@ -346,19 +317,30 @@ impl Heap {
                 obj.young = false;
                 true
             } else {
-                self.managed_bytes -= obj.bytes;
+                self.managed_bytes.sub(obj.bytes);
                 false
             }
         });
         self.closure_metadata.retain(|id, _| marked.contains(id));
-        self.managed_bytes -= reclaimed_metadata * CLOSURE_METADATA_BYTES;
+        self.managed_bytes
+            .sub(reclaimed_metadata * CLOSURE_METADATA_BYTES);
         self.nursery.clear();
         self.remembered.clear();
         self.next_major_bytes = self
             .managed_bytes
+            .get()
             .saturating_mul(2)
             .max(self.config.major_threshold_bytes)
             .min(self.config.max_heap_bytes);
+        self.clean_abort_weak_edges();
+        self.prune_finalization_cleanup_index();
+        self.prune_host_code_cache();
         self.major_collections += 1;
+        self.recycle_collector_marks(marked)
+    }
+
+    fn prune_finalization_cleanup_index(&mut self) {
+        self.pending_finalization
+            .retain(|id| self.objects.contains_key(id));
     }
 }

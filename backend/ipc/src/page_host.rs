@@ -4,6 +4,8 @@
 
 //! Private, versioned transport between `blueice-launcher` and its isolated
 //! BlueJS page host child.
+//! Version 60 adds a bounded, exact-document console drain. Copied diagnostic
+//! payloads share the existing document-owned native-byte accounting.
 //!
 //! This is intentionally neither the public frontend protocol nor the narrow
 //! script-to-DOM channel. A launcher creates one private Unix socket and a
@@ -12,6 +14,10 @@
 //! child never receives a filesystem path, URL to fetch, DOM handle, network
 //! authority, or a resolver callback. It receives only complete source graphs
 //! selected by its caller and reports only bounded, source-free outcomes.
+//! Version 58 adds a Core-selected render opportunity and a source-free frame
+//! pending flag, keeping frame callbacks separate from ordinary task turns.
+//! Version 57 adds a relative next-timer delay to exact-document browser-turn
+//! replies. Callback identities and process-local clock epochs stay private.
 //! Version 48 adds a child-private System execute-body arm that binds an
 //! explicit earlier, same-document page-loader program. The public debugger
 //! cannot reach this operation until both program receipts and the complete
@@ -136,8 +142,22 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::io::{self, Read, Write};
 
+mod drag_drop;
+pub use drag_drop::{
+    valid_effect_allowed as valid_drag_effect_allowed, valid_format as valid_drag_format,
+    valid_items as valid_drag_items, PageHostDragEvent, PageHostDragImage, PageHostDragKind,
+    PageHostDragOutcome,
+};
+
 /// Independent version for the private launcher-to-BlueJS-host channel.
-/// V54 distinguishes a retained emitted map that never passed child program
+/// V61 copies bounded optional original source positions with console records.
+/// V58 adds exact-document animation-frame render requests and scheduling replies.
+/// V57 returns the next relative timer wake-up after a bounded browser turn.
+/// V56 carries document-bound drag image requests. V55 adds document-bound drag
+/// events and post-default drag string tasks. V54 adds document-bound native
+/// file-selection event dispatch. (These three were V49/V46/V45 on the
+/// browsable-web branch and were renumbered after the BlueTS V45-V53 family.)
+/// V62 distinguishes a retained emitted map that never passed child program
 /// admission from stale and mismatched admitted artifacts. No caller-supplied
 /// map operation is added.
 /// V51 adds an all-or-nothing private System three-frame generated/original
@@ -155,7 +175,7 @@ use std::io::{self, Read, Write};
 /// static scope-symbol/type relation wire. V40 adds the complete linked-module
 /// private frame, stack, source-span, arm, and resume family. The public
 /// debugger wire remains independently versioned.
-pub const PAGE_HOST_PROTOCOL_VERSION: u32 = 54;
+pub const PAGE_HOST_PROTOCOL_VERSION: u32 = 62;
 
 /// Private candidate limits; core independently checks the original source.
 pub const PAGE_HOST_REPORT_POSITION_MAX_MODULE_ID_BYTES: usize = 2_048;
@@ -200,9 +220,12 @@ pub const PAGE_HOST_REALM_STATS_MAX_PROGRAMS: u32 = 2_048;
 /// cannot name more inputs than this exact child admission limit.
 pub const PAGE_HOST_MAX_MODULES_PER_GRAPH: usize = 8;
 
-/// Maximum combined child-retained static/deferred payload reported for one
+/// Maximum combined child-retained static/deferred/scheduling payload for one
 /// realm. A child that exceeds this private accounting envelope fails closed.
 pub const PAGE_HOST_REALM_RETAINED_PAYLOAD_MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+/// Document-owned scheduling payload; must match the page VM admission cap.
+pub const PAGE_HOST_SCHEDULING_PAYLOAD_MAX_BYTES: u64 = 8 * 1024 * 1024;
 
 mod debugger_shapes;
 pub use debugger_shapes::*;
@@ -439,12 +462,16 @@ pub struct PageHostRealmStats {
     pub document_generation: u64,
     pub program_count: u32,
     pub bytecode_bytes: u64,
+    /// All managed heaps owned by this document, including ShadowRealms.
     pub heap_bytes: u64,
     /// Child-owned static BlueTS debugger metadata and emitted maps, outside
     /// VM heap/bytecode. This is an aggregate byte count, not a payload.
     pub static_metadata_bytes: u64,
     /// Child-owned pending debugger queue and nested graph/AST/attachment data.
     pub deferred_payload_bytes: u64,
+    /// Owned scheduling slots, primitive buffers, execution state and agent registries.
+    /// No callback, object handle or scheduled payload crosses this boundary.
+    pub scheduling_payload_bytes: u64,
 }
 
 impl PageHostRealmStats {
@@ -458,9 +485,11 @@ impl PageHostRealmStats {
             && self.program_count <= PAGE_HOST_REALM_STATS_MAX_PROGRAMS
             && self.bytecode_bytes != u64::MAX
             && self.heap_bytes != u64::MAX
+            && self.scheduling_payload_bytes <= PAGE_HOST_SCHEDULING_PAYLOAD_MAX_BYTES
             && self
                 .static_metadata_bytes
                 .checked_add(self.deferred_payload_bytes)
+                .and_then(|bytes| bytes.checked_add(self.scheduling_payload_bytes))
                 .is_some_and(|bytes| bytes <= PAGE_HOST_REALM_RETAINED_PAYLOAD_MAX_BYTES)
     }
 }
@@ -498,6 +527,33 @@ impl PageHostChildStats {
 /// cannot claim the child before its launcher does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PageHostRequest {
+    /// Drains copied console output for exactly one current child document.
+    DrainConsole {
+        tab_id: u64,
+        document_generation: u64,
+    },
+    /// A Core-owned render opportunity, separate from ordinary task turns.
+    RunAnimationFrame {
+        tab_id: u64,
+        document_generation: u64,
+    },
+    DispatchDrag {
+        tab_id: u64,
+        document_generation: u64,
+        nodes: Vec<u64>,
+        event: PageHostDragEvent,
+    },
+    FlushDragTasks {
+        tab_id: u64,
+        document_generation: u64,
+    },
+    /// Core-selected live ancestry for a completed native selection task.
+    DispatchFileSelection {
+        tab_id: u64,
+        document_generation: u64,
+        nodes: Vec<u64>,
+        event: PageHostFileSelectionEvent,
+    },
     Hello {
         protocol_version: u32,
         session_token: String,
@@ -936,6 +992,45 @@ pub enum PageHostRequest {
 /// Child replies for [`PageHostRequest`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PageHostReply {
+    ConsoleMessages {
+        messages: crate::console::ConsoleMessages,
+        scheduling_payload_bytes: u64,
+    },
+    AnimationFrameRendered {
+        tab_id: u64,
+        document_generation: u64,
+        next_wake_in_ms: Option<u64>,
+        animation_frame_pending: bool,
+        #[serde(default)]
+        scheduling_payload_bytes: u64,
+    },
+    DragDispatched {
+        tab_id: u64,
+        document_generation: u64,
+        kind: PageHostDragKind,
+        outcome: PageHostDragOutcome,
+    },
+    DragTasksFlushed {
+        tab_id: u64,
+        document_generation: u64,
+        /// Relative task wake delay, including ready browser work and timer/
+        /// abort deadlines; no process-local clock value or
+        /// callback identity crosses the child boundary. Legacy serialized
+        /// replies may omit it; connected peers still require matching versions.
+        #[serde(default)]
+        next_wake_in_ms: Option<u64>,
+        /// Runnable frame work; Core owns the cadence and render entry.
+        #[serde(default)]
+        animation_frame_pending: bool,
+        /// Updated document scheduling ownership after this task turn.
+        #[serde(default)]
+        scheduling_payload_bytes: u64,
+    },
+    FileSelectionDispatched {
+        tab_id: u64,
+        document_generation: u64,
+        event: PageHostFileSelectionEvent,
+    },
     HelloAck {
         protocol_version: u32,
     },
@@ -1300,6 +1395,13 @@ pub enum PageHostReply {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PageHostFileSelectionEvent {
+    Input,
+    Change,
+    Cancel,
+}
+
 /// Stable transport/lifecycle failure categories.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -1358,6 +1460,33 @@ pub fn write_page_host_request<W: Write>(
 pub fn read_page_host_request<R: Read>(reader: &mut R) -> io::Result<PageHostRequest> {
     let bytes = crate::read_frame_bytes_with_limit(reader, PAGE_HOST_MAX_FRAME_BYTES)?;
     serde_json::from_slice(&bytes).map_err(io::Error::other)
+}
+
+/// Measure a complete immutable child reply before allocating encoded storage.
+/// The four-byte length prefix is included and the existing write cap is kept.
+pub fn page_host_reply_frame_len(reply: &PageHostReply) -> io::Result<usize> {
+    crate::encoded_payload_len(reply, crate::MAX_FRAME_BYTES)?
+        .checked_add(4)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "encoded frame size overflow"))
+}
+
+/// Encode a child reply into caller-admitted fixed storage. No buffer growth or
+/// external write occurs; callers retain ownership through their write/flush.
+pub fn encode_page_host_reply_into(reply: &PageHostReply, frame: &mut [u8]) -> io::Result<()> {
+    let length = page_host_reply_frame_len(reply)?;
+    if frame.len() != length {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "encoded frame storage does not match its admitted size",
+        ));
+    }
+    crate::encode_payload_into(reply, &mut frame[4..])?;
+    frame[..4].copy_from_slice(
+        &u32::try_from(length - 4)
+            .map_err(io::Error::other)?
+            .to_le_bytes(),
+    );
+    Ok(())
 }
 
 /// Writes one length-prefixed child reply frame.

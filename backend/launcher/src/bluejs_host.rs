@@ -19,10 +19,10 @@ use blueice_bluejs::{
     BlueJsPageDebuggerLinkedExecutionState, BlueJsPageDebuggerLinkedFrame,
     BlueJsPageDebuggerNestedExecutionState, BlueJsPageDebuggerValueTarget, BlueJsPageOrigin,
     BlueJsPageRuntime, BlueJsPageRuntimeConfig, BlueJsPageRuntimeError, BlueJsProgramHandle,
-    BlueJsProgramV1, BlueJsSourceIdentity, CompileError, HeapConfig, HostFunctionError,
-    HostObjectFamily, HostObjectKey, HostValue, Module, ParseError, ParsedStatementSpan,
-    RuntimeError, Value, Vm, VmConfig, VmDebuggerScopeEntry, VmDebuggerValuePreview,
-    VM_DEBUGGER_MAX_SCOPE_ENTRIES, VM_DEBUGGER_MAX_STACK_FRAMES,
+    BlueJsProgramV1, BlueJsSourceIdentity, CompileError, HeapConfig, HostFileData,
+    HostFunctionError, HostInputFilesUpdate, HostObjectFamily, HostObjectKey, HostValue, Module,
+    ParseError, ParsedStatementSpan, RuntimeError, Value, Vm, VmConfig, VmDebuggerScopeEntry,
+    VmDebuggerValuePreview, VM_DEBUGGER_MAX_SCOPE_ENTRIES, VM_DEBUGGER_MAX_STACK_FRAMES,
 };
 use blueice_bluets::{
     compile, AuthorizedModule, AuthorizedModuleLoader, AuthorizedModuleResolution, CompilerOptions,
@@ -30,8 +30,15 @@ use blueice_bluets::{
     ValidationLimits,
 };
 use blueice_bluets_bluejs::page_host_typings::{
-    page_host_document_runtime_bindings_v1, page_host_dom_event_runtime_bindings_v1,
-    page_host_dom_mutation_runtime_bindings_v1, page_host_dom_text_runtime_bindings_v1,
+    page_host_document_runtime_bindings_v1, page_host_dom_abort_runtime_bindings_v6,
+    page_host_dom_animation_frame_runtime_bindings_v12, page_host_dom_console_runtime_bindings_v14,
+    page_host_dom_custom_event_runtime_bindings_v7, page_host_dom_errors_runtime_bindings_v15,
+    page_host_dom_event_runtime_bindings_v1, page_host_dom_file_runtime_bindings_v1,
+    page_host_dom_iteration_runtime_bindings_v10, page_host_dom_mutation_runtime_bindings_v1,
+    page_host_dom_node_event_runtime_bindings_v8, page_host_dom_object_url_runtime_bindings_v5,
+    page_host_dom_rejections_runtime_bindings_v16, page_host_dom_stream_runtime_bindings_v4,
+    page_host_dom_tee_runtime_bindings_v9, page_host_dom_text_runtime_bindings_v1,
+    page_host_dom_timers_runtime_bindings_v11, page_host_dom_window_runtime_bindings_v13,
     PageHostDocumentTypingsV1,
 };
 use blueice_bluets_bluejs::{
@@ -122,7 +129,8 @@ const CHILD_DEBUGGER_METADATA_ID_NAMESPACE_START: u64 = 1 << 63;
 /// Immutable launcher-owner limits for one isolated page-host child.
 ///
 /// Per-realm envelopes and conservative child-wide reservations. Each live
-/// realm reserves its full program, root-bytecode, and VM-managed-heap budget
+/// realm reserves its full program, root-bytecode, and managed-heap budget
+/// (shared by its root VM and same-document ShadowRealms)
 /// before admission. This is not an RSS or fleet memory limit: VM accounting
 /// excludes allocator, Rust, registry, source, and operating-system overhead.
 /// Only the launcher may select these values before starting a core generation;
@@ -213,6 +221,7 @@ impl BlueJsHostRuntimeLimits {
 
 struct LiveDocument {
     generation: u64,
+    timer_epoch: Instant,
     origin: BlueJsPageOrigin,
     click_event_family: Option<HostObjectFamily>,
     pending_click_tasks: VecDeque<PendingClickTask>,
@@ -286,6 +295,12 @@ struct BoundEmittedMap {
     /// Parser-certified outer/inner ES5 spread-helper call tokens. The
     /// compiled safe points are still checked against the live generation.
     nested_spread_helper: Option<CertifiedNestedSpreadHelper>,
+    original: Option<EmittedOriginalSource>,
+}
+
+struct EmittedOriginalSource {
+    canonical_module_id: String,
+    source_hash: String,
 }
 
 struct CertifiedNestedSpreadHelper {
@@ -340,6 +355,7 @@ impl BoundEmittedMap {
             identifier_spans,
             non_evaluating_top_level_statements,
             nested_spread_helper: None,
+            original: None,
         };
         if bound
             .non_evaluating_top_level_statements
@@ -396,6 +412,28 @@ impl BoundEmittedMap {
         self.admitted_for = Some((document_generation, program));
     }
 
+    fn with_original(mut self, source: &PageHostSource) -> Result<Self, &'static str> {
+        if self.map.sources.as_slice() != [source.canonical_module_id.as_str()]
+            || self.map.sources_content.as_slice() != [source.source.as_str()]
+            || !self.map.source_root.is_empty()
+            || source.source_hash != page_host::source_hash(&source.source)
+            || source_identity(source).is_err()
+        {
+            return Err("BlueTS emitted map does not match its authorized original source");
+        }
+        self.original = Some(EmittedOriginalSource {
+            canonical_module_id: source.canonical_module_id.clone(),
+            source_hash: source.source_hash.clone(),
+        });
+        if self
+            .retained_bytes()
+            .is_none_or(|bytes| bytes > Self::MAX_RETAINED_BYTES)
+        {
+            return Err("BlueTS emitted source map exceeds retention budget");
+        }
+        Ok(self)
+    }
+
     fn retained_bytes(&self) -> Option<usize> {
         let mut bytes = std::mem::size_of::<Self>()
             .checked_add(std::mem::size_of::<PageHostDebuggerProgram>())?
@@ -427,6 +465,11 @@ impl BoundEmittedMap {
         }
         if let Some(helper) = &self.nested_spread_helper {
             bytes = bytes.checked_add(helper.name.capacity())?;
+        }
+        if let Some(original) = &self.original {
+            bytes = bytes
+                .checked_add(original.canonical_module_id.capacity())?
+                .checked_add(original.source_hash.capacity())?;
         }
         for table in [
             &self.map.sources,
@@ -497,49 +540,9 @@ enum ChildDebuggerExecutionStatus {
     Completed,
 }
 
-/// A child-local cross-program stack; the v39 same-program wire never sees it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ChildLinkedStackFrame {
-    safe_point: PageHostDebuggerSafePoint,
-    scope_entries: Vec<PageHostDebuggerScopeEntry>,
-    scope_truncated: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ChildLinkedStackSnapshot {
-    frames: [ChildLinkedStackFrame; 2],
-    stack_truncated: bool,
-    max_scope_entries: u32,
-}
-
-impl ChildLinkedStackSnapshot {
-    fn to_wire(&self) -> PageHostDebuggerLinkedStackSnapshot {
-        PageHostDebuggerLinkedStackSnapshot {
-            frames: self
-                .frames
-                .clone()
-                .map(|frame| PageHostDebuggerLinkedStackFrame {
-                    safe_point: frame.safe_point,
-                    scope_entries: frame.scope_entries,
-                    scope_truncated: frame.scope_truncated,
-                }),
-            stack_truncated: self.stack_truncated,
-            max_scope_entries: self.max_scope_entries,
-        }
-    }
-
-    fn from_wire(snapshot: &PageHostDebuggerLinkedStackSnapshot) -> Self {
-        Self {
-            frames: snapshot.frames.clone().map(|frame| ChildLinkedStackFrame {
-                safe_point: frame.safe_point,
-                scope_entries: frame.scope_entries,
-                scope_truncated: frame.scope_truncated,
-            }),
-            stack_truncated: snapshot.stack_truncated,
-            max_scope_entries: snapshot.max_scope_entries,
-        }
-    }
-}
+// The private owned linked projection uses the exact wire shape, so internal
+// validation can borrow it without cloning two further scope vectors.
+type ChildLinkedStackSnapshot = PageHostDebuggerLinkedStackSnapshot;
 
 /// A document-order declaration retained by the child in an explicitly
 /// core-selected debugger-execution document. Classic programs are admitted
@@ -666,6 +669,7 @@ struct ScriptDomCapability {
     enable_dom_text_profile: bool,
     enable_dom_mutation_profile: bool,
     enable_dom_event_profile: bool,
+    enable_dom_file_profile: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -674,11 +678,14 @@ enum PageDomProfile {
     Text,
     Mutation,
     Event,
+    File,
 }
 
 impl ScriptDomCapability {
     fn profile(&self) -> PageDomProfile {
-        if self.enable_dom_event_profile {
+        if self.enable_dom_file_profile {
+            PageDomProfile::File
+        } else if self.enable_dom_event_profile {
             PageDomProfile::Event
         } else if self.enable_dom_mutation_profile {
             PageDomProfile::Mutation
@@ -699,6 +706,141 @@ struct ScriptDomClient {
 }
 
 impl ScriptDomClient {
+    fn event_path(&mut self, target: ScriptDocumentTarget, node: u64) -> io::Result<Vec<u64>> {
+        match self.call(target, ScriptRequest::GetEventPath { target, node })? {
+            ScriptReply::EventPath { nodes }
+                if nodes.first() == Some(&node)
+                    && nodes.len() <= 256
+                    && !nodes.contains(&0)
+                    && nodes.iter().collect::<std::collections::HashSet<_>>().len()
+                        == nodes.len() =>
+            {
+                Ok(nodes)
+            }
+            _ => {
+                self.stream = None;
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Invalid core event ancestry",
+                ))
+            }
+        }
+    }
+    fn file_value(&mut self, target: ScriptDocumentTarget, node: u64) -> io::Result<HostValue> {
+        match self.call(target, ScriptRequest::GetFileValue { target, node })? {
+            ScriptReply::FileValue { value } => Ok(value.map_or(HostValue::Undefined, |value| {
+                HostValue::String(value.into())
+            })),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "File value unavailable",
+            )),
+        }
+    }
+    fn file_action(
+        &mut self,
+        target: ScriptDocumentTarget,
+        node: u64,
+        reset: bool,
+    ) -> io::Result<()> {
+        let request = if reset {
+            ScriptRequest::ResetForm { target, node }
+        } else {
+            ScriptRequest::ClearInputFiles { target, node }
+        };
+        match self.call(target, request)? {
+            ScriptReply::Ack => Ok(()),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "File action unavailable",
+            )),
+        }
+    }
+    fn get_document(&mut self, target: ScriptDocumentTarget) -> io::Result<u64> {
+        match self.call(target, ScriptRequest::GetDocument { target })? {
+            ScriptReply::NodeCreated { node } if node != 0 => Ok(node),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Live document unavailable",
+            )),
+        }
+    }
+    fn get_input_files(
+        &mut self,
+        target: ScriptDocumentTarget,
+        node: u64,
+        known_revision: Option<u64>,
+    ) -> io::Result<HostInputFilesUpdate> {
+        let ScriptReply::InputFiles { revision, files } =
+            self.call(target, ScriptRequest::GetInputFiles { target, node })?
+        else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Selected metadata unavailable",
+            ));
+        };
+        let Some(files) = files else {
+            return Ok(HostInputFilesUpdate::NotFileInput);
+        };
+        if files.len() > 16
+            || files
+                .iter()
+                .fold(0usize, |total, file| total.saturating_add(file.size))
+                > 1_048_576
+            || files
+                .iter()
+                .any(|file| file.name.len() > 255 || file.media_type.len() > 127)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Selected metadata exceeds limits",
+            ));
+        }
+        if known_revision == Some(revision) {
+            return Ok(HostInputFilesUpdate::Unchanged);
+        }
+        let mut selected = Vec::with_capacity(files.len());
+        for (index, file) in files.into_iter().enumerate() {
+            let mut bytes = Vec::with_capacity(file.size);
+            while bytes.len() < file.size {
+                let length = (file.size - bytes.len()).min(script::SCRIPT_MAX_FILE_CHUNK_BYTES);
+                let reply = self.call(
+                    target,
+                    ScriptRequest::ReadInputFile {
+                        target,
+                        node,
+                        revision,
+                        index,
+                        offset: bytes.len(),
+                        length,
+                    },
+                )?;
+                let ScriptReply::InputFileBytes { bytes: chunk } = reply else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Selected content unavailable",
+                    ));
+                };
+                if chunk.len() != length {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Selected content range invalid",
+                    ));
+                }
+                bytes.extend(chunk);
+            }
+            selected.push(HostFileData {
+                name: file.name,
+                media_type: file.media_type,
+                last_modified: file.last_modified,
+                bytes,
+            });
+        }
+        Ok(HostInputFilesUpdate::Selected {
+            revision,
+            files: selected,
+        })
+    }
     fn new(capability: ScriptDomCapability) -> Self {
         Self {
             capability,
@@ -997,11 +1139,17 @@ pub struct BlueJsChildHost {
     script_dom_capability: Option<ScriptDomCapability>,
     #[cfg(debug_assertions)]
     saved_emitted_map_for_test: Option<BoundEmittedMap>,
+    // Core serializes long-lived script connections. Ordinary file realms
+    // share one owner channel; each call still carries its exact document.
+    file_dom_client: Option<Rc<RefCell<ScriptDomClient>>>,
 }
 
 mod execution_drive;
 
 mod debugger_inspection;
+mod reply_storage;
+pub use reply_storage::BlueJsHostReply;
+use reply_storage::*;
 
 mod debugger_control;
 mod emitted_map_lookup;
@@ -1010,6 +1158,7 @@ mod bluets_metadata_details;
 
 mod bluets_metadata_catalog;
 
+mod host_drag;
 mod host_lifecycle;
 
 mod host_supervisor;
@@ -1019,6 +1168,7 @@ mod debugger_mapping;
 use debugger_mapping::*;
 
 mod script_execution;
+mod source_diagnostics;
 use script_execution::*;
 
 mod document_bindings;
@@ -1152,6 +1302,518 @@ impl Default for BlueJsChildHost {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DocumentSnapshotError {
+    Invalid,
+    ResourceLimit,
+}
+
+/// Repeats the fixed core-side snapshot checks before a child VM observes a
+/// value. Parsing this already-serialized string does not give the child a
+/// URL object, resolver, or network operation: `canonical_http_origin` is a
+/// pure syntax/canonicalization check and this host never calls `fetch`.
+fn validated_document_origin(
+    snapshot: &PageHostDocumentSnapshot,
+) -> Result<BlueJsPageOrigin, DocumentSnapshotError> {
+    if snapshot.document_text.len() > PAGE_HOST_DOCUMENT_TEXT_MAX_BYTES
+        || snapshot.document_origin.len() > PAGE_HOST_DOCUMENT_ORIGIN_MAX_BYTES
+    {
+        return Err(DocumentSnapshotError::ResourceLimit);
+    }
+    let canonical = canonical_http_origin(&snapshot.document_origin)
+        .map_err(|_| DocumentSnapshotError::Invalid)?;
+    if canonical != snapshot.document_origin {
+        return Err(DocumentSnapshotError::Invalid);
+    }
+    BlueJsPageOrigin::new(canonical).map_err(|_| DocumentSnapshotError::Invalid)
+}
+
+/// Installs the immutable snapshots and, only under an owner-selected
+/// capability, an exact live DOM inventory compiled into BlueTS.
+/// Neither raw node IDs nor the socket capability reach page code.
+fn install_document_snapshot_bindings(
+    runtime: &mut BlueJsPageRuntime,
+    tab_id: u64,
+    document_generation: u64,
+    snapshot: &PageHostDocumentSnapshot,
+    script_dom_capability: Option<ScriptDomCapability>,
+    file_dom_client: Option<Rc<RefCell<ScriptDomClient>>>,
+    timer_epoch: Instant,
+) -> Result<Option<HostObjectFamily>, BlueJsPageRuntimeError> {
+    let page_dom_profile = script_dom_capability
+        .as_ref()
+        .map_or(PageDomProfile::Snapshot, ScriptDomCapability::profile);
+    let artifact = match page_dom_profile {
+        PageDomProfile::Snapshot => PageHostDocumentTypingsV1::generate(),
+        PageDomProfile::Text => PageHostDocumentTypingsV1::generate_dom_text(),
+        PageDomProfile::Mutation => PageHostDocumentTypingsV1::generate_dom_mutation(),
+        PageDomProfile::Event => PageHostDocumentTypingsV1::generate_dom_event(),
+        PageDomProfile::File => PageHostDocumentTypingsV1::generate_dom_rejections(),
+    };
+    let expected_bindings = match page_dom_profile {
+        PageDomProfile::Snapshot => page_host_document_runtime_bindings_v1().to_vec(),
+        PageDomProfile::Text => page_host_dom_text_runtime_bindings_v1().to_vec(),
+        PageDomProfile::Mutation => page_host_dom_mutation_runtime_bindings_v1().to_vec(),
+        PageDomProfile::Event => page_host_dom_event_runtime_bindings_v1().to_vec(),
+        PageDomProfile::File => page_host_dom_rejections_runtime_bindings_v16().to_vec(),
+    };
+    artifact
+        .verify_runtime_bindings(&expected_bindings)
+        .map_err(|_| BlueJsPageRuntimeError::InvalidConfiguration)?;
+    let binding_inventory = page_host_document_runtime_bindings_v1();
+    let document_text = snapshot.document_text.clone();
+    let document_origin = snapshot.document_origin.clone();
+    let click_event_family = Rc::new(RefCell::new(None));
+    let installed_click_event_family = Rc::clone(&click_event_family);
+    runtime.configure_realm_bindings(tab_id, move |bindings| {
+        let mut installed_bindings = Vec::from(binding_inventory);
+        for binding in binding_inventory {
+            match (binding.stable_id, binding.runtime_binding_id) {
+                ("dom.document-origin", "global.blueiceDocumentOrigin") => {
+                    let document_origin = document_origin.clone();
+                    bindings.install_global_function(
+                        "blueiceDocumentOrigin",
+                        0,
+                        move |arguments: &[HostValue]| {
+                            require_no_arguments(arguments, "blueiceDocumentOrigin")?;
+                            Ok(HostValue::String(document_origin.clone().into()))
+                        },
+                    )?;
+                }
+                ("dom.document-text", "global.blueiceDocumentText") => {
+                    let document_text = document_text.clone();
+                    bindings.install_global_function(
+                        "blueiceDocumentText",
+                        0,
+                        move |arguments: &[HostValue]| {
+                            require_no_arguments(arguments, "blueiceDocumentText")?;
+                            Ok(HostValue::String(document_text.clone().into()))
+                        },
+                    )?;
+                }
+                _ => {
+                    return Err(RuntimeError::Unsupported(
+                        "page-host typing inventory has no callback installer",
+                    ));
+                }
+            }
+        }
+        if let Some(capability) = script_dom_capability
+            .clone()
+            .filter(|capability| capability.enable_lookup_probe)
+        {
+            let client = Rc::new(RefCell::new(ScriptDomClient::new(capability)));
+            let target = ScriptDocumentTarget {
+                tab_id,
+                document_generation,
+            };
+            let boolean_client = Rc::clone(&client);
+            bindings.install_global_function(
+                "blueiceTestHasElementById",
+                1,
+                move |arguments: &[HostValue]| {
+                    let id = dom_lookup_id(arguments, "blueiceTestHasElementById")?;
+                    boolean_client
+                        .borrow_mut()
+                        .has_element_by_id(target, id)
+                        .map(HostValue::Bool)
+                        .map_err(|_| HostFunctionError::new("child DOM lookup unavailable"))
+                },
+            )?;
+            let family = bindings.create_host_object_family()?;
+            let validation_client = Rc::clone(&client);
+            bindings.install_host_object_method(
+                family,
+                "blueiceTestRequireLive",
+                0,
+                move |key: HostObjectKey, arguments: &[HostValue]| {
+                    require_no_arguments(arguments, "blueiceTestRequireLive")?;
+                    if !key.matches_owner(tab_id, document_generation) {
+                        return Err(HostFunctionError::new(
+                            "child DOM node belongs to another document",
+                        ));
+                    }
+                    validation_client
+                        .borrow_mut()
+                        .validate_node(target, key.object())
+                        .map_err(|_| HostFunctionError::new("child DOM node is no longer live"))?;
+                    Ok(HostValue::Bool(true))
+                },
+            )?;
+            bindings.install_global_object_factory(
+                "blueiceTestGetElementById",
+                1,
+                family,
+                move |arguments: &[HostValue]| {
+                    let id = dom_lookup_id(arguments, "blueiceTestGetElementById")?;
+                    client
+                        .borrow_mut()
+                        .get_element_by_id(target, id)
+                        .map(|node| {
+                            node.map(|node| HostObjectKey::new(tab_id, document_generation, node))
+                        })
+                        .map_err(|_| HostFunctionError::new("child DOM lookup unavailable"))
+                },
+            )?;
+        }
+        if let Some(capability) = script_dom_capability
+            .filter(|capability| capability.profile() != PageDomProfile::Snapshot)
+        {
+            let target = ScriptDocumentTarget {
+                tab_id,
+                document_generation,
+            };
+            let client = if page_dom_profile == PageDomProfile::File {
+                file_dom_client.clone().ok_or_else(|| {
+                    RuntimeError::TypeError("Owner file DOM channel unavailable".into())
+                })?
+            } else {
+                Rc::new(RefCell::new(ScriptDomClient::new(capability)))
+            };
+            let family = bindings.create_host_object_family()?;
+            let element_ids = Rc::new(RefCell::new(std::collections::HashSet::new()));
+            let image_elements = Rc::clone(&element_ids);
+            bindings.install_host_element_validator(family, move |key| {
+                key.matches_owner(tab_id, document_generation)
+                    && image_elements.borrow().contains(&key.object())
+            })?;
+            let document = if page_dom_profile == PageDomProfile::File {
+                let root = client
+                    .borrow_mut()
+                    .get_document(target)
+                    .map_err(|_| RuntimeError::TypeError("Live document unavailable".into()))?;
+                bindings.install_global_family_object(
+                    "document",
+                    family,
+                    HostObjectKey::new(tab_id, document_generation, root),
+                )?
+            } else {
+                bindings.install_global_object("document")?
+            };
+            let lookup_client = Rc::clone(&client);
+            let lookup_elements = Rc::clone(&element_ids);
+            bindings.install_host_object_factory_method(
+                document,
+                "getElementById",
+                1,
+                family,
+                move |arguments: &[HostValue]| {
+                    let id = dom_lookup_id(arguments, "document.getElementById")?;
+                    let result = lookup_client
+                        .borrow_mut()
+                        .get_element_by_id(target, id)
+                        .map(|node| {
+                            node.map(|node| HostObjectKey::new(tab_id, document_generation, node))
+                        })
+                        .map_err(|_| HostFunctionError::new("child DOM lookup unavailable"))?;
+                    if let Some(key) = result {
+                        let mut elements = lookup_elements.borrow_mut();
+                        if elements.len() >= 4096 && !elements.contains(&key.object()) {
+                            return Err(HostFunctionError::new("DOM element inventory limit"));
+                        }
+                        elements.insert(key.object());
+                    }
+                    Ok(result)
+                },
+            )?;
+            let read_client = Rc::clone(&client);
+            let write_client = Rc::clone(&client);
+            bindings.install_host_object_accessor(
+                family,
+                "textContent",
+                move |key: HostObjectKey, arguments: &[HostValue]| {
+                    require_no_arguments(arguments, "node.textContent getter")?;
+                    if !key.matches_owner(tab_id, document_generation) {
+                        return Err(HostFunctionError::new(
+                            "child DOM node belongs to another document",
+                        ));
+                    }
+                    read_client
+                        .borrow_mut()
+                        .get_text_content(target, key.object())
+                        .map(|text| HostValue::String(text.into()))
+                        .map_err(|_| HostFunctionError::new("child DOM text read unavailable"))
+                },
+                move |key: HostObjectKey, arguments: &[HostValue]| {
+                    let [HostValue::String(value)] = arguments else {
+                        return Err(HostFunctionError::new("node.textContent requires a string"));
+                    };
+                    if !key.matches_owner(tab_id, document_generation) {
+                        return Err(HostFunctionError::new(
+                            "child DOM node belongs to another document",
+                        ));
+                    }
+                    let value = value.to_utf8().map_err(|_| {
+                        HostFunctionError::new("node.textContent requires valid UTF-16")
+                    })?;
+                    write_client
+                        .borrow_mut()
+                        .set_text_content(target, key.object(), value)
+                        .map_err(|_| HostFunctionError::new("child DOM text write unavailable"))?;
+                    Ok(HostValue::Undefined)
+                },
+            )?;
+            if matches!(
+                page_dom_profile,
+                PageDomProfile::Mutation | PageDomProfile::Event | PageDomProfile::File
+            ) {
+                let element_client = Rc::clone(&client);
+                let created_elements = Rc::clone(&element_ids);
+                bindings.install_host_object_factory_method(
+                    document,
+                    "createElement",
+                    1,
+                    family,
+                    move |arguments: &[HostValue]| {
+                        let tag_name = dom_string_argument(arguments, "document.createElement")?;
+                        if created_elements.borrow().len() >= 4096 {
+                            return Err(HostFunctionError::new("DOM element inventory limit"));
+                        }
+                        let result = element_client
+                            .borrow_mut()
+                            .create_element(target, tag_name)
+                            .map(|node| Some(HostObjectKey::new(tab_id, document_generation, node)))
+                            .map_err(|_| {
+                                HostFunctionError::new("child DOM element creation unavailable")
+                            })?;
+                        if let Some(key) = result {
+                            created_elements.borrow_mut().insert(key.object());
+                        }
+                        Ok(result)
+                    },
+                )?;
+                let text_client = Rc::clone(&client);
+                bindings.install_host_object_factory_method(
+                    document,
+                    "createTextNode",
+                    1,
+                    family,
+                    move |arguments: &[HostValue]| {
+                        let data = dom_string_argument(arguments, "document.createTextNode")?;
+                        text_client
+                            .borrow_mut()
+                            .create_text_node(target, data)
+                            .map(|node| Some(HostObjectKey::new(tab_id, document_generation, node)))
+                            .map_err(|_| {
+                                HostFunctionError::new("child DOM text-node creation unavailable")
+                            })
+                    },
+                )?;
+                let file_client = Rc::clone(&client);
+                bindings.install_host_object_pair_method(
+                    family,
+                    "appendChild",
+                    1,
+                    move |parent: HostObjectKey, child: HostObjectKey| {
+                        if !parent.matches_owner(tab_id, document_generation)
+                            || !child.matches_owner(tab_id, document_generation)
+                        {
+                            return Err(HostFunctionError::new(
+                                "child DOM node belongs to another document",
+                            ));
+                        }
+                        client
+                            .borrow_mut()
+                            .append_child(target, parent.object(), child.object())
+                            .map_err(|_| HostFunctionError::new("child DOM append unavailable"))
+                    },
+                )?;
+                installed_bindings
+                    .extend_from_slice(&page_host_dom_mutation_runtime_bindings_v1()[2..]);
+                if matches!(
+                    page_dom_profile,
+                    PageDomProfile::Event | PageDomProfile::File
+                ) {
+                    if page_dom_profile == PageDomProfile::File {
+                        bindings.install_host_file_selection_event_methods(family)?;
+                        let path_client = Rc::clone(&file_client);
+                        bindings.install_host_node_event_methods(
+                            family,
+                            move |key: HostObjectKey| {
+                                if !key.matches_owner(tab_id, document_generation) {
+                                    return Err(HostFunctionError::new(
+                                        "Node belongs to another document",
+                                    ));
+                                }
+                                path_client
+                                    .borrow_mut()
+                                    .event_path(target, key.object())
+                                    .map(|nodes| {
+                                        nodes
+                                            .into_iter()
+                                            .map(|node| {
+                                                HostObjectKey::new(
+                                                    tab_id,
+                                                    document_generation,
+                                                    node,
+                                                )
+                                            })
+                                            .collect()
+                                    })
+                                    .map_err(|_| {
+                                        HostFunctionError::new("Live node ancestry unavailable")
+                                    })
+                            },
+                        )?;
+                    } else {
+                        bindings.install_host_click_event_methods(family)?;
+                    }
+                    *installed_click_event_family.borrow_mut() = Some(family);
+                    let event_bindings = page_host_dom_event_runtime_bindings_v1();
+                    installed_bindings.extend([event_bindings[6], event_bindings[8]]);
+                }
+                if page_dom_profile == PageDomProfile::File {
+                    let value_reader = Rc::clone(&file_client);
+                    let value_writer = Rc::clone(&file_client);
+                    let form_client = Rc::clone(&file_client);
+                    bindings.install_host_object_urls(object_urls::CoreObjectUrls {
+                        client: Rc::clone(&file_client),
+                        target,
+                    })?;
+                    bindings.install_host_object_accessor(
+                        family,
+                        "value",
+                        move |key: HostObjectKey, args: &[HostValue]| {
+                            require_no_arguments(args, "file value")?;
+                            if !key.matches_owner(tab_id, document_generation) {
+                                return Err(HostFunctionError::new("Stale file input"));
+                            }
+                            value_reader
+                                .borrow_mut()
+                                .file_value(target, key.object())
+                                .map_err(|_| HostFunctionError::new("File value unavailable"))
+                        },
+                        move |key: HostObjectKey, args: &[HostValue]| {
+                            if !key.matches_owner(tab_id, document_generation)
+                                || !matches!(args,[HostValue::String(value)] if value.is_empty())
+                            {
+                                return Err(HostFunctionError::new(
+                                    "A file input may only be cleared with an empty value",
+                                ));
+                            }
+                            value_writer
+                                .borrow_mut()
+                                .file_action(target, key.object(), false)
+                                .map_err(|_| HostFunctionError::new("File clear unavailable"))?;
+                            Ok(HostValue::Undefined)
+                        },
+                    )?;
+                    bindings.install_host_object_method(
+                        family,
+                        "reset",
+                        0,
+                        move |key: HostObjectKey, args: &[HostValue]| {
+                            require_no_arguments(args, "form reset")?;
+                            if !key.matches_owner(tab_id, document_generation) {
+                                return Err(HostFunctionError::new("Stale form"));
+                            }
+                            form_client
+                                .borrow_mut()
+                                .file_action(target, key.object(), true)
+                                .map_err(|_| HostFunctionError::new("Form reset unavailable"))?;
+                            Ok(HostValue::Undefined)
+                        },
+                    )?;
+                    bindings.install_host_file_input_reader(
+                        family,
+                        move |key: HostObjectKey, revision: Option<u64>| {
+                            if !key.matches_owner(tab_id, document_generation) {
+                                return Err(HostFunctionError::new(
+                                    "Selected files belong to another document",
+                                ));
+                            }
+                            file_client
+                                .borrow_mut()
+                                .get_input_files(target, key.object(), revision)
+                                .map_err(|_| HostFunctionError::new("Selected files unavailable"))
+                        },
+                    )?;
+                    installed_bindings
+                        .extend_from_slice(&page_host_dom_file_runtime_bindings_v1()[10..]);
+                    installed_bindings
+                        .extend_from_slice(&page_host_dom_stream_runtime_bindings_v4()[16..]);
+                    installed_bindings
+                        .extend_from_slice(&page_host_dom_object_url_runtime_bindings_v5()[33..]);
+                    installed_bindings
+                        .extend_from_slice(&page_host_dom_abort_runtime_bindings_v6()[34..]);
+                    installed_bindings
+                        .extend_from_slice(&page_host_dom_custom_event_runtime_bindings_v7()[36..]);
+                    installed_bindings
+                        .extend_from_slice(&page_host_dom_node_event_runtime_bindings_v8()[37..]);
+                    installed_bindings
+                        .extend_from_slice(&page_host_dom_tee_runtime_bindings_v9()[38..]);
+                    installed_bindings
+                        .extend_from_slice(&page_host_dom_iteration_runtime_bindings_v10()[39..]);
+                    bindings.install_host_timers_with_clock(move || {
+                        u64::try_from(timer_epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
+                    })?;
+                    installed_bindings
+                        .extend_from_slice(&page_host_dom_timers_runtime_bindings_v11()[40..]);
+                    bindings.install_host_animation_frames()?;
+                    installed_bindings.extend_from_slice(
+                        &page_host_dom_animation_frame_runtime_bindings_v12()[45..],
+                    );
+                    bindings.install_window_aliases()?;
+                    bindings.install_host_console()?;
+                    bindings.install_host_error_reporting()?;
+                    bindings.install_host_rejection_tracking()?;
+                    installed_bindings
+                        .extend_from_slice(&page_host_dom_console_runtime_bindings_v14()[51..]);
+                    installed_bindings
+                        .extend_from_slice(&page_host_dom_errors_runtime_bindings_v15()[52..]);
+                    installed_bindings
+                        .extend_from_slice(&page_host_dom_rejections_runtime_bindings_v16()[58..]);
+                    installed_bindings
+                        .extend_from_slice(&page_host_dom_window_runtime_bindings_v13()[47..]);
+                }
+            } else {
+                installed_bindings
+                    .extend_from_slice(&page_host_dom_text_runtime_bindings_v1()[2..]);
+            }
+        }
+        artifact
+            .verify_runtime_bindings(&installed_bindings)
+            .map_err(|_| RuntimeError::TypeError("host binding inventory mismatch".into()))?;
+        Ok(())
+    })?;
+    let family = *click_event_family.borrow();
+    Ok(family)
+}
+
+fn dom_lookup_id(arguments: &[HostValue], function: &str) -> Result<String, HostFunctionError> {
+    let [HostValue::String(id)] = arguments else {
+        return Err(HostFunctionError::new(format!(
+            "{function} requires one string ID"
+        )));
+    };
+    id.to_utf8()
+        .map_err(|_| HostFunctionError::new("DOM lookup ID must be valid UTF-16"))
+}
+
+fn dom_string_argument(
+    arguments: &[HostValue],
+    function: &str,
+) -> Result<String, HostFunctionError> {
+    let [HostValue::String(value)] = arguments else {
+        return Err(HostFunctionError::new(format!(
+            "{function} requires one string argument"
+        )));
+    };
+    value
+        .to_utf8()
+        .map_err(|_| HostFunctionError::new("DOM string argument must be valid UTF-16"))
+}
+
+fn require_no_arguments(arguments: &[HostValue], function: &str) -> Result<(), HostFunctionError> {
+    if arguments.is_empty() {
+        Ok(())
+    } else {
+        Err(HostFunctionError::new(format!(
+            "{function} requires no arguments"
+        )))
+    }
+}
+
 fn invalid_request() -> PageHostReply {
     PageHostReply::Error {
         code: PageHostErrorCode::InvalidRequest,
@@ -1227,8 +1889,8 @@ pub fn serve_bluejs_host_connection(
             Err(error) => return Err(error),
         };
         let shutting_down = matches!(request, PageHostRequest::Shutdown);
-        let reply = host.handle_request(request);
-        page_host::write_page_host_reply(&mut stream, &reply)?;
+        let reply = host.handle_reply(request);
+        reply.write(&mut stream)?;
         if shutting_down {
             return Ok(true);
         }
@@ -1269,3 +1931,5 @@ pub fn bind_bluejs_host_socket(path: &Path) -> io::Result<UnixListener> {
 
 #[cfg(test)]
 mod tests;
+
+mod object_urls;

@@ -4,6 +4,95 @@
 
 **Status**: In progress — BlueJS has a modular parser/compiler/VM, generational heap, standard-library and Temporal/Intl implementation. The complete unfiltered Test262 inventory of 2026-09-23 (commit `fbcbe2c2`, macOS, Apple M4) passes 102,921 of 102,926 modes with 0 failures: the other 5 are 4 `excluded` Atomics `CanBlockIsFalse` modes and 1 `stale_corpus` fixture that contradicts the current spec text, both individually verified (see [the triage](TEST262_ANALYSIS_REPORT.md)); ECMA-402 is 6,714 / 6,714. It is not a full-conformance claim. Linux/Windows re-runs at this commit, page-script integration and cross-platform verification remain tracked below.
 
+**2026-10-15 browser integration:** M1a/M0a/M1b/M1c establish bounded host checkpoints, merged BlueTS profile compatibility, owner-selected File DOM timers and a separate animation-frame render entry, with generated v12 typings. M1d adds shared document scheduling admission and an owned-payload ledger, including ShadowRealms and suspended async state; M1e propagates that ownership through private protocol v59 into Core's live per-tab cache accounting. JavaScript and BlueTS counter pages satisfy the repeated frame/Representation acceptance. M1f restores live-owner Promise tracing and awaited for-await cleanup, with long-lived page polling and pinned full-inventory acceptance tracked in the milestone record. M1g moves page FinalizationRegistry cleanup to bounded document-owned engine tasks, with shared ShadowRealm FIFO and browser-task admission; its verification is tracked in the milestone record. Task-source ordering, complete host-buffer/aggregate resource policy and default-on policy remain open in the [browser integration TODO](BROWSER_INTEGRATION_TODO.md).
+
+**M1h callback follow-up:** Native DOM callbacks now checkpoint before the next listener, with shared job admission, preserved fuel and rooted dispatch frames across import/module work. Script-driven dispatch waits for the enclosing JavaScript. Acceptance is tracked in the [milestone record](BROWSER_INTEGRATION_MILESTONES.md#milestone-record).
+
+**M1i task-turn follow-up:** Timer and browser work share a bounded document
+entry, and the child returns to Core after one selected task and checkpoint.
+Ready browser work and future abort deadlines participate in task/frame wake
+replies; rendering remains separate. Full logical task-source ordering and
+network/UI policy remain open; see the browser-integration milestone record.
+
+**M1j source follow-up:** Cleanup, file reading, timer/abort and drag string
+callbacks now have logical document sources, shared enqueue order and a common
+page timeout clock. Selection rotates across sources and preserves the one-task
+Core boundary. Real network/UI ingress remains open; see
+[the source policy](HOST_TASK_SOURCES.md).
+
+**M1k async host follow-up:** Owner-installed operations now return VM-owned
+Promises and complete through opaque capabilities queued on logical service
+sources. Branded async methods, wait roots, cancellation and admission stay
+inside the document boundary. No new page global or private wire field is
+installed; Fetch/XHR request-service integration remains open. See
+[the host async contract](HOST_ASYNC_OPERATIONS.md).
+
+**M1l page globals:** The active File DOM profile advances to exact v13
+typings and four top-level global aliases. `BlueIceWindow` host members reuse
+existing declaration signatures; the older artifacts stay immutable.
+Real Core/child JavaScript and checked BlueTS pages pin the browser-global
+inventory and exercise aliased DOM/scheduling access. Nested contexts,
+navigation-stable WindowProxy remain open; M1o/M1p below supply global
+error/rejection reporting. See [the global contract](WINDOW_GLOBALS.md).
+
+**M1m console integration:** The File DOM profile adds an
+owner-installed 19-method console, bounded copied diagnostic records and native
+payload accounting. File DOM v14 provides matching namespace/window typings;
+private v60 carries an exact-document drain through Core to MCP's
+`get_console_messages`. Public profile, Core/MCP boundary and real MCP
+acceptance pass, as do the related Rust, build, Clippy and format gates.
+All 102,926 pinned Test262 modes match M1l's accepted source/result inventory.
+See [the console contract](HOST_CONSOLE.md) and the
+[live milestone record](BROWSER_INTEGRATION_MILESTONES.md#milestone-record).
+
+**M1n checked host boundaries (2026-10-15):** Ambient value queries
+retain declaration ownership, full callable signatures and lexical shadows.
+Property prefixes and indexed calls now reject absent members before page
+effects. Inferred declarations retain resolved query types; compiler identity
+includes `value-boundaries-v1`. Public regressions and a real Core/child refusal
+fixture pass, as do all 164 compiler/bridge targets, related host/MCP checks,
+formatting, workspace/all-target Clippy/build and the full pinned Test262
+comparison against M1m. Installed v13/v14 artifacts keep their bytes. See [the checker contract](HOST_TYPING_BOUNDARIES.md).
+
+**M1o exception reporting (2026-10-15):** File DOM v15 adds
+`ErrorEvent`, global EventTarget methods, `onerror` and `reportError`. Shared
+script/task/callback reporting preserves original values, cancellation,
+one-time module/TLA delivery, GC ownership and resource containment. Uncanceled
+copied diagnostics use the existing private v60 Core/MCP console route. All
+24 related Rust targets, real Core/MCP acceptance, formatting and workspace
+Clippy/build pass. The complete pinned Test262 source/result inventory matches
+M1n; see the milestone record for final evidence.
+Older profiles stay immutable; original source positions remain open. See
+[the reporting contract](HOST_ERROR_REPORTING.md).
+
+**M1p rejection follow-up (2026-10-15):** File DOM v16 adds
+`PromiseRejectionEvent`, `onunhandledrejection` and `onrejectionhandled` with
+checked global listener overloads. First reject/handle transitions, internal
+awaits and Streams handled flags feed bounded DOM-source notification tasks.
+Pending delivery owns roots; outstanding notifications remain weak. All 37
+related Rust targets, mixed-language real Core/MCP acceptance, formatting and
+workspace/all-target Clippy/build pass. The complete pinned Test262 inventory
+matches M1o; final evidence is recorded in the
+[milestone record](BROWSER_INTEGRATION_MILESTONES.md#milestone-record).
+See [the rejection contract](HOST_PROMISE_REJECTIONS.md).
+
+**M1q source-provenance checkpoint (in progress):** Immutable maps bind exact
+source identities and instruction ranges to installed program generations,
+with combined code/metadata admission. Parser statements and compiler AST
+instruction owners now locate root, block and function throws through the
+real Core/child path. Saved finalizers and ignored iterator-close failures
+preserve their pending throw's origin, including across generator suspension
+and later scripts; saved filename payloads join the existing suspension
+budgets. This is an implementation checkpoint; original typed,
+expression, module and asynchronous positions and the final full
+gates remain open in the [milestone record](BROWSER_INTEGRATION_MILESTONES.md#milestone-record)
+and [source-position contract](SOURCE_DIAGNOSTICS.md).
+Bounded optional console sources now pass through private v61, Core validation
+and MCP's untrusted frame, with combined message/source admission and explicit
+unknown locations. The source-copy acceptance covers twelve targets and
+2,117 passing cases, one existing ignored, formatting and focused six-library
+Clippy; the full M1q milestone remains in progress.
+
 ## Ubuntu verification scope (2026-09-19)
 
 The only available host for this update is Ubuntu 24.04.3 LTS under WSL2 (`x86_64-unknown-linux-gnu`, Rust/Cargo 1.95.0), not Ubuntu 24.04.4. It successfully built all workspace targets and ran focused ECMA-402/BlueJS regressions; the exact commands and outcomes are recorded in [the Ubuntu Test262 report](TEST262_LINUX_REPORT.md). The unfiltered Test262 inventory was also rerun: 96,203 / 102,926 modes pass (93.468%), including 86,304 / 91,820 ECMA-262 Core modes (93.993%) and 6,364 / 6,714 ECMA-402 modes (94.787%). Coverage figures elsewhere remain separately dated because no fresh coverage run occurred in this update.
@@ -153,7 +242,7 @@ The next hardening pass targets `cargo llvm-cov -p blueice-bluejs --fail-under-l
 
 ## Open questions (blocking real design)
 
-**Current edition track**: the [ECMAScript 2026 corrective slice](ECMASCRIPT_2026.md#first-slice-results-2026-09-09) implements TDZ, nullish/logical grammar restrictions, Number radix/separator syntax and source newline/whitespace rules. The [String implementation](STRING_BUILTINS.md) now covers the constructor, three statics, all 35 core prototype methods and Annex B extensions, with compiled callables/coercion, Symbol keys, descriptors, RegExp protocols/escape, bound callables/constructors, instanceof/Symbol.hasInstance, iteration, templates and fixed-default non-402 locale behavior. These supersede the historical UTF-8/TDZ/native-call/function/descriptor/instanceof omissions above. The latest no-exclusion BlueJS measurement is **67,872/73,153 lines (92.78%)**, **4,971/5,329 functions (93.28%)**, and **113,547/126,212 regions (89.97%)** at commit `06724eed` on 2026-09-24; the CI line floor is 88%. The earlier 100% claim applies only to the much smaller 2026-09-09 implementation slice. See the [current coverage record](../../../README.md#current-bluejs-coverage-2026-09-24) for the command and environment. Exact validation and resource limits are in the String inventory; the broader language/Test262 track remains open.
+**Current edition track**: the [ECMAScript 2026 corrective slice](ECMASCRIPT_2026.md#first-slice-results-2026-09-09) implements TDZ, nullish/logical grammar restrictions, Number radix/separator syntax and source newline/whitespace rules. The [String implementation](STRING_BUILTINS.md) now covers the constructor, three statics, all 35 core prototype methods and Annex B extensions, with compiled callables/coercion, Symbol keys, descriptors, RegExp protocols/escape, bound callables/constructors, instanceof/Symbol.hasInstance, iteration, templates and fixed-default non-402 locale behavior. These supersede the historical UTF-8/TDZ/native-call/function/descriptor/instanceof omissions above. The latest no-exclusion BlueJS measurement is **67,872/73,153 lines (92.78%)**, **4,971/5,329 functions (93.28%)**, and **113,547/126,212 regions (89.97%)** at commit `06724eed` on 2026-09-24; the CI line floor is 88%. The earlier 100% claim applies only to the much smaller 2026-09-09 implementation slice. See the [current coverage record](../../../README.md#current-bluejs-coverage) for the command and environment. Exact validation and resource limits are in the String inventory; the broader language/Test262 track remains open.
 
 - ~~Process placement~~ — **resolved**: out-of-process, isolated like `extension`/`ai-gatekeeper`, via a new `blueice_ipc::script` module — see "Wiring design" above.
 - ~~MVP language-feature subset~~ — **resolved in `phase-2-mvp-scope/PLAN.md`'s "MVP JS scope (decided)" section**, not duplicated here: primitives, `var`/`let`/`const`, standard control flow, functions/closures/arrow functions, destructuring, template literals in scope; `class`, `async`/`await`/`Promise`, generators, `Proxy`/`Reflect`, regex, modules, `Map`/`Set`, `JSON` deferred. That section also scopes the DOM-binding surface (`document.querySelector`, tree mutation, `addEventListener`, `element.style`, etc.) this phase's DOM-integration/gatekeeper-hook-point work builds against.
@@ -176,8 +265,8 @@ The next hardening pass targets `cargo llvm-cov -p blueice-bluejs --fail-under-l
 - [x] Decide the event loop shape — macrotask loop draining microtasks per-task, plus a separate render-pass entry point, see `research/js-bytecode-eventloop.md`
 - [ ] Implement the event loop and its interleaving with `core`'s render-pass/paint loop per that shape — including the Promise/task hooks Phase 17's Fetch/XHR design requires
 - [x] Define the `blueice_ipc::script` wire types and framed read/write helpers — already implemented in `backend/ipc/src/script.rs` before the runtime-storage slice, including `ScriptRequest`/`ScriptReply`, `Hello`/`HelloAck`, and real-socket round-trip tests
-- [ ] Wire the `blueice_ipc::script` protocol into `core` and a real BlueJS host process (plain request/reply first — batching and the shared-memory read fast path are additive follow-ups). `blueice_engine::script::handle_script_request` owns and tests dispatch of the existing narrow DOM vocabulary against a live tab/document, including stale/cross-tab rejection and post-mutation relayout. `blueice-core --script-socket <path> --script-session-token <secret>` now provides the first actual core listener: it rejects a non-`Hello` first frame, uses a worker only for framed script I/O, and synchronously hands each decoded request to the session thread that owns `TabManager`; a real-process regression proves the handshake and DOM request/reply path. Script IPC v2 now additionally requires an exact document-generation target on each DOM request, rejects obsolete handshakes and oversized frames/name/text fields, and proves that a still-open socket cannot mutate a replacement document with its old target. Script IPC v3 adds a launcher-issued per-core child capability to Hello; core rejects absent, foreign, and predecessor capabilities before session dispatch, and the supervised launcher creates and cleans a generation-private listener. A real core/HTTP/socket regression now proves cross-tab, stale-document, and predecessor-core denial leaves both live tab DOM dumps unchanged, with an authorized successor mutation as a positive control. This is still not a child DOM binding: the bounded reentrant page-host wait remains open. `blueice_bluejs::BlueJsPageRuntime` additionally supplies the host-neutral realm lifecycle needed by the future BlueJS process boundary: caller-authorized opaque tab/origin identity, one bounded VM per tab, structured script/module admission, generation-bound handle ownership, and navigation/reload/close invalidation. The launcher-managed BlueJS process, URL/module resolver, JavaScript DOM binding layer, tab-memory accounting, and page-pipeline fixture remain required.
-- [x] Design the first DOM/event binding boundary connecting BlueJS-owned node wrappers and click listeners to core-owned `blueice-dom` through authenticated, document-generation-bound `blueice_ipc::script` calls. [The binding decision](DOM_EVENT_BINDINGS.md) fixes the initial surface, session scheduling, ownership, denial rules and real-page acceptance order. Runtime implementation and the end-to-end smoke test below remain open; Phase 17 keeps network and debugger traffic on separate paths.
+- [x] Wire `blueice_ipc::script` into Core and a real launcher-supervised BlueJS host for plain request/reply. The owner-selected File DOM profile uses authenticated, exact-document calls while Core pumps the private DOM channel during a child wait. M1b's real HTTP JavaScript/BlueTS counter fixtures exercise this path through repeated callback DOM mutation, unsolicited frames and matching Representation generations; the existing selected-file fixture covers native events, FileReader and stream tasks. Snapshot profiles retain their narrower inventory. General module loading, batching/shared-memory reads and complete tab-memory accounting remain separate open work. See the [integration milestone record](BROWSER_INTEGRATION_MILESTONES.md#milestone-record).
+- [x] Design the first DOM/event binding boundary connecting BlueJS-owned node wrappers and click listeners to core-owned `blueice-dom` through authenticated, document-generation-bound `blueice_ipc::script` calls. [The binding decision](DOM_EVENT_BINDINGS.md) fixes the initial surface, session scheduling, ownership, denial rules and real-page acceptance order. The owner-selected narrow DOM/event and File profiles now have runtime and real-page coverage; general DOM/event acceptance remains open. Phase 17 keeps network and debugger traffic on separate paths.
 - [ ] Design the AI-facing capability-summary output (derived from the AST) and its exact granularity, with Phase 7
 - [ ] Design the Phase 7 gatekeeper's script-level hook points against that summary, with Phase 7
 - [ ] Build the `bluejs` shell (REPL mode + batch-file mode, minimal host bindings)
@@ -187,7 +276,7 @@ The next hardening pass targets `cargo llvm-cov -p blueice-bluejs --fail-under-l
 - [ ] Build the full shell differential test harness (run corpus through `node` and `bluejs`, diff stdout/exit codes with non-determinism normalization; library-level foundation above is built)
 - [ ] Curate the initial differential test corpus (Test262 subset scoped to the MVP feature set)
 - [ ] Wire the differential job into `.github/workflows/ci.yml`, per `testing/TEST_PLAN.md`
-- [ ] End-to-end smoke test: a real `<script>`-bearing fixture page executes correctly through the full Phase 3 pipeline
+- [x] End-to-end smoke test: real JavaScript and BlueTS `<script>` counter pages execute through HTTP navigation, the supervised child, Core DOM calls and the Phase 3 render pipeline. M1b verifies three distinct unsolicited frames with increasing generation and matching Representation generation/text; broader API/default-on acceptance remains open.
 
 ## Historical Intl, regex deadlines and Test262 implementation record (2026-09-10)
 

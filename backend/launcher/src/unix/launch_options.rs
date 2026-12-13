@@ -18,6 +18,50 @@ impl CoreLaunchOptions {
         self
     }
 
+    /// Runs an installed extension package through core's authenticated
+    /// extension host (with the private permission-control pipe).
+    pub fn with_extension_manifest(mut self, manifest: PathBuf) -> Self {
+        self.extension_manifest = Some(manifest);
+        self
+    }
+
+    /// Starts core without running the pages' own scripts. By default a launched
+    /// core runs them, on a thread of their own so a long script turn does not
+    /// hold the session (`--web-scripts --async-scripts`).
+    pub fn without_page_scripts(mut self) -> Self {
+        self.without_page_scripts = true;
+        self
+    }
+
+    /// Keeps the pages' scripts in the core's own process (on a thread) rather than
+    /// in a process of their own. By default each page's scripts run in a separate
+    /// process, so a script that crashes, hangs or eats memory costs the page its
+    /// scripts and not the core.
+    pub fn without_script_process(mut self) -> Self {
+        self.without_script_process = true;
+        self
+    }
+
+    /// The core flags that decide whether and how pages' scripts run. A core
+    /// whose scripts are run by the supervised out-of-process page host does not
+    /// also get the in-process web layer: two executors would each run the same
+    /// page's timers and animation frames.
+    pub(crate) fn page_script_args(&self) -> &'static [&'static str] {
+        if self.without_page_scripts || self.supervise_out_of_process_bluejs {
+            &[]
+        } else if self.without_script_process {
+            &["--web-scripts", "--async-scripts"]
+        } else {
+            &["--web-scripts", "--async-scripts", "--script-process"]
+        }
+    }
+
+    /// Wires core to the assistant this launcher supervises.
+    pub fn with_assistant(mut self, assistant: AssistantWiring) -> Self {
+        self.assistant = Some(assistant);
+        self
+    }
+
     /// Forwards an owner-selected gatekeeper endpoint to the trusted core.
     /// This is intentionally unrelated to the page-host capability.
     pub fn with_gatekeeper_socket(mut self, path: PathBuf) -> Self {
@@ -165,6 +209,15 @@ impl CoreLaunchOptions {
     pub fn supervise_out_of_process_bluejs_with_dom_mutation_fixture(mut self) -> Self {
         self.supervise_out_of_process_bluejs = true;
         self.core_dom_mutation_fixture = true;
+        self
+    }
+
+    /// Runs admitted page JavaScript with the bounded live DOM and click
+    /// bindings. This is an embedding-owner startup choice; page traffic
+    /// cannot create the child, select its endpoint or enable bindings.
+    pub fn supervise_out_of_process_bluejs_with_page_dom(mut self) -> Self {
+        self.supervise_out_of_process_bluejs = true;
+        self.core_dom_file_bindings = true;
         self
     }
 
@@ -439,5 +492,40 @@ impl CoreLaunchOptions {
         self.debugger_static_metadata_symbol_inventory = true;
         self.debugger_static_scope_relation = true;
         self
+    }
+}
+
+#[cfg(test)]
+mod page_script_tests {
+    use super::*;
+
+    #[test]
+    fn a_launched_core_runs_pages_scripts_in_the_background_unless_told_not_to() {
+        assert_eq!(
+            CoreLaunchOptions::default().page_script_args(),
+            ["--web-scripts", "--async-scripts", "--script-process"]
+        );
+        assert_eq!(
+            CoreLaunchOptions::default()
+                .without_script_process()
+                .page_script_args(),
+            ["--web-scripts", "--async-scripts"]
+        );
+        assert!(CoreLaunchOptions::default()
+            .without_page_scripts()
+            .page_script_args()
+            .is_empty());
+    }
+
+    #[test]
+    fn asking_for_the_out_of_process_page_host_leaves_the_web_layer_off() {
+        assert!(CoreLaunchOptions::default()
+            .supervise_out_of_process_bluejs()
+            .page_script_args()
+            .is_empty());
+        assert!(CoreLaunchOptions::default()
+            .supervise_out_of_process_bluejs_with_page_dom()
+            .page_script_args()
+            .is_empty());
     }
 }

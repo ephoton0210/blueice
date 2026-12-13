@@ -5,7 +5,79 @@
 use super::*;
 use crate::bytecode::decoration as deco;
 
+/// Only the initializer is copied from source. The receiver, stored key and
+/// field-definition wrappers were generated and retain no original owner.
+fn lowered_field_initializer(field: &Stmt) -> &Expr {
+    match field {
+        Stmt::ClassDecoratedField { field, .. } => lowered_field_initializer(field),
+        Stmt::ClassField(statement) => {
+            let Stmt::Expr(Expr::Assign { value, .. }) = &**statement else {
+                unreachable!("a lowered class field contains an assignment")
+            };
+            value
+        }
+        _ => unreachable!("a class field initializer has a field wrapper"),
+    }
+}
+
 impl Compiler {
+    /// The aliases describe only live compiler clones. Restore the parent
+    /// inventory before these temporary AST addresses can be reused.
+    fn with_diagnostic_aliases<T>(
+        &mut self,
+        alias: impl FnOnce(&mut crate::program_debug::ast_ids::DiagnosticAstNodeIds),
+        compile: impl FnOnce(&mut Self) -> Result<T, CompileError>,
+    ) -> Result<T, CompileError> {
+        let previous = self.diagnostic_ast_ids.clone();
+        if let Some(ids) = &previous {
+            let mut aliases =
+                crate::program_debug::ast_ids::DiagnosticAstNodeIds::overlay(ids.clone());
+            alias(&mut aliases);
+            self.diagnostic_ast_ids = Some(std::rc::Rc::new(aliases));
+        }
+        let result = compile(self);
+        self.diagnostic_ast_ids = previous;
+        result
+    }
+
+    pub(super) fn arrow_function(
+        &mut self,
+        params: &[Param],
+        body: &ArrowBody,
+        is_async: bool,
+        source_text: &SourceText,
+        inferred_name: Option<&str>,
+    ) -> Result<(), CompileError> {
+        let original_body = body;
+        let body = match body {
+            ArrowBody::Expr(expr) => vec![Stmt::Return(Some(*expr.clone()))],
+            ArrowBody::Block(body) => body.clone(),
+        };
+        let function = Function {
+            name: None,
+            params: params.to_vec(),
+            body,
+            generator: false,
+            is_async,
+            source_text: source_text.clone(),
+        };
+        self.with_diagnostic_aliases(
+            |aliases| {
+                aliases.alias_parameters(params, &function.params);
+                match original_body {
+                    ArrowBody::Expr(expression) => {
+                        let Stmt::Return(Some(cloned)) = &function.body[0] else {
+                            unreachable!("expression arrow lowers to one return")
+                        };
+                        aliases.alias_expression(expression, cloned);
+                    }
+                    ArrowBody::Block(body) => aliases.alias_statements(body, &function.body),
+                }
+            },
+            |compiler| compiler.function_named(&function, true, inferred_name, false),
+        )
+    }
+
     pub(super) fn function(
         &mut self,
         function: &Function,
@@ -250,36 +322,44 @@ impl Compiler {
                 is_static: false,
                 ..
             } if class_property_name(key).is_some_and(|name| name == "constructor") => {
-                Some(function.clone())
+                Some(function)
             }
             _ => None,
         });
         let default_constructor = constructor.is_none();
-        let mut constructor = constructor.unwrap_or_default();
-        constructor.name = class.name.clone();
+        let mut lowered_constructor = constructor.cloned().unwrap_or_default();
+        lowered_constructor.name = class.name.clone();
         // The constructor function object is the class: its source text is the
         // whole ClassDeclaration or ClassExpression, not the `constructor`
         // method (which a class without one does not even have).
-        constructor.source_text = class.source_text.clone();
-        self.function_named_with(
-            &constructor,
-            false,
-            inferred_name,
-            false,
-            FunctionCompileOptions {
-                constructible: true,
-                force_strict: true,
-                class_constructor: true,
-                derived_constructor: class.extends.is_some(),
-                default_derived_constructor: class.extends.is_some() && default_constructor,
-                class_method: false,
-                class_field_initializer: false,
+        lowered_constructor.source_text = class.source_text.clone();
+        self.with_diagnostic_aliases(
+            |aliases| {
+                if let Some(original) = constructor {
+                    aliases.alias_function(original, &lowered_constructor);
+                }
+            },
+            |compiler| {
+                compiler.function_named_with(
+                    &lowered_constructor,
+                    false,
+                    inferred_name,
+                    false,
+                    FunctionCompileOptions {
+                        constructible: true,
+                        force_strict: true,
+                        class_constructor: true,
+                        derived_constructor: class.extends.is_some(),
+                        default_derived_constructor: class.extends.is_some() && default_constructor,
+                        class_method: false,
+                        class_field_initializer: false,
+                    },
+                )
             },
         )?;
         self.emit(Opcode::SetClassHome, 0)?;
         if let Some(base) = &class.extends {
-            self.expression(base)?;
-            self.emit(Opcode::SetClassHeritage, 0)?;
+            self.expression_with_operation(base, Opcode::SetClassHeritage, 0)?;
         }
         // The class object and its prototype now exist.  Initialize the
         // hidden owner cells before creating element closures, so every
@@ -449,14 +529,14 @@ impl Compiler {
                             },
                             None => field,
                         };
-                        self.class_element_function(vec![field], binding_name, true)?;
+                        self.class_element_function(vec![field], binding_name, element)?;
                     }
                 }
                 ClassElement::StaticBlock(body) => {
                     let binding_name = static_element_bindings
                         .get(&index)
                         .expect("static block has a function binding");
-                    self.class_element_function(body.clone(), binding_name, false)?;
+                    self.class_element_function(body.clone(), binding_name, element)?;
                 }
             }
         }
@@ -528,6 +608,7 @@ impl Compiler {
         // initializers of decorated methods, then every instance field in
         // order.
         let mut instance_fields = Vec::new();
+        let mut field_origins = Vec::new();
         let instance_private_method = class.elements.iter().find_map(|element| match element {
             ClassElement::Method {
                 key,
@@ -582,6 +663,11 @@ impl Compiler {
                     };
                     class_field_definition(key, computed_binding, initializer.as_ref())
                 };
+                if self.diagnostic_ast_ids.is_some() {
+                    if let Some(initializer) = initializer {
+                        field_origins.push((initializer, instance_fields.len()));
+                    }
+                }
                 instance_fields.push(match decorations.get(&index) {
                     Some(decoration) => Stmt::ClassDecoratedField {
                         field: Box::new(field),
@@ -596,12 +682,24 @@ impl Compiler {
                 body: instance_fields,
                 ..Function::default()
             };
-            self.function_named_with(
-                &initializer,
-                false,
-                None,
-                false,
-                FunctionCompileOptions::class_field_initializer(),
+            self.with_diagnostic_aliases(
+                |aliases| {
+                    for (original, index) in field_origins {
+                        aliases.alias_expression(
+                            original,
+                            lowered_field_initializer(&initializer.body[index]),
+                        );
+                    }
+                },
+                |compiler| {
+                    compiler.function_named_with(
+                        &initializer,
+                        false,
+                        None,
+                        false,
+                        FunctionCompileOptions::class_field_initializer(),
+                    )
+                },
             )?;
             self.emit(Opcode::SetClassFields, 0)?;
         }
@@ -688,8 +786,10 @@ impl Compiler {
     fn decorator_list_on_stack(&mut self, decorators: &[Expr]) -> Result<(), CompileError> {
         self.emit(Opcode::NewArray, 0)?;
         for decorator in decorators {
-            self.decorator_and_receiver(decorator)?;
-            self.emit(Opcode::PushDecorator, 0)?;
+            self.with_expression_owner(decorator, |compiler| {
+                compiler.decorator_and_receiver(decorator)?;
+                compiler.emit(Opcode::PushDecorator, 0)
+            })?;
         }
         Ok(())
     }
@@ -706,6 +806,12 @@ impl Compiler {
     /// name, a call's result or any other parenthesized expression, with
     /// `undefined`.
     fn decorator_and_receiver(&mut self, decorator: &Expr) -> Result<(), CompileError> {
+        self.with_expression_owner(decorator, |compiler| {
+            compiler.decorator_and_receiver_inner(decorator)
+        })
+    }
+
+    fn decorator_and_receiver_inner(&mut self, decorator: &Expr) -> Result<(), CompileError> {
         match decorator {
             Expr::Member { .. } if !is_super_member(decorator) => {
                 if let Some((object, name)) = private_member_parts(decorator) {
@@ -722,7 +828,9 @@ impl Compiler {
                     Expr::Member { .. } | Expr::OptionalMember { .. }
                 ) && !is_super_member(inner) =>
             {
-                self.parenthesized_optional_member_method(inner)?;
+                self.with_expression_owner(inner, |compiler| {
+                    compiler.parenthesized_optional_member_method(inner)
+                })?;
             }
             other => {
                 self.expression(other)?;
@@ -873,16 +981,22 @@ impl Compiler {
                 self.initialize_class_binding(binding_name)?;
             }
         }
+        let original = function;
         let mut function = function.clone();
         if let Some(name) = literal_property_key_name(key) {
             function.name = Some(format!("{} {name}", if getter { "get" } else { "set" }));
         }
-        self.function_named_with(
-            &function,
-            false,
-            None,
-            false,
-            FunctionCompileOptions::class_method(),
+        self.with_diagnostic_aliases(
+            |aliases| aliases.alias_function(original, &function),
+            |compiler| {
+                compiler.function_named_with(
+                    &function,
+                    false,
+                    None,
+                    false,
+                    FunctionCompileOptions::class_method(),
+                )
+            },
         )?;
         if matches!(key, PropertyKey::Computed(_)) {
             self.emit(Opcode::SetFunctionName, if getter { 1 } else { 2 })?;
@@ -915,21 +1029,34 @@ impl Compiler {
         &mut self,
         body: Vec<Stmt>,
         binding_name: &str,
-        field: bool,
+        original: &ClassElement,
     ) -> Result<(), CompileError> {
         let function = Function {
             body,
             ..Function::default()
         };
-        self.function_named_with(
-            &function,
-            false,
-            None,
-            false,
-            if field {
-                FunctionCompileOptions::class_field_initializer()
-            } else {
-                FunctionCompileOptions::class_method()
+        self.with_diagnostic_aliases(
+            |aliases| match original {
+                ClassElement::StaticBlock(body) => aliases.alias_statements(body, &function.body),
+                ClassElement::Field {
+                    initializer: Some(initializer),
+                    ..
+                } => aliases
+                    .alias_expression(initializer, lowered_field_initializer(&function.body[0])),
+                _ => {}
+            },
+            |compiler| {
+                compiler.function_named_with(
+                    &function,
+                    false,
+                    None,
+                    false,
+                    if matches!(original, ClassElement::Field { .. }) {
+                        FunctionCompileOptions::class_field_initializer()
+                    } else {
+                        FunctionCompileOptions::class_method()
+                    },
+                )
             },
         )?;
         let slot = self
@@ -980,8 +1107,88 @@ impl Compiler {
         named_expression: bool,
         options: FunctionCompileOptions,
     ) -> Result<(), CompileError> {
+        // A closure captures the names it can use, not everything visible where it is made:
+        // a function in a scope of thousands of bindings otherwise pays for all of them on
+        // every call. The analysis is a hint. If compiling the function still looks up a
+        // name it left out (or fails, having left some out), it is compiled again with all.
+        let mentions = crate::ast::function_mentions(function);
+        let (pruned, missed) = self.build_function(
+            function,
+            arrow,
+            inferred_name,
+            named_expression,
+            options,
+            Some(&mentions),
+        );
+        let (child, remaining) = match pruned {
+            Ok(built) if !missed => built,
+            Ok(_) | Err(_) if missed => {
+                self.build_function(
+                    function,
+                    arrow,
+                    inferred_name,
+                    named_expression,
+                    options,
+                    None,
+                )
+                .0?
+            }
+            Err(error) => return Err(error),
+            Ok(built) => built,
+        };
+        self.finish_child_function(child, remaining)
+    }
+
+    /// Compiles `function` as a child of this compiler without changing this compiler. With
+    /// `prune`, enclosing names the function's source never mentions are not captured. Also
+    /// reports whether a left-out name was looked up anyway.
+    #[allow(clippy::type_complexity)]
+    fn build_function(
+        &self,
+        function: &Function,
+        arrow: bool,
+        inferred_name: Option<&str>,
+        named_expression: bool,
+        options: FunctionCompileOptions,
+        prune: Option<&crate::ast::Mentions<'_>>,
+    ) -> (Result<(Bytecode, u32), CompileError>, bool) {
+        let guard = std::rc::Rc::new(PruneGuard {
+            not_found: std::cell::RefCell::new(HashSet::new()),
+        });
+        let built = self.build_function_inner(
+            function,
+            arrow,
+            inferred_name,
+            named_expression,
+            options,
+            prune,
+            &guard,
+        );
+        // Only when names were left out can a lookup have wrongly missed one. The two derived
+        // bindings are never captured by a non-arrow function, pruned or not.
+        let missed = prune.is_some()
+            && guard.not_found.borrow().iter().any(|name| {
+                name != DERIVED_THIS_BINDING
+                    && name != DERIVED_CONSTRUCTOR_BINDING
+                    && self.resolve_unrecorded(name).is_some()
+            });
+        (built, missed)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_function_inner(
+        &self,
+        function: &Function,
+        arrow: bool,
+        inferred_name: Option<&str>,
+        named_expression: bool,
+        options: FunctionCompileOptions,
+        prune: Option<&crate::ast::Mentions<'_>>,
+        guard: &std::rc::Rc<PruneGuard>,
+    ) -> Result<(Bytecode, u32), CompileError> {
         let child_budget = self.max_bytecode_bytes.saturating_sub(self.offset());
         let mut child = Compiler {
+            prune_guards: self.prune_guards.clone(),
             bytecode: Bytecode::empty(),
             names: vec![HashMap::new()],
             private_scopes: self.private_scopes.clone(),
@@ -993,6 +1200,9 @@ impl Compiler {
             max_metadata_entries: self.max_metadata_entries,
             max_list_items: self.max_list_items,
             function: true,
+            async_dispose_helper: false,
+            diagnostic_ast_ids: self.diagnostic_ast_ids.clone(),
+            diagnostic_owner: None,
             current_root_statement_index: self.current_root_statement_index,
             local_scope: 1,
             // A function created inside `with` resolves its free names
@@ -1053,11 +1263,38 @@ impl Compiler {
             .iter()
             .take_while(|p| !p.rest && p.default.is_none())
             .count() as u32;
-        let mut visible = std::collections::BTreeMap::new();
-        for scope in &self.names {
-            visible.extend(scope.iter().map(|(name, slot)| (name.clone(), *slot)));
+        // Inside a `with`, or a sloppy function that contains a direct eval, a free name is
+        // looked up by name at run time (`with_get`, with the captured bindings as the
+        // fallback), and that search reads the captures. Leaving some out would change what
+        // it finds, so such a function keeps every name, as it always did.
+        let prune = prune.filter(|_| child.with_depth == 0);
+        // What the child captures, in name order: with pruning only what its source mentions
+        // (looked up directly, so the work follows the function's size, not the number of
+        // names in scope) plus the compiler's own NUL-prefixed bindings; otherwise every
+        // visible name, the innermost declaration of each winning.
+        let mut chosen: std::collections::BTreeMap<&str, u32> = std::collections::BTreeMap::new();
+        match prune.filter(|mentions| !mentions.mentions_eval()) {
+            Some(mentions) => {
+                for name in mentions.names() {
+                    if let Some(slot) = self.resolve_unrecorded(name) {
+                        chosen.insert(name, slot);
+                    }
+                }
+                for scope in &self.names {
+                    for (name, slot) in scope {
+                        if name.starts_with('\0') {
+                            chosen.insert(name.as_str(), *slot);
+                        }
+                    }
+                }
+            }
+            None => {
+                for scope in &self.names {
+                    chosen.extend(scope.iter().map(|(name, slot)| (name.as_str(), *slot)));
+                }
+            }
         }
-        for (name, slot) in visible {
+        for (name, slot) in chosen {
             // Only an arrow function shares its creator's `this` and derived
             // constructor; any other function has its own receiver.
             if !arrow && (name == DERIVED_THIS_BINDING || name == DERIVED_CONSTRUCTOR_BINDING) {
@@ -1066,12 +1303,15 @@ impl Compiler {
             // These are unique names from the parent, whose binding table
             // already passed the same limit. Every child index fits u32.
             let index = child.bytecode.bindings.len() as u32;
-            child.names[0].insert(name, index);
+            child.names[0].insert(name.to_owned(), index);
             child
                 .bytecode
-                .bindings
+                .bindings_mut()
                 .push(self.bytecode.bindings[slot as usize].clone());
             child.bytecode.captures.push(slot);
+        }
+        if prune.is_some() {
+            child.prune_guards.push(std::rc::Rc::clone(guard));
         }
         if named_expression {
             let name = function
@@ -1081,7 +1321,7 @@ impl Compiler {
                 .clone();
             let slot = child.metadata_index(child.bytecode.bindings.len())?;
             child.names[0].insert(name.clone(), slot);
-            child.bytecode.bindings.push(Binding {
+            child.bytecode.bindings_mut().push(Binding {
                 name,
                 mutable: false,
                 strict_immutable: false,
@@ -1097,7 +1337,7 @@ impl Compiler {
             // expression's own name.
             let slot = child.metadata_index(child.bytecode.bindings.len())?;
             child.names[0].insert(DERIVED_CONSTRUCTOR_BINDING.into(), slot);
-            child.bytecode.bindings.push(Binding {
+            child.bytecode.bindings_mut().push(Binding {
                 name: DERIVED_CONSTRUCTOR_BINDING.into(),
                 mutable: false,
                 strict_immutable: true,
@@ -1249,11 +1489,15 @@ impl Compiler {
             child.super_call_epilogue()?;
             child.emit(Opcode::Pop, 0)?;
         }
-        child.statements_with_disposal(&function.body)?;
+        if self.async_dispose_helper {
+            child.compile_async_dispose_helper_body()?;
+        } else {
+            child.statements_with_disposal(&function.body)?;
+        }
         child.constant(Value::Undefined)?;
         child.emit(Opcode::Return, 0)?;
         let child_remaining = child.max_bytecode_bytes.saturating_sub(child.offset());
-        self.finish_child_function(child.bytecode, child_remaining)
+        Ok((child.bytecode, child_remaining))
     }
 
     fn mapped_argument_slots(&self, params: &[Param]) -> Vec<Option<u32>> {
@@ -1283,7 +1527,9 @@ impl Compiler {
         // reduce that budget, so this sum fits the parent's limit.
         self.max_bytecode_bytes = child_remaining.saturating_add(self.offset());
         let index = self.bytecode.functions.len() as u32;
-        self.bytecode.functions.push(std::rc::Rc::new(child));
+        self.bytecode
+            .functions
+            .push(crate::vm::SharedBytecode::new(child));
         self.emit(Opcode::Closure, index)?;
         Ok(())
     }

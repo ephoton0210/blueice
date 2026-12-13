@@ -7,7 +7,10 @@
 //! safepoints. The collector itself additionally protects store inputs.
 
 use crate::bytecode::{Binding, ModuleExport, ModuleImportName, TemplateSiteId};
-use crate::heap::{GeneratorState, PrivateElement};
+use crate::diagnostics::ThrowOrigin;
+use crate::heap::{
+    DisposableResource, DisposeHint, DynamicEvalBinding, GeneratorState, PrivateElement,
+};
 use crate::native::{self, NativeFunction};
 use crate::primitive;
 use crate::{
@@ -18,35 +21,203 @@ use num_bigint::{BigInt, Sign};
 use num_traits::{One, ToPrimitive, Zero};
 use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
+mod active_native_storage;
+mod argument_list_storage;
+mod array_sort_storage;
+mod async_root_storage;
+mod browser_task_entry;
+mod browser_task_storage;
+mod browser_tasks;
 mod builtins;
+mod call_environment;
 mod classification;
+mod collector_workspace;
 mod completion;
 mod debugger;
+mod diagnostic_accounting;
+mod document_policy;
+mod error_input_storage;
 mod errors;
 mod execution;
+mod execution_payload;
+mod frame_bindings;
+mod frame_maps;
+mod gc_trace_storage;
+mod generator_entry;
+mod generator_input;
+mod generator_resume;
+mod generator_storage;
+mod global_bindings;
+mod module_cell_storage;
+mod module_context;
+mod module_continuation_storage;
+mod module_error_reporting;
+mod module_graph_storage;
+mod module_value_storage;
+mod native_context_guards;
+mod native_value_storage;
+mod property_definition_storage;
+mod realm_call_storage;
+mod realm_collection;
+mod realm_pin_storage;
+mod reducer_storage;
+mod root_table_storage;
+mod rooted_task_storage;
+mod transport_buffer_storage;
+use module_graph_storage::ModuleRecords;
+mod displaced_roots;
+mod module_referrers;
+mod module_registry;
+mod module_root_storage;
+use module_root_storage::ModuleRoots;
+mod module_sources;
+use module_registry::{ModuleCode, ModuleRegistry, ModuleRegistryDraft};
+mod module_values;
+use frame_maps::PreparedFrameMaps;
+use generator_storage::OwnedGeneratorState;
+pub(crate) use module_values::SyntheticModuleValue;
+mod scope_storage;
+mod suspension_storage;
+mod template_cache;
+use frame_bindings::{FrameBindingKind, PreparedFrameBindings};
+mod animation_frame_entry;
 mod for_in;
 mod functions;
+mod host_animation_frames;
+mod host_console;
+pub(crate) use host_console::ConsoleFunction;
+pub use host_console::{
+    HostConsoleBatch, HostConsoleRecord, MAX_HOST_CONSOLE_BYTES, MAX_HOST_CONSOLE_GROUP_DEPTH,
+    MAX_HOST_CONSOLE_LABELS, MAX_HOST_CONSOLE_LABEL_BYTES, MAX_HOST_CONSOLE_MESSAGE_BYTES,
+    MAX_HOST_CONSOLE_RECORDS,
+};
+mod finalization_backing;
+mod finalization_entry;
+mod finalization_storage;
+mod host_document_checkpoint;
+mod host_errors;
+mod host_event_checkpoints;
+mod host_finalization;
 mod host_objects;
+mod host_promises;
+mod host_realm_tasks;
+mod host_rejections;
+mod host_report_storage;
+mod host_task_storage;
+mod host_wait_storage;
+mod intrinsic_storage;
+mod promise_job_storage;
+mod promise_queue_storage;
+mod promise_record_storage;
+mod promise_settlement;
+mod rejection_batch_entry;
+mod retained_async_maps;
+mod retained_control_map;
+mod timer_entry;
+mod timer_registration;
+mod window_aliases;
+pub use host_promises::{
+    HostAsyncFunction, HostAsyncObjectMethod, HostPromiseCompletion, HostPromiseToken,
+    HostTaskSource,
+};
+mod compilation_input_storage;
+mod compilation_text_storage;
+mod eval_compilation_storage;
+use compilation_text_storage::NativeCaptures;
+mod compiled_source_storage;
+mod disposal_ownership;
+mod dynamic_bindings;
+mod dynamic_function_storage;
 mod host_registration;
+mod host_scheduling;
+mod host_task_turns;
+mod host_timers;
+mod import_call_storage;
+mod import_delivery;
+mod import_waiter_storage;
+mod import_waiters;
+mod interpreter_records;
+mod module_binding_storage;
+mod module_code_storage;
+mod module_compilation_input;
+mod module_dependencies;
+mod module_export_names;
+mod module_export_resolution;
+mod module_identity_cache;
+mod module_name_storage;
+mod module_notification_storage;
+mod module_walk_storage;
+mod namespace_cache_storage;
+mod root_code_storage;
+mod shared_code_storage;
+
+#[cfg(test)]
+#[path = "../tests/fixtures/allocation_observer.rs"]
+mod allocation_observer;
+use agent_registry::AgentSymbolRegistry;
+pub(crate) use compiled_source_storage::RuntimeCodeSources;
+pub(crate) use host_code_storage::HostCodeCache;
 use host_registration::{host_function_index, host_registration_index};
+use host_scheduling::{
+    AwaitRegistration, SchedulingCapacity, SchedulingMapCapacity, SchedulingScope,
+};
+pub(crate) use host_scheduling::{
+    HeapNativeBudget, HeapReactionLease, NativeDocumentIdentity,
+    SharedSchedulingCharge as HeapNativeCharge,
+};
+pub use host_scheduling::{
+    HostSchedulingUsage, MAX_HOST_SCHEDULING_BYTES, MAX_PENDING_BROWSER_TASKS,
+    MAX_PENDING_HOST_MICROTASKS, MAX_PENDING_HOST_REACTIONS, MAX_PENDING_HOST_TIMERS,
+};
+use interpreter_records::{DisposeMarks, HandlerRecords, IteratorRecords, ResourceRecords};
+use module_name_storage::{ModuleName, ModuleNames};
+use module_walk_storage::ModuleQueries;
+use promise_queue_storage::AwaitContinuation;
+pub(crate) use shared_code_storage::SharedBytecode;
+mod agent_registry;
+mod host_code_storage;
 mod interpreter;
 mod intl;
 mod intrinsics;
 mod json;
 mod lifecycle;
+mod membrane_map;
 mod modules;
 mod native_stack;
 mod operations;
+mod promise_gc;
 mod promise_reactions;
 mod properties;
+mod realm_cells;
+mod realm_membrane_gc;
+use membrane_map::MembraneMap;
+#[cfg(any(test, coverage))]
+#[path = "../tests/fixtures/membrane_map_storage.rs"]
+mod membrane_map_storage_contracts;
 mod realm_reentrancy;
 mod regexp;
+mod rejection_origins;
+mod shadow_owner_storage;
 mod shadow_realm;
+mod shadow_realm_gc;
 mod temporal;
 mod test262;
 mod test262_agents;
+mod weak_kept_storage;
+mod web_abort;
+mod web_dom_exception;
+mod web_drag_drop;
+mod web_event_storage;
+mod web_event_target;
+mod web_events;
+mod web_file_api;
+mod web_file_input;
+mod web_url;
+pub use web_url::HostObjectUrls;
+mod web_file_reader;
+mod web_streams;
 // Coverage builds run internal boundary fixtures against the ordinary library
 // instance as well as the unit-test instance. This preserves raw LLVM coverage
 // semantics without exposing fixture APIs in normal builds.
@@ -56,25 +227,37 @@ mod execution_boundaries;
 use completion::{
     call_stack_exhausted, Completion, CompletionAction, HandlerFrame, HandlerState, InterpreterExit,
 };
+pub(crate) use debugger::InspectionStorage;
 use debugger::{
     DebuggerContinuation, DebuggerFrameKind, DebuggerInterpreterExit,
     IntermediateDebuggerContinuation, ModuleDebuggerContinuation, ModuleDebuggerPauseRequest,
     NestedDebuggerContinuation, NestedDebuggerPauseRequest,
 };
 pub use debugger::{
-    VmDebuggerExecutionState, VmDebuggerLinkedPauseTarget, VmDebuggerNestedExecutionState,
-    VmDebuggerScopeEntry, VmDebuggerStackFrame, VmDebuggerStackSnapshot, VmDebuggerThrowSite,
-    VmDebuggerValuePreview, VM_DEBUGGER_MAX_SCOPE_ENTRIES, VM_DEBUGGER_MAX_STACK_FRAMES,
+    VmDebuggerExecutionState, VmDebuggerInspection, VmDebuggerLinkedPauseTarget,
+    VmDebuggerNestedExecutionState, VmDebuggerOutput, VmDebuggerScopeEntry, VmDebuggerStackFrame,
+    VmDebuggerStackSnapshot, VmDebuggerThrowSite, VmDebuggerValuePreview,
+    VM_DEBUGGER_MAX_SCOPE_ENTRIES, VM_DEBUGGER_MAX_STACK_FRAMES,
     VM_DEBUGGER_MAX_VALUE_PAYLOAD_BYTES,
 };
+use host_animation_frames::HostAnimationFrame;
+pub(crate) use host_animation_frames::HostAnimationFrameFunction;
+pub use host_animation_frames::{BlueJsAnimationFrameRun, MAX_HOST_ANIMATION_FRAME_CALLBACKS};
 use host_objects::{
-    ActiveHostClickEvent, HostClickListener, HostObjectFactoryRegistration, HostObjectFamilyState,
-    HostObjectMethodRegistration, HostObjectPairMethodRegistration,
+    ActiveHostClickEvent, HostFamilies, HostListeners, HostObjectFactoryRegistration,
+    HostObjectMethodRegistration, HostObjectPairMethodRegistration, HostRegistrations,
 };
 pub use host_objects::{
-    HostObjectFactory, HostObjectFamily, HostObjectKey, HostObjectMethod, HostObjectPairMethod,
+    HostDragEventData, HostDragEventKind, HostDragEventOutcome, HostDragImage, HostDragItem,
+    HostFileSelectionEvent, HostObjectFactory, HostObjectFamily, HostObjectKey, HostObjectMethod,
+    HostObjectPairMethod,
 };
+pub use host_task_turns::BlueJsTaskTurn;
+use host_timers::HostTimer;
+pub(crate) use host_timers::HostTimerFunction;
+pub use host_timers::{BlueJsTimerRun, MAX_HOST_TIMERS_PER_REALM};
 use std::fmt;
+pub use web_file_input::{HostFileData, HostInputFilesReader, HostInputFilesUpdate};
 
 /// A private interpreter suspension boundary. `Offset` is also used by
 /// generator/module setup; only the debugger requests one executed root
@@ -103,6 +286,8 @@ pub enum HostValue {
     String(JsString),
 }
 
+const HOST_PRIMITIVE_ARGUMENT_ERROR: &str = "host functions accept primitive values only";
+
 impl TryFrom<&Value> for HostValue {
     type Error = HostFunctionError;
 
@@ -113,9 +298,9 @@ impl TryFrom<&Value> for HostValue {
             Value::Bool(value) => Ok(Self::Bool(*value)),
             Value::Number(value) => Ok(Self::Number(*value)),
             Value::String(value) => Ok(Self::String(value.clone())),
-            Value::BigInt(_) | Value::Symbol(_) | Value::Object(_) => Err(HostFunctionError::new(
-                "host functions accept primitive values only",
-            )),
+            Value::BigInt(_) | Value::Symbol(_) | Value::Object(_) => {
+                Err(HostFunctionError::new(HOST_PRIMITIVE_ARGUMENT_ERROR))
+            }
         }
     }
 }
@@ -212,6 +397,8 @@ pub enum RuntimeError {
     Thrown(Value),
     Heap(HeapError),
     InstructionLimit,
+    /// An uncatchable page-host scheduling admission failure.
+    SchedulingLimit,
     StringLimit {
         limit: usize,
     },
@@ -233,6 +420,7 @@ impl fmt::Display for RuntimeError {
             Self::Thrown(value) => write!(f, "uncaught JavaScript value: {value:?}"),
             Self::Heap(error) => error.fmt(f),
             Self::InstructionLimit => f.write_str("BlueJS instruction budget exhausted"),
+            Self::SchedulingLimit => f.write_str("BlueJS page scheduling budget exhausted"),
             Self::StringLimit { limit } => write!(f, "BlueJS string exceeds {limit} bytes"),
             Self::Test262(message) => write!(f, "Test262Error: {message}"),
             Self::RegexTimeout => f.write_str("BlueJS regex deadline exceeded"),
@@ -253,6 +441,10 @@ impl std::error::Error for RuntimeError {
 impl From<HeapError> for RuntimeError {
     fn from(error: HeapError) -> Self {
         match error {
+            HeapError::CollectorStorageLimit
+            | HeapError::RootStorageLimit
+            | HeapError::AsyncGeneratorStorageLimit
+            | HeapError::CodeSourceStorageLimit => Self::SchedulingLimit,
             HeapError::InvalidArrayLength => Self::RangeError("invalid array length".into()),
             HeapError::InvalidBufferRange => {
                 Self::RangeError("invalid ArrayBuffer view range".into())
@@ -332,59 +524,55 @@ fn binding_allows_assignment(
     Ok(false)
 }
 
-/// A sloppy direct eval declaration installed in an ordinary function's
-/// VariableEnvironment. Unlike global bindings it is neither permanent nor
-/// property-backed: it lives for the frame, may be deleted, and closures keep
-/// its cell alive when they capture it.
-#[derive(Clone)]
-struct DynamicEvalBinding {
-    cell: ObjectId,
-    /// A direct eval can introduce a binding in the active function's
-    /// VariableEnvironment that shadows a statically captured binding from
-    /// an outer function. Track the exact captured cells, rather than only
-    /// the name: an eval-local block function can use the same name while
-    /// remaining an independent lexical binding.
-    shadowed_cells: Vec<ObjectId>,
-}
-
 /// Runtime data that belongs to one member of a transient static module
 /// graph.  The bytecode stays immutable; every top-level module slot gets a
 /// rooted cell while the graph is linked and evaluated.
 struct LinkedModule {
-    cells: HashMap<usize, ObjectId>,
+    cells: crate::slot_map::CellMap,
+    cells_charge: execution_payload::ExecutionPayloadCharge,
     namespace: Option<ObjectId>,
     /// The module's *deferred* namespace object (import-defer proposal), kept
     /// apart from `namespace`: the two are distinct objects.
     deferred_namespace: Option<ObjectId>,
+    /// Monotonic publication marks for allocation-free namespace rollback.
+    namespace_epochs: [u64; 2],
     evaluated: bool,
     evaluating: bool,
     suspended: bool,
-    completion: Option<Value>,
+    completion: Option<module_value_storage::ModuleCompletion>,
     /// An asynchronous module keeps its abrupt completion after its frame has
     /// been released. Static parents and later dynamic imports observe this
     /// stored evaluation error instead of attempting to execute it again.
-    error: Option<Value>,
+    error: Option<ModuleEvaluationError>,
+    /// A page-owned module entry reports its terminal rejection once;
+    /// dynamic imports keep their Promise rejection semantics instead.
+    host_error_pending: bool,
 }
+
+use module_value_storage::{ModuleErrorTracker, ModuleEvaluationError};
 
 /// The realm keeps Source Text Module Records after an entry evaluation.
 /// Dynamic imports must observe the same live bindings and evaluation status
 /// as static imports in an earlier graph, rather than creating a second set
 /// of cells for the same canonical module name.
 struct ModuleGraphState {
-    linked: HashMap<String, LinkedModule>,
-    roots: Vec<RootId>,
+    linked: ModuleRecords,
+    roots: ModuleRoots,
 }
 
 /// The resumable portion of a top-level module evaluation. `execution`
 /// carries the live lexical cells, stack and realm state; `pc` points just
 /// after the Await opcode, where its settlement value is pushed on resume.
 struct ModuleContinuation {
+    /// Post-heap pruning marks live owners in place, then consumes the bit.
+    gc_live: bool,
     module: String,
-    code: Bytecode,
+    module_charge: execution_payload::ExecutionPayloadCharge,
+    code: ModuleCode,
     pc: usize,
     execution: SuspendedModuleExecution,
-    iterators: Vec<Value>,
-    handlers: Vec<HandlerFrame>,
+    iterators: IteratorRecords,
+    handlers: HandlerRecords,
 }
 
 /// The resumable portion of an ordinary async-function invocation.  This is
@@ -392,27 +580,21 @@ struct ModuleContinuation {
 /// module continuation: later async generators and async iteration must be
 /// able to reuse the same frame, rooting, and completion machinery.
 struct AsyncContinuation {
+    /// Post-heap pruning marks live owners in place, then consumes the bit.
+    gc_live: bool,
     /// `Some` makes this an async-generator request frame rather than an
     /// ordinary async-function frame. The request Promise remains `target`.
     generator: Option<ObjectId>,
     target: ObjectId,
-    code: Rc<Bytecode>,
+    code: SharedBytecode,
     pc: usize,
     execution: SuspendedModuleExecution,
-    iterators: Vec<Value>,
-    handlers: Vec<HandlerFrame>,
+    iterators: IteratorRecords,
+    handlers: HandlerRecords,
     call_depth: usize,
 }
 
-#[derive(Clone, PartialEq, Eq)]
-enum ExportResolution {
-    Binding { module: String, slot: usize },
-    Missing,
-    Ambiguous,
-    Namespace { module: String },
-    DeferredNamespace { module: String },
-    Source { module: String },
-}
+use module_export_resolution::{ExportResolution, ResolvedModule};
 
 /// A pending `import.defer()` promise. It resolves with the deferred
 /// namespace once every asynchronous dependency the import had to evaluate
@@ -420,7 +602,7 @@ enum ExportResolution {
 struct DeferredImportWaiter {
     promise: ObjectId,
     namespace: ObjectId,
-    pending: HashSet<String>,
+    pending: import_waiter_storage::DeferredImportDependencies,
 }
 
 enum PromiseStatus {
@@ -432,15 +614,17 @@ enum PromiseStatus {
 enum PromiseAwaitStatus {
     Pending,
     Fulfilled(Value),
-    Rejected(Value),
+    Rejected(Value, ThrowOrigin),
 }
 
-impl PromiseStatus {
+impl PromiseRecord {
     fn clone_for_await(&self) -> PromiseAwaitStatus {
-        match self {
-            Self::Pending => PromiseAwaitStatus::Pending,
-            Self::Fulfilled(value) => PromiseAwaitStatus::Fulfilled(value.clone()),
-            Self::Rejected(value) => PromiseAwaitStatus::Rejected(value.clone()),
+        match &self.status {
+            PromiseStatus::Pending => PromiseAwaitStatus::Pending,
+            PromiseStatus::Fulfilled(value) => PromiseAwaitStatus::Fulfilled(value.clone()),
+            PromiseStatus::Rejected(value) => {
+                PromiseAwaitStatus::Rejected(value.clone(), self.rejection_origin.clone())
+            }
         }
     }
 }
@@ -514,45 +698,18 @@ enum AsyncGeneratorDelegateKind {
 
 struct PromiseRecord {
     status: PromiseStatus,
+    rejection_origin: ThrowOrigin,
     reactions: Vec<PromiseReaction>,
+    handled: bool,
+    rejection_notified: bool,
+    // Status/provenance data must be destroyed before its native credit.
+    status_storage: Option<host_scheduling::SharedSchedulingCharge>,
+    reaction_storage: Option<host_scheduling::SharedSchedulingCharge>,
 }
 
 /// Whether a disposable resource was added by a `using` declaration/
 /// `DisposableStack` (synchronous) or an `await using` declaration/
 /// `AsyncDisposableStack` (asynchronous). Mirrors the spec's `sync-dispose`/
-/// `async-dispose` hint on a DisposableResource Record.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum DisposeHint {
-    Sync,
-    Async,
-}
-
-/// A single entry of a DisposeCapability Record's `[[DisposableResourceStack]]`.
-///
-/// `receiver` is the value `method` is called on; `argument`, when present,
-/// is passed as the sole call argument instead of being used as the
-/// receiver. This lets `DisposableStack.prototype.adopt`'s synthetic
-/// `() => onDispose(value)` closure (spec `CreateDisposableResource`'s
-/// captured Abstract Closure) collapse into an ordinary call description
-/// rather than needing its own heap-allocated closure object: `defer`/plain
-/// resources call `method` on `receiver` with no arguments, while `adopt`
-/// calls `method` on `undefined` with `argument` as the one parameter.
-pub(super) struct DisposableResource {
-    pub(super) receiver: Value,
-    pub(super) argument: Option<Value>,
-    pub(super) method: Option<Value>,
-    // Not yet read: `dispose_resources_sync` treats every resource
-    // uniformly (see its own doc comment for the one case, a method-less
-    // `async-dispose` resource, where the real algorithm's behavior
-    // depends on this field and this implementation's does not).
-    #[allow(dead_code)]
-    pub(super) hint: DisposeHint,
-    /// An `async-dispose` resource whose method is the sync `@@dispose`
-    /// fallback: `Dispose` still awaits, but the method's result is
-    /// discarded rather than awaited (its promise may never settle).
-    pub(super) sync_fallback: bool,
-}
-
 /// The DisposeCapability Record backing one `DisposableStack`/
 /// `AsyncDisposableStack` instance's `[[DisposeCapability]]` internal slot.
 /// Kept in a side table (like `PromiseRecord`) rather than as ordinary
@@ -560,7 +717,7 @@ pub(super) struct DisposableResource {
 /// through `Object.getOwnPropertySymbols`/`Reflect.ownKeys`.
 #[derive(Default)]
 pub(super) struct DisposeCapabilityState {
-    pub(super) resources: Vec<DisposableResource>,
+    resources: ResourceRecords,
     pub(super) disposed: bool,
 }
 
@@ -570,11 +727,15 @@ enum PromiseJob {
         handler: Value,
         value: Value,
         fulfilled: bool,
+        origin: ThrowOrigin,
     },
     /// HostCleanupFinalizationRegistry delivers a holding only after a GC has
     /// observed its target dead. It deliberately shares the normal job queue
     /// so cleanup cannot run in the middle of an ECMAScript execution.
     FinalizationCleanup { callback: Value, holdings: Value },
+    /// `queueMicrotask`: a host-queued callback run in the same job queue as
+    /// Promise reactions, called with no arguments.
+    HostMicrotask { callback: Value },
     /// PromiseResolveThenableJob. Keeping this as a real queue entry (rather
     /// than calling `then` inline) preserves the observable microtask turn
     /// between resolving a thenable and resuming an await/reaction.
@@ -597,11 +758,13 @@ enum PromiseJob {
         continuation: u64,
         value: Value,
         fulfilled: bool,
+        origin: ThrowOrigin,
     },
     AsyncAwait {
         continuation: u64,
         value: Value,
         fulfilled: bool,
+        origin: ThrowOrigin,
     },
     AsyncGeneratorYield {
         generator: ObjectId,
@@ -609,6 +772,7 @@ enum PromiseJob {
         result: ObjectId,
         value: Value,
         fulfilled: bool,
+        origin: ThrowOrigin,
     },
     AsyncGeneratorDelegate {
         generator: ObjectId,
@@ -616,17 +780,18 @@ enum PromiseJob {
         kind: AsyncGeneratorDelegateKind,
         value: Value,
         fulfilled: bool,
+        origin: ThrowOrigin,
     },
 }
 
 enum DynamicImportResult {
     Fulfilled(Value),
-    Waiting(String),
+    Waiting(ModuleName),
     /// An `import.defer()` whose asynchronous dependencies are still running:
     /// fulfilled with `namespace` once all of `modules` have finished.
     WaitingDeferred {
         namespace: ObjectId,
-        modules: Vec<String>,
+        modules: ModuleNames,
     },
 }
 
@@ -635,13 +800,13 @@ enum DynamicImportResult {
 /// internal slots without ever leaking a child-heap `ObjectId` into a parent
 /// value.
 struct Test262Realm {
-    vm: Box<Vm>,
-    wrappers: HashMap<ObjectId, ObjectId>,
+    vm: realm_cells::RealmHandle,
+    wrappers: MembraneMap<ObjectId, ObjectId>,
     /// Parent-heap values temporarily represented by an ordinary object in
     /// this child heap. The reverse map preserves identity when child code
     /// returns or retains an argument supplied by the parent.
-    imported_sources: HashMap<ObjectId, ObjectId>,
-    imported_values: HashMap<ObjectId, Test262ImportedValue>,
+    imported_sources: MembraneMap<ObjectId, ObjectId>,
+    imported_values: MembraneMap<ObjectId, Test262ImportedValue>,
     /// A `ShadowRealm` instance (keyed here by its identity in the realm
     /// that actually owns the child, i.e. `target` in
     /// `export_foreign_shadow_realm`) that has already been re-exported
@@ -653,7 +818,7 @@ struct Test262Realm {
     /// own `shadow_realms`/`shadow_realm_by_heap` already fully describe --
     /// this map exists purely so re-exporting the same one twice returns
     /// the same instance rather than minting a second one.
-    shadow_realm_reexports: HashMap<ObjectId, ObjectId>,
+    shadow_realm_reexports: MembraneMap<ObjectId, ObjectId>,
 }
 
 /// The two roots keep an opaque membrane transport value alive in each heap.
@@ -666,48 +831,78 @@ struct Test262ImportedValue {
     _target_root: RootId,
 }
 
-/// A parent-heap object that stands for an object retained in a Test262 child
-/// realm. The two roots keep both endpoints alive while the membrane identity
-/// is observable; the child object is never stored in the parent heap.
 /// A `ShadowRealm` instance's own isolated realm: a full child `Vm` sharing
 /// this `Vm`'s `GlobalSymbolRegistry` (agent-local, like
-/// `$262.createRealm()`'s identical choice). Kept alive for the lifetime of
-/// this `Vm`: a `ShadowRealm` value can be retained by script indefinitely,
-/// so there is no earlier point at which dropping it would be safe --
-/// matching [`Test262Realm`]'s identical accepted tradeoff.
+/// `$262.createRealm()`'s identical choice). Agent collection retains it
+/// while an instance, wrapped callable or pending host work owns it.
 /// Shared, not exclusive, ownership: a `ShadowRealm`'s child realm must
 /// remain reachable from more than one owner when the `ShadowRealm`
 /// *instance itself* crosses a Test262 `$262.createRealm()` boundary into a
 /// third realm (see `test262.rs`'s `test262_transport_value` and its
 /// ShadowRealm-specific branch) -- both the original creating realm and the
 /// realm it was transported into need the exact same live child, not two
-/// independent copies. `RefCell` borrows are held only for the dynamic
-/// extent of one call into this child (see `shadow_realm.rs`), never
-/// nested on the same `Rc` clone, so its runtime borrow check is not
-/// expected to ever actually deny an access; `Rc<RefCell<_>>` is used here
-/// (over an `unsafe` aliasing scheme) precisely so a bug in that assumption
-/// panics loudly instead of aliasing `&mut Vm`.
+/// independent copies. Realm cells reject unavailable inactive borrows with a
+/// catchable error. Synchronous ancestor calls resolve only existing active
+/// registrations, whose guards retain the original call-boundary validity window.
+/// Weak callable homes retain allocation credit without owning VM data.
 #[derive(Clone)]
 struct ShadowRealmRecord {
-    vm: Rc<RefCell<Vm>>,
+    heap: u64,
+    vm: realm_cells::RealmHandle,
+    owner: shadow_owner_storage::RealmOwner,
+    owners: shadow_owner_storage::RealmOwners,
+}
+
+impl ShadowRealmRecord {
+    fn owner_storage_can_join(&self, scope: &SchedulingScope) -> bool {
+        // Individual alias nodes may belong to other documents. The shared
+        // head follows the child VM's original document allocation.
+        self.owners.can_join(scope)
+    }
+    fn attach_owner_storage(&self, scope: &SchedulingScope) -> Result<(), RuntimeError> {
+        // A foreign alias owns its node in the receiver while the shared head
+        // remains with its creator. Bind only this record's neutral metadata.
+        if self.owner.can_join(scope) {
+            self.owner.attach(scope)?;
+        }
+        if self.owners.can_join(scope) {
+            self.owners.attach(scope)?;
+        }
+        Ok(())
+    }
+    fn new(vm: Vm) -> Result<Self, RuntimeError> {
+        let heap = vm.object_prototype.heap;
+        let scope = vm.host_scheduling.as_ref().map(SchedulingScope::child);
+        let vm = realm_cells::RealmHandle::new(vm)?;
+        let owners = shadow_owner_storage::RealmOwners::new(scope.as_ref())?;
+        let owner = owners.commit_owner(owners.prepare_owner(scope.as_ref())?);
+        Ok(Self {
+            heap,
+            vm,
+            owners,
+            owner,
+        })
+    }
 }
 
 /// A caller-heap facade standing in for a callable value that crossed a
 /// `ShadowRealm` boundary (`WrappedFunctionCreate`). `home_heap` identifies,
 /// by `ObjectId::heap`, the `Vm` that owns `target`; the live pointer to
-/// that `Vm` is resolved dynamically (see `shadow_realm::resolve_active`)
+/// that `Vm` is resolved dynamically (see `realm_reentrancy::resolve_active_entry`)
 /// rather than stored here, since a `Vm` is an ordinary owned value its
-/// caller may move between top-level calls. `_target_root` keeps `target`
+/// caller may move between top-level calls. `target_root` keeps `target`
 /// alive against *its own* realm's collector: nothing in that realm's own
 /// reachability graph necessarily still references it (it may have been an
 /// unstored expression completion value), so without this root a later,
 /// unrelated allocation in that realm could reclaim it out from under this
-/// facade.
-#[derive(Clone, Copy)]
+/// facade. The lease is released when the facade is collected; agent tracing
+/// treats it as an edge from that facade, allowing cross-heap cycles to die.
+#[derive(Clone)]
 struct ShadowWrappedFunction {
     home_heap: u64,
     target: ObjectId,
-    _target_root: RootId,
+    target_root: Rc<crate::heap::RealmRoot>,
+    home: Option<realm_cells::RealmWeak>,
 }
 
 struct Test262ForeignValue {
@@ -727,7 +922,7 @@ struct Test262ForeignValue {
 /// The reverse Test262 membrane's own per-facade record -- symmetric with
 /// [`Test262ForeignValue`], but keyed by the *parent's* own heap identity
 /// (`home_heap`, the same tag [`realm_reentrancy::register_active`]/
-/// [`realm_reentrancy::resolve_active`] use) rather than a `test262_realms`
+/// [`realm_reentrancy::resolve_active_entry`] use) rather than a `test262_realms`
 /// `ObjectId`, since a child realm has no map back to its own parent -- the
 /// parent is reachable only dynamically, through `ACTIVE`, while a call from
 /// this child is actually in flight.
@@ -773,10 +968,12 @@ struct Test262ForeignBufferMirror {
 /// outer interpreter's frame must survive both the nested graph's cleanup and
 /// an intervening collection.
 struct SuspendedModuleExecution {
+    disposables: ResourceRecords,
+    dispose_marks: DisposeMarks,
     result_root: Option<RootId>,
     stack: Vec<Value>,
     bindings: Vec<Option<Value>>,
-    binding_metadata: Vec<Binding>,
+    binding_metadata: std::sync::Arc<Vec<Binding>>,
     completion: Value,
     completion_empty: bool,
     active_scopes: Vec<u32>,
@@ -785,7 +982,7 @@ struct SuspendedModuleExecution {
     pending_completions: Vec<Completion>,
     completion_saves: Vec<(Value, bool)>,
     remaining_instructions: u64,
-    cells: HashMap<usize, ObjectId>,
+    cells: crate::slot_map::CellMap,
     dynamic_eval_bindings: HashMap<String, DynamicEvalBinding>,
     eval_dynamic_slots: HashMap<usize, String>,
     dynamic_eval_outer_bindings: Vec<HashMap<String, DynamicEvalBinding>>,
@@ -797,12 +994,13 @@ struct SuspendedModuleExecution {
     script_global_slots: HashMap<usize, String>,
     variable_scope: u32,
     variable_scope_lexicals: Vec<String>,
-    templates: HashMap<TemplateSiteId, ObjectId>,
     new_target: Value,
     new_target_allowed: bool,
     home_object: Option<ObjectId>,
     class_field_initializer: bool,
     active_module_name: Option<String>,
+    payload_charge: execution_payload::ExecutionPayloadCharge,
+    control_charge: execution_payload::ExecutionPayloadCharge,
 }
 
 /// An isolated execution context with one realm global environment. Ordinary
@@ -848,6 +1046,17 @@ pub struct Vm {
     pending_throw_site: Option<VmDebuggerThrowSite>,
     /// Published only after an outer execution ends with an uncaught throw.
     uncaught_throw_site: Option<VmDebuggerThrowSite>,
+    active_diagnostic_frame: Option<crate::diagnostics::ActiveDiagnosticFrame>,
+    pending_diagnostic_origin: Option<crate::diagnostics::DiagnosticSourceLocation>,
+    uncaught_diagnostic_origin: Option<crate::diagnostics::DiagnosticSourceLocation>,
+    /// Copied locations temporarily owned by active Rust execution frames.
+    active_diagnostic_bytes: Rc<std::cell::Cell<usize>>,
+    /// Native Promise algorithms forward an origin; entering JavaScript masks it.
+    promise_origin_override: Option<ThrowOrigin>,
+    /// Credit follows the current provenance and displaced native contexts.
+    promise_origin_override_storage: Option<host_scheduling::SharedSchedulingCharge>,
+    /// Weak metadata owned by native finally-thunk state, never a heap root.
+    promise_thunk_origins: retained_control_map::RetainedControlMap<ObjectId, ThrowOrigin>,
     /// Distinguishes a new callee throw from its propagation through `Call`.
     throw_epoch: u64,
     stack: Vec<Value>,
@@ -855,7 +1064,7 @@ pub struct Vm {
     bindings: Vec<Option<Value>>,
     // The matching static metadata for `bindings`; nested calls and direct
     // eval swap it together with their runtime binding vector.
-    binding_metadata: Vec<Binding>,
+    binding_metadata: std::sync::Arc<Vec<Binding>>,
     completion: Value,
     completion_empty: bool,
     active_scopes: Vec<u32>,
@@ -873,36 +1082,50 @@ pub struct Vm {
     pending_tail_call: Option<Vec<Value>>,
     completion_saves: Vec<(Value, bool)>,
     remaining_instructions: u64,
-    cells: HashMap<usize, ObjectId>,
+    /// Wall-clock limits a host sets for page scripts; see
+    /// [`Vm::set_script_time_limits`].
+    script_time: ScriptTime,
+    script_time_reports: Vec<String>,
+    cells: crate::slot_map::CellMap,
+    /// The bindings and cells of every caller a closure call has displaced, innermost last.
+    /// Parking them here instead of copying their object ids onto the operand stack makes
+    /// a call cost the same whatever the caller holds; the collector reads them in place.
+    saved_caller_frames: Vec<(Vec<Option<Value>>, crate::slot_map::CellMap)>,
+    /// The summed name length of a large binding table, by table identity: a call is charged
+    /// for the caller's table and that sum was recomputed by walking every name each time.
+    /// The entry keeps its table alive, so an address can never be reused for another table,
+    /// and a table shared by two holders is copied before it is edited, so its content under
+    /// one address cannot change.
+    binding_name_bytes: std::cell::RefCell<crate::prop_map::TableSums>,
     /// Bytecodes supplied by the host for this realm's module loader.
     /// Dynamic imports resolve only inside this explicit registry.
-    module_registry: HashMap<String, Bytecode>,
+    module_registry: ModuleRegistry,
     /// Host-provided raw JSON text for `type: "json"` module requests, keyed
     /// by resolved module name. `ensure_synthetic_module` (`vm/modules.rs`)
     /// reads this lazily, on the first request for a given resolved path.
-    json_module_sources: HashMap<String, String>,
+    json_module_sources: module_sources::TextSources,
     /// Host-provided, already UTF-8-decoded text for `type: "text"` module
     /// requests, keyed by resolved module name; read like `json_module_sources`.
-    text_module_sources: HashMap<String, String>,
+    text_module_sources: module_sources::TextSources,
     /// Host-provided raw bytes for `type: "bytes"` module requests, keyed by
     /// resolved module name; read like `json_module_sources`.
-    bytes_module_sources: HashMap<String, Vec<u8>>,
+    bytes_module_sources: module_sources::ByteSources,
     /// Host-provided raw JavaScript text for modules the host did not (or,
     /// per `ensure_dynamic_module_compiled`'s own reason for existing,
     /// deliberately did not) pre-compile, keyed by resolved module name.
     /// Read lazily, only when a dynamic import actually resolves to a path
     /// not already present in `module_registry`.
-    dynamic_module_sources: HashMap<String, String>,
+    dynamic_module_sources: module_sources::TextSources,
     /// Host-provided source-phase module records. Their opaque identities are
     /// intentionally separate from executable module bytecode.
-    module_source_registry: HashSet<String>,
-    module_source_cache: HashMap<String, ObjectId>,
-    module_source_roots: HashMap<String, RootId>,
+    module_source_registry: module_sources::SourceNames,
+    module_source_cache: module_identity_cache::IdentityMap,
+    module_source_roots: module_identity_cache::IdentityRoots,
     /// The host-created [[ImportMeta]] value for each source-text module.
     /// The root gives module records stable identity across nested closure
     /// calls and later graph evaluations.
-    module_import_meta: HashMap<String, ObjectId>,
-    module_import_meta_roots: HashMap<String, RootId>,
+    module_import_meta: module_identity_cache::IdentityMap,
+    module_import_meta_roots: module_identity_cache::IdentityRoots,
     abstract_module_source_prototype: Option<ObjectId>,
     /// The prototype shared by every Module Source object this host makes:
     /// the host's own concrete source "class" (as `WebAssembly.Module.prototype`
@@ -917,43 +1140,50 @@ pub struct Vm {
     /// Per-realm Module Record namespace cache. Dynamic import is required to
     /// return this same object for repeated requests, including a namespace
     /// already made visible through a static `import * as` binding.
-    module_namespace_cache: HashMap<String, ObjectId>,
-    module_namespace_roots: HashMap<String, RootId>,
+    module_namespace_cache: namespace_cache_storage::NamespaceMap,
+    module_namespace_roots: namespace_cache_storage::NamespaceRoots,
     /// Deferred module namespace objects (import-defer proposal) and the
     /// module each one evaluates when a string-keyed internal method other
     /// than `"then"` first observes it. The per-module cache gives every
     /// module a single deferred namespace and, through its roots, keeps that
     /// object (and so this map's keys) alive.
-    deferred_namespaces: HashMap<ObjectId, String>,
-    module_deferred_namespace_cache: HashMap<String, ObjectId>,
-    module_deferred_namespace_roots: HashMap<String, RootId>,
+    deferred_namespaces: namespace_cache_storage::DeferredNames,
+    module_deferred_namespace_cache: namespace_cache_storage::NamespaceMap,
+    module_deferred_namespace_roots: namespace_cache_storage::NamespaceRoots,
+    next_namespace_epoch: u64,
+    namespace_transaction_depth: usize,
     module_graph: Option<ModuleGraphState>,
     /// The module records of the graph whose module code is running right
     /// now. Module evaluation holds them in a local; while user code runs
     /// they are parked here so a deferred namespace observed by that code
     /// (or an `import()` it starts) can evaluate a module of the same graph.
-    evaluating_linked: Option<HashMap<String, LinkedModule>>,
+    evaluating_linked: Option<ModuleRecords>,
     /// Roots registered by an import that joined the graph whose module code
     /// is running (see `evaluating_linked`). The importing call cannot reach
     /// that graph's own root list, which the outer evaluation holds, so it
     /// parks them here; `store_module_graph` hands them to the installed
     /// graph, which owns every root of its modules.
-    nested_module_roots: Vec<RootId>,
-    deferred_import_waiters: Vec<DeferredImportWaiter>,
-    /// The asynchronous dependency frontier the last `import.defer()` graph
-    /// load evaluated (see `gather_async_dependencies`).
-    last_deferred_dependencies: Vec<String>,
-    module_continuations: HashMap<u64, ModuleContinuation>,
+    nested_module_roots: ModuleRoots,
+    deferred_import_waiters: import_waiter_storage::DeferredImportWaiters,
+    module_continuations: retained_control_map::RetainedControlMap<u64, ModuleContinuation>,
     next_module_continuation: u64,
-    async_continuations: HashMap<u64, AsyncContinuation>,
+    async_continuations: retained_control_map::RetainedControlMap<u64, AsyncContinuation>,
     next_async_continuation: u64,
-    module_pending_dependencies: HashMap<String, HashSet<String>>,
-    module_async_parents: HashMap<String, Vec<String>>,
-    module_import_waiters: HashMap<String, Vec<ObjectId>>,
+    module_pending_dependencies: module_dependencies::PendingDependencyMap,
+    module_async_parents: module_dependencies::AsyncParentMap,
+    module_import_waiters:
+        retained_control_map::RetainedControlMap<String, import_waiters::ModuleImportWaiterGroup>,
     /// The defining source-text module for currently executing code. A
     /// closure receives the same association at creation time.
     active_module_name: Option<String>,
-    module_closure_referrers: HashMap<ObjectId, String>,
+    module_closure_referrers: retained_control_map::RetainedControlMap<ObjectId, String>,
+    pending_module_referrers: Rc<std::cell::Cell<usize>>,
+    /// Loader referrers can remain installed outside execution. Only actual
+    /// module work suppresses an enclosing host checkpoint's final cleanup.
+    module_execution_depth: usize,
+    /// Weak accounting follows origins even while their graph is displaced
+    /// into a Rust frame, without rooting any JavaScript value or module.
+    module_error_origins: Vec<ModuleErrorTracker>,
     // Bindings created by sloppy direct eval in the active ordinary-function
     // VariableEnvironment. They move into a generator's suspended state when
     // it yields and are rooted at interpreter safepoints.
@@ -976,26 +1206,52 @@ pub struct Vm {
     // Module top-level code has an undefined `this`; classic scripts lazily
     // substitute the realm global when `this` is first observed.
     top_level_module: bool,
-    globals: HashMap<String, ObjectId>,
+    globals: crate::prop_map::NameMap<ObjectId>,
     /// Host callbacks are private to this realm. Native function objects hold
     /// only an index into this vector, so GC sees no Rust references.
-    host_functions: Vec<Box<dyn HostFunction>>,
+    host_functions: HostRegistrations<Box<dyn HostFunction>>,
+    host_promises: host_promises::HostPromiseState,
+    host_console: Option<host_console::ConsoleState>,
+    /// None until the page owner enables errors; true while firing `error`.
+    host_error_reporting: Option<bool>,
+    host_rejections: Option<host_rejections::HostRejections>,
     /// Opaque host-object factories and their collector-rooted, realm-private
     /// identity tables. Neither a JavaScript value nor a raw host key enters
     /// a Rust callback through the primitive-only HostValue ABI.
-    host_object_factories: Vec<HostObjectFactoryRegistration>,
-    host_object_methods: Vec<HostObjectMethodRegistration>,
-    host_object_pair_methods: Vec<HostObjectPairMethodRegistration>,
-    host_object_families: Vec<HostObjectFamilyState>,
-    host_click_listeners: Vec<HostClickListener>,
+    host_object_factories: HostRegistrations<HostObjectFactoryRegistration>,
+    host_object_methods: HostRegistrations<HostObjectMethodRegistration>,
+    host_object_pair_methods: HostRegistrations<HostObjectPairMethodRegistration>,
+    host_object_families: HostFamilies,
+    host_file_inputs: HostRegistrations<web_file_input::HostFileInputRegistration>,
+    host_object_urls: Option<Box<dyn HostObjectUrls>>,
+    host_click_listeners: HostListeners,
+    next_host_listener_serial: u64,
     active_host_click_event: Option<ActiveHostClickEvent>,
-    global_bindings: HashMap<String, GlobalBinding>,
+    /// Pending `setTimeout`/`setInterval` entries and the host-supplied
+    /// millisecond clock they are scheduled against.
+    host_timers: timer_registration::HostTimerTable,
+    host_timer_next_id: u32,
+    host_timer_clock_ms: u64,
+    host_timer_clock: Option<Box<dyn Fn() -> u64>>,
+    host_timer_nesting: u32,
+    /// Native Promise/frame payload can pressure a page before its managed
+    /// heap or next host checkpoint reaches a collection threshold.
+    next_host_native_gc_bytes: usize,
+    next_host_heap_gc_bytes: usize,
+    host_animation_frames: Vec<HostAnimationFrame>,
+    host_animation_frame_next_id: u64,
+    host_animation_frame_timestamp_ms: f64,
+    active_host_drag_event: Option<ObjectId>,
+    event_time_origin: std::time::Instant,
+    global_bindings: crate::prop_map::NameMap<GlobalBinding>,
+    /// Reentrant evaluations must leave slots for suspended lexical globals.
+    reserved_global_binding_slots: usize,
     /// The GlobalSymbolRegistry belongs to an ECMAScript agent, not to an
     /// individual Realm. Test262 child realms share this handle; independent
     /// top-level VMs each create their own agent registry.
     /// Registered symbols are not valid WeakMap/WeakSet keys, whereas
     /// ordinary and well-known symbols are.
-    symbol_registry: Rc<RefCell<HashMap<JsString, JsSymbol>>>,
+    symbol_registry: Rc<RefCell<AgentSymbolRegistry>>,
     /// The per-realm hidden key used by the normative-optional legacy
     /// constructors. It is deliberately not a well-known Symbol: callers may
     /// discover it only through the legacy receiver's own symbol keys.
@@ -1014,6 +1270,7 @@ pub struct Vm {
     variable_scope_lexicals: Vec<String>,
     iterator_prototype: Option<ObjectId>,
     regexp_iterator_prototype: Option<ObjectId>,
+    // One realm owns template identity across every active/suspended frame.
     templates: HashMap<TemplateSiteId, ObjectId>,
     new_target: Value,
     new_target_allowed: bool,
@@ -1029,7 +1286,7 @@ pub struct Vm {
     /// `chunks`, `windows`) that have already been offered to the realm. Each
     /// is installed at most once, so deleting one never lets a later
     /// observation put a fresh copy back.
-    iterator_helpers_installed: Vec<&'static str>,
+    iterator_helpers_installed: intrinsic_storage::IteratorHelperFlags,
     /// `%WrapForValidIteratorPrototype%`, shared by the iterator wrappers
     /// created by `Iterator.from`.
     iterator_wrapper_prototype: Option<ObjectId>,
@@ -1068,38 +1325,48 @@ pub struct Vm {
     async_dispose_helper: Option<Value>,
     /// `[[DisposeCapability]]` state for each live `DisposableStack`
     /// instance, keyed by its object identity.
-    disposable_stacks: HashMap<ObjectId, DisposeCapabilityState>,
+    disposable_stacks: retained_control_map::RetainedControlMap<ObjectId, DisposeCapabilityState>,
     /// Same, for `AsyncDisposableStack`. Kept separate from
     /// `disposable_stacks` because the two constructors are distinct
     /// brands: a `DisposableStack` method called on an `AsyncDisposableStack`
     /// instance (or vice versa) must observe a missing internal slot.
-    async_disposable_stacks: HashMap<ObjectId, DisposeCapabilityState>,
-    /// Pending `using`/`await using` declaration resources for every
-    /// currently-open using-declaring block, across every active call frame.
-    /// `Opcode::MarkDisposables`/`DisposeResources` push/pop `dispose_marks`
-    /// in strict LIFO order matching lexical nesting and ordinary
-    /// (synchronous) call/return, so a flat, VM-wide stack is sufficient
-    /// for that case, including recursion. It is *not* isolated per
-    /// generator/async-function suspension the way `iterators` is: a
-    /// `yield`/`await` that suspends execution while directly inside a
-    /// `using`-declaring block, with unrelated code running more `using`
-    /// declarations before that generator/async function resumes, is not
-    /// supported correctly. Plain synchronous functions/blocks (the
-    /// overwhelming common case, and the only shape `using` -- as opposed
-    /// to the unimplemented `await using` -- realistically appears in) are
-    /// unaffected.
-    disposables: Vec<DisposableResource>,
-    dispose_marks: Vec<usize>,
+    async_disposable_stacks:
+        retained_control_map::RetainedControlMap<ObjectId, DisposeCapabilityState>,
+    /// The active frame owns its declarations and disposal scope marks.
+    /// Suspended contexts and generator states carry their own resources.
+    disposables: ResourceRecords,
+    dispose_marks: DisposeMarks,
     /// Targets passed to WeakRef or returned by `deref` must survive the
     /// current ECMAScript job. The list is cleared at the outer execution
     /// boundary and registered by every allocation safepoint.
-    kept_weak_objects: Vec<ObjectId>,
-    promises: HashMap<ObjectId, PromiseRecord>,
-    promise_jobs: VecDeque<PromiseJob>,
+    kept_weak_objects: weak_kept_storage::KeptWeakObjects,
+    promises: retained_control_map::RetainedControlMap<ObjectId, PromiseRecord>,
+    /// Managed Promise/host-wait preparation preserves every staged control map.
+    preserve_promise_table_capacity: bool,
+    promise_jobs: promise_job_storage::PromiseJobQueue,
+    /// Page realms bound even the implicit drains used by module evaluation.
+    bounded_host_microtask_checkpoints: bool,
+    document_policy_ready: bool,
+    /// All callback cleanups in one native dispatch share this job budget.
+    host_event_microtask_jobs: Option<usize>,
+    host_scheduling: Option<SchedulingScope>,
+    active_scheduling_bytes: usize,
+    displaced_execution_bytes: Rc<std::cell::Cell<usize>>,
+    displaced_execution_control_bytes: Rc<std::cell::Cell<usize>>,
+    linked_module_cell_bytes: Rc<std::cell::Cell<usize>>,
+    last_execution_payload_bytes: usize,
+    browser_tasks: browser_task_storage::BrowserTaskQueue,
+    host_finalization_tasks: host_finalization::HostFinalizationQueue,
+    active_finalization_registry: Option<ObjectId>,
+    next_host_task_source: usize,
+    next_standalone_task_serial: u64,
     /// Heap edges of displaced async frames and active iterator records that
     /// live outside the operand stack. Nested frames retain their own suffix
     /// until they return, fail, or hand ownership to a suspended frame.
     async_frame_roots: Vec<ObjectId>,
+    realm_call_roots: Option<Rc<realm_call_storage::RealmCallRoots>>,
+    gc_trace_cache: crate::heap::GcTraceBatch,
+    realm_collection_cache: Option<realm_collection::RealmCollection>,
     test262_done: Option<Result<(), Value>>,
     /// Test262-only host scheduler state. Ordinary realms never install or
     /// expose it; agent VMs receive the same Arc while retaining their own
@@ -1107,9 +1374,9 @@ pub struct Vm {
     test262_agent_host: Option<std::sync::Arc<test262_agents::Test262AgentHost>>,
     test262_agent_control: Option<std::sync::Arc<test262_agents::Test262AgentControl>>,
     test262_async_waits: std::sync::Arc<test262_agents::Test262AsyncWaits>,
-    test262_realms: HashMap<ObjectId, Test262Realm>,
-    test262_foreign_values: HashMap<ObjectId, Test262ForeignValue>,
-    test262_foreign_buffer_mirrors: HashMap<(ObjectId, ObjectId), Test262ForeignBufferMirror>,
+    test262_realms: MembraneMap<ObjectId, Test262Realm>,
+    test262_foreign_values: MembraneMap<ObjectId, Test262ForeignValue>,
+    test262_foreign_buffer_mirrors: MembraneMap<(ObjectId, ObjectId), Test262ForeignBufferMirror>,
     /// Whether the most recent function [[Construct]] this realm finished
     /// failed one of the completion checks the specification performs after
     /// the callee's execution context has been removed (a derived
@@ -1130,17 +1397,17 @@ pub struct Vm {
     /// "child" role generically -- there is no reverse analog of
     /// `test262_realms` here, since a child has no map back to its parent;
     /// the live parent pointer is instead resolved dynamically through
-    /// [`realm_reentrancy::resolve_active`], keyed by `home_heap`. See
+    /// [`realm_reentrancy::resolve_active_entry`], keyed by `home_heap`. See
     /// [`test262::reverse`] for the forwarding functions that dispatch
     /// through this map.
-    test262_reverse_values: HashMap<ObjectId, Test262ReverseValue>,
+    test262_reverse_values: MembraneMap<ObjectId, Test262ReverseValue>,
     shadow_realm_prototype: Option<ObjectId>,
-    shadow_realms: HashMap<ObjectId, ShadowRealmRecord>,
+    shadow_realms: MembraneMap<ObjectId, ShadowRealmRecord>,
     /// Reverse index from a `ShadowRealm` child's own heap tag back to the
     /// key it is stored under in `shadow_realms`, so a wrapped-function call
     /// can find "a realm I created directly" without a linear scan.
-    shadow_realm_by_heap: HashMap<u64, ObjectId>,
-    shadow_wrapped_functions: HashMap<ObjectId, ShadowWrappedFunction>,
+    shadow_realm_by_heap: MembraneMap<u64, ObjectId>,
+    shadow_wrapped_functions: MembraneMap<ObjectId, ShadowWrappedFunction>,
     throw_type_error: Option<ObjectId>,
     /// The shared `caller` / `arguments` getters of sloppy functions' legacy
     /// own accessors, created on first use.
@@ -1152,14 +1419,27 @@ pub struct Vm {
     /// Synchronous delegate callbacks execute while their saved frame remains
     /// in the heap for GC. These identities block resumption until the callback
     /// and its result getters finish; the call operands already retain each one.
-    active_generator_delegations: HashSet<ObjectId>,
+    active_generator_delegations: active_native_storage::ActiveDelegations,
     /// How many of `with_objects` the running function inherited from the
     /// scope it was created in (the rest were entered by its own `with`).
     inherited_with_depth: usize,
-    joining: Vec<ObjectId>,
+    joining: transport_buffer_storage::TransportVector<ObjectId>,
+    realm_home: Option<realm_cells::RealmWeak>,
 }
 
 impl Vm {
+    /// Installs the owner-selected browser File API in this realm.
+    pub fn install_web_file_api(&mut self) -> Result<(), RuntimeError> {
+        self.install_web_files()?;
+        self.install_web_drag_drop()?;
+        self.install_web_event_target()?;
+        self.install_web_progress_events()?;
+        self.install_web_custom_events()?;
+        self.install_web_file_reader()?;
+        self.install_web_streams()?;
+        self.install_web_abort()
+    }
+
     /// Installs one non-constructable host function as an own property of
     /// `globalThis`. The name is rejected when a global property already
     /// exists, so an embedder cannot silently replace an ECMAScript global.
@@ -1169,6 +1449,10 @@ impl Vm {
         length: u32,
         function: impl HostFunction,
     ) -> Result<(), RuntimeError> {
+        // Cancellation precedes lazy global/intrinsic materialization, even
+        // when this neutral realm borrowed a different document's registry.
+        self.argument_list_owner()?;
+        self.host_functions.owner_view()?;
         let global = self
             .global("globalThis")?
             .object_id()
@@ -1225,6 +1509,8 @@ impl Vm {
         length: u32,
         function: impl HostFunction,
     ) -> Result<(), RuntimeError> {
+        self.argument_list_owner()?;
+        self.host_functions.owner_view()?;
         if owner.0.heap != self.object_prototype.heap || !host_property_name_is_valid(name) {
             return Err(RuntimeError::TypeError(
                 "host object or method name is invalid".into(),
@@ -1255,11 +1541,19 @@ impl Vm {
         // Check the tag's representation before publishing either the heap
         // function or its callback. The integer boundary can be validated
         // without constructing an impossibly large callback registry.
-        host_function_index(self.host_functions.len()).and_then(|index| {
-            self.install_host_callable_native(owner, name, length, NativeFunction::Host(index))?;
-            self.host_functions.push(Box::new(function));
-            Ok(())
-        })
+        let caller = self.argument_list_owner()?;
+        let index = host_function_index(self.host_functions.len())?;
+        let prepared = self.host_functions.prepare(1, caller.as_ref())?;
+        let callbacks = prepared.callbacks(&[std::mem::size_of_val(&function)], || {
+            [Box::new(function) as Box<dyn HostFunction>]
+        })?;
+        if let Some(caller) = &caller {
+            caller.reserve_peer(0)?;
+        }
+        self.host_functions.owner_view()?;
+        self.install_host_callable_native(owner, name, length, NativeFunction::Host(index))?;
+        self.host_functions.commit(prepared, callbacks);
+        Ok(())
     }
 
     fn install_host_callable_native(
@@ -1296,34 +1590,56 @@ impl Vm {
         args: &[Value],
         construct: bool,
     ) -> Result<Value, RuntimeError> {
+        let caller = self.argument_list_owner()?;
+        let original = self.host_functions.retain_for_entry(caller.as_ref())?;
         if construct {
             return Err(RuntimeError::TypeError(
                 "host functions are not constructors".into(),
             ));
         }
-        let args = args
-            .iter()
-            .map(HostValue::try_from)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| RuntimeError::TypeError(error.to_string()))?;
+        let mut converted = self.prepare_host_arguments(args, original.as_ref())?;
+        if let Some(error) = converted.error.take() {
+            return Err(error);
+        }
         let result = self
             .host_functions
             .get_mut(index as usize)
             .ok_or_else(|| RuntimeError::TypeError("host function is unavailable".into()))?
-            .call(&args)
-            .map_err(|error| RuntimeError::TypeError(error.to_string()))?
-            .into();
-        self.check_string(&result)?;
-        Ok(result)
+            .call(&converted.values);
+        // A callback may terminate either account. Observe that before moving
+        // its result or allocating the native error's JavaScript message.
+        for owner in [caller.as_ref(), original.as_ref()].into_iter().flatten() {
+            owner.reserve_peer(0)?;
+        }
+        self.argument_list_owner()?;
+        let owner = converted.owner_view()?;
+        self.finish_host_callback_value(result, owner.as_ref())
     }
 }
 
 impl Vm {
     fn charge_step(&mut self) -> Result<(), RuntimeError> {
+        self.synchronize_execution_payload()?;
         if self.remaining_instructions == 0 {
             return Err(RuntimeError::InstructionLimit);
         }
         self.remaining_instructions -= 1;
+        if self.script_time.deadline.is_some() {
+            self.script_time.steps = self.script_time.steps.wrapping_add(1);
+            // Reading the clock costs more than a dispatch step, so look at it
+            // once per few thousand.
+            if self
+                .script_time
+                .steps
+                .is_multiple_of(SCRIPT_TIME_CHECK_STEPS)
+                && self.script_time.expired()
+            {
+                if self.script_time.expired_where.is_none() {
+                    self.script_time.expired_where = Some(self.describe_running_functions());
+                }
+                return Err(RuntimeError::InstructionLimit);
+            }
+        }
         Ok(())
     }
 }
@@ -1581,13 +1897,38 @@ impl Vm {
         construct: bool,
         target: Value,
     ) -> Result<Value, RuntimeError> {
-        let mut result = self.enter_call(callee, receiver, args, construct, target);
+        let entry = self.call_entry_charge(&callee, &receiver, &args);
+        self.call_with_target_owned(callee, receiver, args, construct, target, entry)
+    }
+
+    fn call_with_target_owned(
+        &mut self,
+        callee: Value,
+        receiver: Value,
+        args: Vec<Value>,
+        construct: bool,
+        target: Value,
+        entry: execution_payload::CallEntryCharge,
+    ) -> Result<Value, RuntimeError> {
+        let result = self.enter_call_owned(callee, receiver, args, construct, target, entry);
+        self.reconcile_scheduling_ownership();
+        self.finish_pending_tail_calls(result)
+    }
+
+    /// Both ordinary entry and an already-owned cross-realm entry must finish
+    /// proper tail calls before their caller observes a result or exception.
+    fn finish_pending_tail_calls(
+        &mut self,
+        mut result: Result<Value, RuntimeError>,
+    ) -> Result<Value, RuntimeError> {
         // A frame that ended in a `TailCall` has already been torn down; its
         // callee runs here, at the same depth, instead of nesting under it.
         while let Some(mut call) = self.pending_tail_call.take() {
-            let args = call.split_off(2);
-            let receiver = call.pop().expect("a tail call carries its receiver");
-            let callee = call.pop().expect("a tail call carries its callee");
+            let mut prefix = call.drain(..2);
+            let callee = prefix.next().expect("a tail call carries its callee");
+            let receiver = prefix.next().expect("a tail call carries its receiver");
+            drop(prefix);
+            let args = call;
             result = self.enter_call(callee, receiver, args, false, Value::Undefined);
         }
         result
@@ -1601,6 +1942,22 @@ impl Vm {
         construct: bool,
         target: Value,
     ) -> Result<Value, RuntimeError> {
+        let entry = self.call_entry_charge(&callee, &receiver, &args);
+        let result = self.enter_call_owned(callee, receiver, args, construct, target, entry);
+        self.reconcile_scheduling_ownership();
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn enter_call_owned(
+        &mut self,
+        callee: Value,
+        receiver: Value,
+        args: Vec<Value>,
+        construct: bool,
+        target: Value,
+        entry: execution_payload::CallEntryCharge,
+    ) -> Result<Value, RuntimeError> {
         // Refuse before the native stack can overflow (see `CALL_STACK_RED_ZONE`).
         if call_stack_exhausted(native_stack::remaining_stack(), self.call_depth) {
             return Err(RuntimeError::RangeError(
@@ -1613,7 +1970,7 @@ impl Vm {
         // derived-constructor arrow invokes `super()`: the superclass must
         // allocate with the original derived class.
         let closure_code = match callee.object_id() {
-            Some(id) => self.heap.closure(id)?.map(|(code, _, _, _)| code),
+            Some(id) => self.heap.closure_code(id)?,
             None => None,
         };
         let arrow = !construct && closure_code.as_ref().is_some_and(|code| code.arrow);
@@ -1623,11 +1980,17 @@ impl Vm {
             ),
             _ => target,
         };
+        let mut prepared_module = self.prepare_call_module_referrer(&callee)?;
         self.charge_step()?;
         let base = self.stack.len();
-        self.stack.extend([callee.clone(), receiver.clone()]);
-        self.stack.extend(args.iter().cloned());
-        self.stack.push(target.clone());
+        // These are GC edges, not additional owners of primitive buffers.
+        self.stack.extend(
+            [&callee, &receiver, &target]
+                .into_iter()
+                .chain(args.iter())
+                .filter_map(Value::object_id)
+                .map(Value::Object),
+        );
         let previous_target = std::mem::replace(&mut self.new_target, target);
         // Whether direct eval may use `new.target` is lexical too: it was
         // decided when the function's own code was compiled.
@@ -1636,20 +1999,36 @@ impl Vm {
             .is_some_and(|code| code.new_target_allowed);
         let previous_new_target_allowed =
             std::mem::replace(&mut self.new_target_allowed, next_new_target_allowed);
-        let previous_module = callee.object_id().and_then(|id| {
-            self.module_closure_referrers
-                .get(&id)
-                .cloned()
-                .map(|module| self.active_module_name.replace(module))
-        });
+        let previous_module = prepared_module.install(self);
+        let module_charge = self.charge_execution_control(
+            previous_module
+                .as_ref()
+                .and_then(Option::as_ref)
+                .map_or(0, String::capacity),
+        );
+        drop(prepared_module);
+        if previous_module.is_some() {
+            self.reconcile_scheduling_ownership();
+        }
         self.call_depth += 1;
         // Whatever this call runs belongs to its own realm, not to the realm a
         // running native is acting for (see `acting_realm`).
         let acting_realm = self.acting_realm.take();
+        // A successful callback, including a tail-call transition, must not
+        // leave a caught throw masquerading as a later native failure. Move
+        // the caller's provenance aside without copying its filename.
+        let ambient_origin = self.take_pending_throw_origin();
+        let _ambient_origin_charge = self.charge_diagnostic_payload(ambient_origin.payload_bytes());
         let result = self
-            .dispatch_call(callee, receiver, args, construct)
+            .collect_for_host_native_pressure(&receiver, &args)
+            .and_then(|()| self.dispatch_call_owned(callee, receiver, args, construct, entry))
             .and_then(|value| {
                 self.check_string(&value)?;
+                // Native results can add pressure before an enclosing async
+                // invocation settles. A fresh returned object is not yet in
+                // the caller's stack; the pressure helper protects it only
+                // when collection is necessary.
+                self.collect_for_host_native_pressure(&value, &[])?;
                 Ok(value)
             });
         self.acting_realm = acting_realm;
@@ -1672,84 +2051,169 @@ impl Vm {
         if let Some(module) = previous_module {
             self.active_module_name = module;
         }
+        drop(module_charge);
         self.call_depth -= 1;
         self.stack.truncate(base);
+        self.refresh_scheduling_ownership();
+        if result.is_ok() {
+            self.restore_pending_throw_origin(ambient_origin);
+        }
         result
     }
 
     fn dispatch_call(
         &mut self,
+        callee: Value,
+        receiver: Value,
+        args: Vec<Value>,
+        construct: bool,
+    ) -> Result<Value, RuntimeError> {
+        let entry = self.call_entry_charge(&callee, &receiver, &args);
+        let result = self.dispatch_call_owned(callee, receiver, args, construct, entry);
+        self.reconcile_scheduling_ownership();
+        result
+    }
+
+    fn dispatch_call_owned(
+        &mut self,
         mut callee: Value,
         mut receiver: Value,
         mut args: Vec<Value>,
         construct: bool,
+        mut call_payload: execution_payload::CallEntryCharge,
     ) -> Result<Value, RuntimeError> {
-        // Bound wrappers have no execution contexts of their own. Walk them
-        // with fuel rather than consuming Rust stack or the JS frame limit.
-        let mut prefixes = Vec::new();
+        self.synchronize_execution_payload()?;
+        let mut prefixes = self.owned_records(Vec::<ObjectId>::new());
         while let Value::Object(id) = callee {
-            let Some(bound) = self.heap.bound_function(id)?.cloned() else {
+            let Some(bound) = self.heap.bound_function(id)? else {
                 break;
             };
+            let target = bound.target;
+            let constructible = bound.constructible;
             self.charge_step()?;
-            if construct && !bound.constructible {
+            if construct && !constructible {
                 return Err(RuntimeError::TypeError(
                     "bound target is not a constructor".into(),
                 ));
             }
+            prefixes.try_push(self, id)?;
             if construct && self.new_target == callee {
-                self.new_target = Value::Object(bound.target);
+                self.new_target = Value::Object(target);
             }
-            callee = Value::Object(bound.target);
-            receiver = bound.this;
-            prefixes.push(bound.args);
+            callee = Value::Object(target);
         }
         if !prefixes.is_empty() {
-            // Concatenate once, starting at the innermost wrapper, to avoid
-            // repeatedly copying the accumulated arguments of long chains.
-            args = prefixes.into_iter().rev().flatten().chain(args).collect();
+            let mut count = args.len();
+            let mut bytes = 0usize;
+            for id in prefixes.iter() {
+                let bound = self
+                    .heap
+                    .bound_function(*id)?
+                    .expect("bound chain runs no JavaScript");
+                count = count.saturating_add(bound.args.len());
+                bytes = bytes.saturating_add(host_scheduling::values_bytes(&bound.args));
+            }
+            let inner = *prefixes.last().unwrap();
+            if !construct {
+                bytes = bytes.saturating_add(host_scheduling::value_payload_bytes(
+                    &self.heap.bound_function(inner)?.unwrap().this,
+                ));
+            }
+            self.admit_scheduling_work(HostSchedulingUsage {
+                payload_bytes: bytes
+                    .saturating_add(count.saturating_mul(std::mem::size_of::<Value>())),
+                ..Default::default()
+            })?;
+            let mut combined = Vec::with_capacity(count);
+            for id in prefixes.iter().rev() {
+                combined.extend(self.heap.bound_function(*id)?.unwrap().args.iter().cloned());
+            }
+            combined.extend(args);
+            args = combined;
+            if !construct {
+                receiver = self.heap.bound_function(inner)?.unwrap().this.clone();
+            }
+            call_payload.refresh(&callee, &receiver, &args, 0)?;
         }
+        drop(prefixes);
+        self.synchronize_execution_payload()?;
         if let Value::Object(id) = callee {
             if self.heap.proxy(id)?.is_some() {
-                return self.proxy_call(id, receiver, args, construct);
+                return self.proxy_call(id, receiver, args, construct, call_payload);
             }
         }
         if let Value::Object(id) = callee {
             if self.test262_foreign_reference(id).is_some() {
-                return self.test262_foreign_call(id, receiver, args, construct);
+                return self.test262_foreign_call_owned(
+                    id,
+                    receiver,
+                    args,
+                    construct,
+                    call_payload,
+                );
             }
         }
         if let Value::Object(id) = callee {
             if self.test262_reverse_reference(id).is_some() {
-                return self.test262_reverse_call(id, receiver, args, construct);
+                return self.test262_reverse_call(id, receiver, args, construct, call_payload);
             }
         }
         if let Value::Object(id) = callee {
             if self.shadow_wrapped_functions.contains_key(&id) {
-                return self.shadow_call_wrapped(id, receiver, args, construct);
+                return self.shadow_call_wrapped(id, receiver, args, construct, call_payload);
             }
         }
         if let Value::Object(id) = callee {
-            if let Some((code, captures, lexical_this, home)) = self
-                .heap
-                .closure(id)
-                .expect("bound and Proxy dispatch already validated the unchanged callee")
-            {
-                let receiver = if code.arrow { lexical_this } else { receiver };
-                let with_objects = self
-                    .heap
-                    .closure_with_objects(id)
-                    .expect("the immediately preceding closure lookup verified this live object");
-                return self.call_closure(builtins::ClosureCall {
-                    code,
-                    captures,
-                    callee,
-                    receiver,
-                    args,
-                    construct,
-                    home,
-                    with_objects,
-                });
+            if let Some(code) = self.heap.closure_code(id)? {
+                let (captures, with_objects, lexical_this) =
+                    self.heap.closure_entry_storage(id)?.unwrap();
+                let bytes = captures
+                    .len()
+                    .saturating_mul(std::mem::size_of::<ObjectId>())
+                    .saturating_add(
+                        with_objects
+                            .len()
+                            .saturating_mul(std::mem::size_of::<Value>()),
+                    )
+                    .saturating_add(host_scheduling::values_bytes(with_objects))
+                    .saturating_add(if code.arrow {
+                        host_scheduling::value_payload_bytes(lexical_this)
+                    } else {
+                        0
+                    });
+                self.admit_scheduling_work(HostSchedulingUsage {
+                    payload_bytes: bytes,
+                    ..Default::default()
+                })?;
+                let (_, captures, lexical_this, home) = self.heap.closure_for_call(id)?.unwrap();
+                if code.arrow {
+                    receiver = lexical_this;
+                } else {
+                    drop(lexical_this);
+                }
+                let with_objects = self.heap.closure_with_objects(id)?;
+                call_payload.refresh(
+                    &callee,
+                    &receiver,
+                    &args,
+                    host_scheduling::slots(&captures)
+                        .saturating_add(host_scheduling::slots(&with_objects))
+                        .saturating_add(host_scheduling::values_bytes(&with_objects)),
+                )?;
+                self.synchronize_execution_payload()?;
+                return self.call_closure(
+                    builtins::ClosureCall {
+                        code,
+                        captures,
+                        callee,
+                        receiver,
+                        args,
+                        construct,
+                        home,
+                        with_objects,
+                    },
+                    call_payload,
+                );
             }
         }
         let function = if let Value::Object(id) = callee {
@@ -1766,6 +2230,16 @@ impl Vm {
             && !matches!(
                 function,
                 NativeFunction::String
+                    | NativeFunction::WebUrl(crate::native::UrlNative::Constructor)
+                    | NativeFunction::WebAbort(crate::native::AbortNative::Controller | crate::native::AbortNative::Signal)
+                    | NativeFunction::Blob
+                    | NativeFunction::File
+                    | NativeFunction::DOMException
+                    | NativeFunction::WebDrag(crate::native::DragNative::DataTransfer | crate::native::DragNative::DragEvent)
+                    | NativeFunction::WebEvent(crate::native::EventNative::Constructor(_))
+                    | NativeFunction::WebTarget(crate::native::TargetNative::Constructor)
+                    | NativeFunction::WebReader(crate::native::ReaderNative::Constructor)
+                    | NativeFunction::WebStream(crate::native::StreamNative::Constructor(_))
                     | NativeFunction::Array
                     | NativeFunction::Date
                     | NativeFunction::TemporalConstructor(_)
@@ -1810,3 +2284,64 @@ impl Vm {
 #[cfg(any(test, coverage))]
 #[path = "../tests/fixtures/vm_internal.rs"]
 mod tests;
+
+/// Dispatch steps between looks at the wall clock while a script deadline is set.
+const SCRIPT_TIME_CHECK_STEPS: u64 = 2048;
+
+/// Wall-clock limits for page scripts, which the instruction budget alone
+/// cannot give: a few hundred million steps is minutes of work in a slow
+/// build, and the host that runs the script has input to answer meanwhile.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ScriptTime {
+    /// How long one timer callback (with its microtasks) may run.
+    callback_limit: Option<std::time::Duration>,
+    /// How long one `run_due_host_timers` pass may spend before leaving the
+    /// timers still due for the next pass.
+    slice: Option<std::time::Duration>,
+    /// Report any timer callback that runs longer than this (a diagnostic).
+    slow_report: Option<std::time::Duration>,
+    /// The armed limit of the callback now running.
+    deadline: Option<std::time::Instant>,
+    /// Set when `deadline` stopped a callback.
+    expired_flag: bool,
+    /// The functions running when `deadline` stopped the callback.
+    expired_where: Option<String>,
+    steps: u64,
+}
+
+impl Vm {
+    /// The innermost few functions on the call stack, each as the start of its
+    /// source: where a runaway callback was when it was stopped.
+    fn describe_running_functions(&self) -> String {
+        let mut parts = Vec::new();
+        for &function in self.call_stack.iter().rev().take(3) {
+            let text = self
+                .heap
+                .function_source_text(function)
+                .ok()
+                .flatten()
+                .map(|source| String::from_utf16_lossy(source.as_code_units()))
+                .unwrap_or_else(|| "(native function)".to_string());
+            let mut short: String = text.chars().take(200).collect();
+            if text.chars().count() > 200 {
+                short.push('…');
+            }
+            parts.push(short.replace('\n', " "));
+        }
+        if parts.is_empty() {
+            "(no function on the call stack)".to_string()
+        } else {
+            parts.join(" <- called from <- ")
+        }
+    }
+}
+
+impl ScriptTime {
+    fn expired(&mut self) -> bool {
+        let over = self
+            .deadline
+            .is_some_and(|deadline| std::time::Instant::now() >= deadline);
+        self.expired_flag |= over;
+        over
+    }
+}

@@ -5,6 +5,20 @@
 use super::*;
 
 impl BlueJsChildHost {
+    /// Finish a completed script turn before starting another declaration.
+    /// Cleanup also runs after a throw, while preserving the script's error.
+    pub(super) fn finish_script_task(
+        &mut self,
+        tab_id: u64,
+        outcome: PageHostScriptOutcome,
+    ) -> PageHostScriptOutcome {
+        let checkpoint = self.runtime.run_microtask_checkpoint(tab_id);
+        match (outcome, checkpoint) {
+            (PageHostScriptOutcome::Executed, Err(error)) => rejected(page_runtime_category(error)),
+            (outcome, _) => outcome,
+        }
+    }
+
     /// Creates an empty, isolated page host with the public BlueJS runtime's
     /// default fixed realm/program/bytecode bounds.
     pub fn new() -> Result<Self, BlueJsPageRuntimeError> {
@@ -30,6 +44,7 @@ impl BlueJsChildHost {
             script_dom_capability: None,
             #[cfg(debug_assertions)]
             saved_emitted_map_for_test: None,
+            file_dom_client: None,
         })
     }
 
@@ -72,7 +87,36 @@ impl BlueJsChildHost {
             enable_dom_text_profile,
             enable_dom_mutation_profile,
             enable_dom_event_profile,
+            enable_dom_file_profile: false,
         });
+        Ok(())
+    }
+
+    /// Configures the ordinary browser's owner-selected file DOM profile.
+    /// All prior proof profiles retain their original inventories.
+    pub fn configure_script_file_dom_capability(
+        &mut self,
+        socket_path: PathBuf,
+        session_token: String,
+    ) -> io::Result<()> {
+        self.configure_script_dom_capability(
+            socket_path,
+            session_token,
+            false,
+            false,
+            false,
+            false,
+        )?;
+        self.script_dom_capability
+            .as_mut()
+            .expect("configured above")
+            .enable_dom_file_profile = true;
+        self.file_dom_client = Some(Rc::new(RefCell::new(ScriptDomClient::new(
+            self.script_dom_capability
+                .as_ref()
+                .expect("configured above")
+                .clone(),
+        ))));
         Ok(())
     }
 
@@ -85,11 +129,43 @@ impl BlueJsChildHost {
         Ok(host)
     }
 
+    /// Legacy unit fixtures explicitly copy protocol data for shape assertions.
+    /// Production delivery uses `handle_reply` and retains its native owner.
+    #[cfg(test)]
+    pub fn handle_request(&mut self, request: PageHostRequest) -> PageHostReply {
+        self.handle_reply(request).as_ref().clone()
+    }
+
     /// Handles one post-handshake request. The connection boundary performs
     /// `Hello` authentication first, so a later `Hello` is rejected rather
     /// than accidentally resetting host state.
-    pub fn handle_request(&mut self, request: PageHostRequest) -> PageHostReply {
-        match request {
+    /// Runtime inspection payloads retain native ownership through delivery.
+    pub fn handle_reply(&mut self, request: PageHostRequest) -> BlueJsHostReply {
+        let reply = match request {
+            PageHostRequest::DrainConsole {
+                tab_id,
+                document_generation,
+            } => self.drain_console(tab_id, document_generation),
+            PageHostRequest::RunAnimationFrame {
+                tab_id,
+                document_generation,
+            } => self.run_animation_frame(tab_id, document_generation),
+            PageHostRequest::DispatchDrag {
+                tab_id,
+                document_generation,
+                nodes,
+                event,
+            } => self.dispatch_drag(tab_id, document_generation, nodes, event),
+            PageHostRequest::FlushDragTasks {
+                tab_id,
+                document_generation,
+            } => self.flush_drag_tasks(tab_id, document_generation),
+            PageHostRequest::DispatchFileSelection {
+                tab_id,
+                document_generation,
+                nodes,
+                event,
+            } => self.dispatch_file_selection(tab_id, document_generation, nodes, event),
             PageHostRequest::SynchronizeDocument { document } => self.synchronize(document),
             PageHostRequest::DispatchClick {
                 tab_id,
@@ -478,38 +554,52 @@ impl BlueJsChildHost {
                 frame,
                 max_frames,
                 max_scope_entries,
-            } => self.debugger_stack_snapshot(
-                tab_id,
-                document_generation,
-                program,
-                frame,
-                max_frames,
-                max_scope_entries,
-            ),
+            } => {
+                return self.debugger_stack_snapshot(
+                    tab_id,
+                    document_generation,
+                    program,
+                    frame,
+                    max_frames,
+                    max_scope_entries,
+                )
+            }
             PageHostRequest::GetDebuggerSystemStackSnapshot {
                 frame,
                 loader_program,
                 max_scope_entries,
-            } => self.debugger_system_stack_snapshot(frame, loader_program, max_scope_entries),
+            } => {
+                return self.debugger_system_stack_snapshot(
+                    frame,
+                    loader_program,
+                    max_scope_entries,
+                )
+            }
             PageHostRequest::GetDebuggerSystemStackLocations {
                 frame,
                 loader_program,
                 max_scope_entries,
-            } => self.debugger_system_stack_locations(frame, loader_program, max_scope_entries),
+            } => {
+                return self.debugger_system_stack_locations(
+                    frame,
+                    loader_program,
+                    max_scope_entries,
+                )
+            }
             PageHostRequest::GetDebuggerLinkedStackSnapshot {
                 frame,
                 max_scope_entries,
-            } => self.debugger_linked_stack_reply(frame, max_scope_entries),
+            } => return self.debugger_linked_stack_reply(frame, max_scope_entries),
             PageHostRequest::DescribeDebuggerLinkedStackSpans {
                 frame,
                 expected_stack,
                 sources,
-            } => self.debugger_linked_stack_spans_reply(frame, expected_stack, sources),
+            } => return self.debugger_linked_stack_spans_reply(frame, expected_stack, sources),
             PageHostRequest::GetDebuggerValueSnapshot { target } => {
-                self.debugger_value_snapshot(target)
+                return self.debugger_value_snapshot(target)
             }
             PageHostRequest::GetDebuggerLinkedValueSnapshot { target } => {
-                self.debugger_linked_value_snapshot(*target)
+                return self.debugger_linked_value_snapshot(*target)
             }
             PageHostRequest::DescribeDebuggerStaticScopeRelation { target } => {
                 self.debugger_static_scope_relation(*target)
@@ -533,7 +623,8 @@ impl BlueJsChildHost {
             } => self.advance_debugger_execution(tab_id, document_generation),
             PageHostRequest::Shutdown => PageHostReply::ShutdownAck,
             PageHostRequest::Hello { .. } | PageHostRequest::Unknown => invalid_request(),
-        }
+        };
+        reply.into()
     }
 
     pub(super) fn synchronize(&mut self, document: PageHostDocument) -> PageHostReply {
@@ -623,12 +714,15 @@ impl BlueJsChildHost {
         // record cannot survive the navigation window in the child.
         self.debug_registry
             .prune_invalid(self.runtime.program_registry());
+        let timer_epoch = Instant::now();
         let click_event_family = match install_document_snapshot_bindings(
             &mut self.runtime,
             document.tab_id,
             document.document_generation,
             &document.snapshot,
             self.script_dom_capability.clone(),
+            self.file_dom_client.clone(),
+            timer_epoch,
         ) {
             Ok(family) => family,
             Err(_) => {
@@ -646,6 +740,7 @@ impl BlueJsChildHost {
             document.tab_id,
             LiveDocument {
                 generation: document.document_generation,
+                timer_epoch,
                 origin: origin.clone(),
                 click_event_family,
                 pending_click_tasks: VecDeque::new(),
@@ -663,7 +758,6 @@ impl BlueJsChildHost {
                 document.tab_id,
                 document.document_generation,
                 &origin,
-                document.emitted_bluets_profile,
                 prepared,
             );
         }
@@ -728,28 +822,16 @@ impl BlueJsChildHost {
                 }
                 PreparedScript::BlueTsEmittedClassic {
                     ordinal,
-                    source,
                     program,
-                    source_map,
-                    top_level_spans,
-                    identifier_spans,
+                    mut bound,
                 } => {
-                    let outcome = match BoundEmittedMap::new(
-                        source.clone(),
-                        source_map,
-                        document.emitted_bluets_profile,
-                        top_level_spans,
-                        identifier_spans,
-                    ) {
-                        Ok(_) => execute_classic(
-                            &mut self.runtime,
-                            document.tab_id,
-                            &origin,
-                            source,
-                            program,
-                        ),
-                        Err(category) => rejected(category),
-                    };
+                    let outcome = execute_emitted_classic(
+                        &mut self.runtime,
+                        document.tab_id,
+                        &origin,
+                        &bound,
+                        program,
+                    );
                     (
                         ordinal,
                         PageHostScriptLanguage::BlueTsEmitted,
@@ -764,17 +846,14 @@ impl BlueJsChildHost {
                     programs,
                     emitted_maps,
                 } => {
-                    let outcome = if emitted_maps.keys().eq(programs.keys()) {
-                        execute_module_graph(
-                            &mut self.runtime,
-                            document.tab_id,
-                            &origin,
-                            graph,
-                            programs,
-                        )
-                    } else {
-                        rejected("BlueTS emitted module graph has incomplete maps")
-                    };
+                    let outcome = execute_emitted_module_graph(
+                        &mut self.runtime,
+                        document.tab_id,
+                        &origin,
+                        graph,
+                        programs,
+                        emitted_maps,
+                    );
                     (
                         ordinal,
                         PageHostScriptLanguage::BlueTsEmitted,
@@ -816,6 +895,7 @@ impl BlueJsChildHost {
                     )
                 }
             };
+            let outcome = self.finish_script_task(document.tab_id, outcome);
             reports.push(PageHostScriptReport {
                 tab_id: document.tab_id,
                 document_generation: document.document_generation,
@@ -841,6 +921,61 @@ impl BlueJsChildHost {
             document_generation: document.document_generation,
             already_current: false,
             reports,
+        }
+    }
+
+    pub(super) fn dispatch_file_selection(
+        &mut self,
+        tab_id: u64,
+        document_generation: u64,
+        nodes: Vec<u64>,
+        event: blueice_ipc::page_host::PageHostFileSelectionEvent,
+    ) -> PageHostReply {
+        let Some(document) = self.documents.get(&tab_id) else {
+            return stale_document();
+        };
+        if document.generation != document_generation {
+            return stale_document();
+        }
+        if self
+            .script_dom_capability
+            .as_ref()
+            .map(ScriptDomCapability::profile)
+            != Some(PageDomProfile::File)
+            || nodes.is_empty()
+            || nodes.len() > 256
+        {
+            return invalid_request();
+        }
+        let Some(family) = document.click_event_family else {
+            return host_failure();
+        };
+        let path = nodes
+            .into_iter()
+            .map(|node| HostObjectKey::new(tab_id, document_generation, node))
+            .collect::<Vec<_>>();
+        let kind = match event {
+            blueice_ipc::page_host::PageHostFileSelectionEvent::Input => {
+                blueice_bluejs::HostFileSelectionEvent::Input
+            }
+            blueice_ipc::page_host::PageHostFileSelectionEvent::Change => {
+                blueice_bluejs::HostFileSelectionEvent::Change
+            }
+            blueice_ipc::page_host::PageHostFileSelectionEvent::Cancel => {
+                blueice_bluejs::HostFileSelectionEvent::Cancel
+            }
+        };
+        if self
+            .runtime
+            .dispatch_host_file_selection_event(tab_id, family, &path, kind)
+            .is_err()
+        {
+            return host_failure();
+        }
+        PageHostReply::FileSelectionDispatched {
+            tab_id,
+            document_generation,
+            event,
         }
     }
 
@@ -940,7 +1075,6 @@ impl BlueJsChildHost {
         tab_id: u64,
         document_generation: u64,
         origin: &BlueJsPageOrigin,
-        emitted_profile: PageHostBlueTsEmissionProfile,
         prepared: Vec<PreparedScript>,
     ) -> PageHostReply {
         let mut reports = Vec::new();
@@ -966,7 +1100,7 @@ impl BlueJsChildHost {
                     source,
                     program,
                 } => {
-                    let source = match source_identity(&source) {
+                    let identity = match source_identity(&source) {
                         Ok(source) => source,
                         Err(category) => {
                             reports.push(script_report(
@@ -980,10 +1114,17 @@ impl BlueJsChildHost {
                             continue;
                         }
                     };
-                    let handle = match self
-                        .runtime
-                        .install_program(tab_id, origin, source, &program)
-                    {
+                    let handle = match self.runtime.install_program_with_diagnostics(
+                        tab_id,
+                        origin,
+                        identity,
+                        &program,
+                        |registry, handle| {
+                            super::source_diagnostics::javascript_diagnostic_source_map(
+                                registry, handle, &source,
+                            )
+                        },
+                    ) {
                         Ok(handle) => handle,
                         Err(error) => {
                             reports.push(script_report(
@@ -1025,32 +1166,9 @@ impl BlueJsChildHost {
                 }
                 PreparedScript::BlueTsEmittedClassic {
                     ordinal,
-                    source,
                     program,
-                    source_map,
-                    top_level_spans,
-                    identifier_spans,
+                    bound,
                 } => {
-                    let mut bound = match BoundEmittedMap::new(
-                        source.clone(),
-                        source_map,
-                        emitted_profile,
-                        top_level_spans,
-                        identifier_spans,
-                    ) {
-                        Ok(bound) => bound,
-                        Err(category) => {
-                            reports.push(script_report(
-                                tab_id,
-                                document_generation,
-                                ordinal,
-                                PageHostScriptLanguage::BlueTsEmitted,
-                                PageHostScriptKind::Classic,
-                                rejected(category),
-                            ));
-                            continue;
-                        }
-                    };
                     let Some(document) = self.documents.get(&tab_id) else {
                         return self.fail_debugger_execution_document(tab_id);
                     };
@@ -1073,7 +1191,7 @@ impl BlueJsChildHost {
                         ));
                         continue;
                     }
-                    let source_identity = match source_identity(&source) {
+                    let source_identity = match source_identity(&bound.generated) {
                         Ok(identity) => identity,
                         Err(category) => {
                             reports.push(script_report(
@@ -1087,11 +1205,16 @@ impl BlueJsChildHost {
                             continue;
                         }
                     };
-                    let handle = match self.runtime.install_program(
+                    let handle = match self.runtime.install_program_with_diagnostics(
                         tab_id,
                         origin,
                         source_identity,
                         &program,
+                        |registry, handle| {
+                            super::source_diagnostics::emitted_diagnostic_source_map(
+                                registry, handle, &bound,
+                            )
+                        },
                     ) {
                         Ok(handle) => handle,
                         Err(error) => {
@@ -1114,7 +1237,7 @@ impl BlueJsChildHost {
                     let Some(document) = self.documents.get_mut(&tab_id) else {
                         return self.fail_debugger_execution_document(tab_id);
                     };
-                    document.emitted_maps.insert(program, bound);
+                    document.emitted_maps.insert(program, *bound);
                     document
                         .debugger_execution_states
                         .insert(program, ChildDebuggerExecutionStatus::Pending);
@@ -1387,6 +1510,53 @@ impl BlueJsChildHost {
         }
     }
 
+    fn drain_console(&mut self, tab_id: u64, document_generation: u64) -> PageHostReply {
+        let Some(document) = self.documents.get(&tab_id) else {
+            return unknown_realm();
+        };
+        if document.generation != document_generation {
+            return stale_document();
+        }
+        let Ok(batch) = self.runtime.drain_console(tab_id) else {
+            return host_failure();
+        };
+        let Ok(stats) = self.runtime.realm_stats(tab_id) else {
+            return host_failure();
+        };
+        let messages = blueice_ipc::console::ConsoleMessages {
+            tab_id,
+            document_generation,
+            dropped_records: batch.dropped_records,
+            records: batch
+                .records
+                .into_iter()
+                .map(|record| blueice_ipc::console::ConsoleRecord {
+                    sequence: record.sequence,
+                    timestamp_ms: record.timestamp_ms,
+                    method: record.method.into(),
+                    level: record.level.into(),
+                    group_depth: record.group_depth,
+                    message: record.message,
+                    truncated: record.truncated,
+                    source: record.source.map(|source| {
+                        blueice_ipc::console::ConsoleSourceLocation {
+                            filename: source.filename,
+                            line: source.line,
+                            column: source.column,
+                        }
+                    }),
+                })
+                .collect(),
+        };
+        if !messages.is_well_formed() {
+            return host_failure();
+        }
+        PageHostReply::ConsoleMessages {
+            messages,
+            scheduling_payload_bytes: stats.scheduling.payload_bytes as u64,
+        }
+    }
+
     pub(super) fn realm_stats(&self, tab_id: u64, document_generation: u64) -> PageHostReply {
         let Some(document) = self.documents.get(&tab_id) else {
             return unknown_realm();
@@ -1396,6 +1566,9 @@ impl BlueJsChildHost {
         }
         match self.runtime.realm_stats(tab_id) {
             Ok(stats) => {
+                if stats.document_heap_bytes > self.limits.max_heap_bytes_per_realm {
+                    return host_failure();
+                }
                 let Ok(static_bytes) =
                     self.retained_static_payload_bytes(tab_id, document_generation)
                 else {
@@ -1411,9 +1584,11 @@ impl BlueJsChildHost {
                     document_generation,
                     program_count: u32::try_from(stats.program_count).unwrap_or(u32::MAX),
                     bytecode_bytes: u64::try_from(stats.bytecode_bytes).unwrap_or(u64::MAX),
-                    heap_bytes: u64::try_from(stats.heap.managed_bytes).unwrap_or(u64::MAX),
+                    heap_bytes: u64::try_from(stats.document_heap_bytes).unwrap_or(u64::MAX),
                     static_metadata_bytes: u64::try_from(static_bytes).unwrap_or(u64::MAX),
                     deferred_payload_bytes: u64::try_from(deferred_bytes).unwrap_or(u64::MAX),
+                    scheduling_payload_bytes: u64::try_from(stats.scheduling.payload_bytes)
+                        .unwrap_or(u64::MAX),
                 };
                 if !reply.is_well_formed() {
                     return host_failure();

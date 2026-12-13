@@ -127,7 +127,7 @@ pub fn compile_with_limits(
     program: &Program,
     limits: CompileLimits,
 ) -> Result<Bytecode, CompileError> {
-    compile_with_limit_and_mode(program, limits, false, &[], &[], &[])
+    compile_with_limit_and_mode(&program.body, limits, false, &[], &[], &[], false)
 }
 
 /// Like [`compile_module`], with the Test262 adapter's bytecode resource
@@ -152,26 +152,58 @@ pub fn compile_module_with_limits(
     limits: CompileLimits,
 ) -> Result<Bytecode, CompileError> {
     compile_with_limit_and_mode(
-        &Program {
-            body: module.body.clone(),
-        },
+        &module.body,
         limits,
         true,
         &module.imports,
         &module.exports,
         &module.requests,
+        false,
     )
 }
 
+pub(crate) fn compile_for_diagnostics(
+    program: &crate::BlueJsProgramV1,
+) -> Result<Bytecode, CompileError> {
+    match program {
+        crate::BlueJsProgramV1::Script(program) => compile_with_limit_and_mode(
+            &program.body,
+            CompileLimits::default(),
+            false,
+            &[],
+            &[],
+            &[],
+            true,
+        ),
+        crate::BlueJsProgramV1::Module(module) => compile_with_limit_and_mode(
+            &module.body,
+            CompileLimits::default(),
+            true,
+            &module.imports,
+            &module.exports,
+            &module.requests,
+            true,
+        ),
+    }
+}
+
 fn compile_with_limit_and_mode(
-    program: &Program,
+    body: &[Stmt],
     limits: CompileLimits,
     module: bool,
     module_imports: &[ImportEntry],
     module_exports: &[ExportEntry],
     module_requests: &[RequestedModule],
+    capture_diagnostics: bool,
 ) -> Result<Bytecode, CompileError> {
+    let strict = module || strict_body(body);
+    if strict && strict_assignment_to_restricted_name(body) {
+        return Err(CompileError::InvalidSyntax(
+            "strict code cannot assign to eval or arguments",
+        ));
+    }
     let mut compiler = Compiler {
+        prune_guards: Vec::new(),
         bytecode: Bytecode::empty(),
         names: Vec::new(),
         private_scopes: Vec::new(),
@@ -183,6 +215,9 @@ fn compile_with_limit_and_mode(
         max_metadata_entries: limits.max_metadata_entries.min(u64::from(u32::MAX) + 1),
         max_list_items: limits.max_list_items.min(u32::MAX / 2),
         function: false,
+        async_dispose_helper: false,
+        diagnostic_ast_ids: None,
+        diagnostic_owner: None,
         current_root_statement_index: None,
         local_scope: 0,
         with_depth: 0,
@@ -191,24 +226,25 @@ fn compile_with_limit_and_mode(
         tail_call_blockers: 0,
         tail_call_pending: false,
     };
-    compiler.bytecode.strict = module || strict_body(&program.body);
+    if capture_diagnostics {
+        compiler.diagnostic_ast_ids = Some(std::rc::Rc::new(
+            crate::program_debug::ast_ids::collect_diagnostic_ast_node_ids(body),
+        ));
+        compiler.bytecode.diagnostic_source_node_count =
+            compiler.diagnostic_ast_ids.as_ref().unwrap().node_count;
+    }
+    compiler.bytecode.strict = strict;
     compiler.bytecode.module = module;
     compiler.bytecode.import_meta_allowed = module;
-    if compiler.bytecode.strict && strict_assignment_to_restricted_name(&program.body) {
-        return Err(CompileError::InvalidSyntax(
-            "strict code cannot assign to eval or arguments",
-        ));
-    }
-    compiler.bytecode.global_function_names = program
-        .body
+    compiler.bytecode.global_function_names = body
         .iter()
         .filter_map(|statement| match statement {
             Stmt::FunctionDecl(function) => function.name.clone(),
             _ => None,
         })
         .collect();
-    let mut lexical = lexical_names(&program.body);
-    let mut vars = top_level_var_names(&program.body);
+    let mut lexical = lexical_names(body);
+    let mut vars = top_level_var_names(body);
     if module {
         for import in module_imports {
             if let Some(local_name) = &import.local_name {
@@ -217,8 +253,7 @@ fn compile_with_limit_and_mode(
         }
         // Module function declarations are lexical bindings, rather than the
         // classic-script global var bindings used by the existing compiler.
-        let function_names: BTreeSet<_> = program
-            .body
+        let function_names: BTreeSet<_> = body
             .iter()
             .filter_map(|statement| match statement {
                 Stmt::FunctionDecl(function) => function.name.clone(),
@@ -227,22 +262,22 @@ fn compile_with_limit_and_mode(
             .collect();
         vars.retain(|name| !function_names.contains(name));
         lexical.extend(function_names.into_iter().map(|name| (name, DeclKind::Let)));
-        lexical.extend(program.body.iter().filter_map(|statement| match statement {
+        lexical.extend(body.iter().filter_map(|statement| match statement {
             Stmt::ModuleDefaultFunction { binding, .. } => Some((binding.clone(), DeclKind::Let)),
             _ => None,
         }));
     }
     if !compiler.bytecode.strict {
-        vars.extend(annex_b_function_names(&program.body, &lexical));
+        vars.extend(annex_b_function_names(body, &lexical));
     }
     compiler.enter_scope(lexical, &vars, true)?;
-    let mut root_statement_offsets = vec![None; program.body.len()];
-    let mut root_statement_ranges = vec![None; program.body.len()];
-    let mut root_function_child_indices = vec![None; program.body.len()];
-    let mut root_statement_child_ranges = vec![None; program.body.len()];
+    let mut root_statement_offsets = vec![None; body.len()];
+    let mut root_statement_ranges = vec![None; body.len()];
+    let mut root_function_child_indices = vec![None; body.len()];
+    let mut root_statement_child_ranges = vec![None; body.len()];
     if module {
         compiler.top_level_function_declarations(
-            &program.body,
+            body,
             &mut root_statement_offsets,
             &mut root_statement_ranges,
             &mut root_function_child_indices,
@@ -251,11 +286,11 @@ fn compile_with_limit_and_mode(
         // Unlike a Script, a Module's top level *is* one of the
         // UsingDeclaration-permitted contexts: a `using`/`await using`
         // there disposes when the module's own evaluation completes.
-        if has_using_declaration(&program.body) {
-            let is_async = has_await_using_declaration(&program.body);
+        if has_using_declaration(body) {
+            let is_async = has_await_using_declaration(body);
             compiler.wrap_with_disposal(is_async, &mut |this| {
                 this.top_level_statements_after_function_declarations(
-                    &program.body,
+                    body,
                     &mut root_statement_offsets,
                     &mut root_statement_ranges,
                     &mut root_statement_child_ranges,
@@ -263,7 +298,7 @@ fn compile_with_limit_and_mode(
             })?;
         } else {
             compiler.top_level_statements_after_function_declarations(
-                &program.body,
+                body,
                 &mut root_statement_offsets,
                 &mut root_statement_ranges,
                 &mut root_statement_child_ranges,
@@ -275,26 +310,25 @@ fn compile_with_limit_and_mode(
         // indirectly, within a Block, ...": a `using`/`await using`
         // directly at Script top level (not module) has no enclosing
         // block to dispose it at the end of.
-        if has_using_declaration(&program.body) {
+        if has_using_declaration(body) {
             return Err(CompileError::InvalidSyntax(
                 "a using declaration is not allowed directly at the top level of a Script",
             ));
         }
         compiler.top_level_function_declarations(
-            &program.body,
+            body,
             &mut root_statement_offsets,
             &mut root_statement_ranges,
             &mut root_function_child_indices,
         )?;
         compiler.top_level_statements_after_function_declarations(
-            &program.body,
+            body,
             &mut root_statement_offsets,
             &mut root_statement_ranges,
             &mut root_statement_child_ranges,
         )?;
     }
-    compiler.bytecode.root_declaration_binding_slots = program
-        .body
+    compiler.bytecode.root_declaration_binding_slots = body
         .iter()
         .map(|statement| {
             let name = match statement {
@@ -308,8 +342,20 @@ fn compile_with_limit_and_mode(
                 Stmt::FunctionDecl(function) => function.name.as_deref(),
                 _ => None,
             }?;
-            let slot = *compiler.names.first()?.get(name)?;
-            (compiler.bytecode.bindings.get(slot as usize)?.name == name).then_some(slot)
+            let slot = *compiler
+                .names
+                .first()
+                .expect("successful top-level compilation retains its root scope")
+                .get(name)
+                .expect("a direct variable or named function declaration has a root binding");
+            (compiler
+                .bytecode
+                .bindings
+                .get(slot as usize)
+                .expect("declared binding slots index the compiler's binding table")
+                .name
+                == name)
+                .then_some(slot)
         })
         .collect();
     compiler.bytecode.root_statement_offsets = root_statement_offsets;
@@ -495,6 +541,42 @@ pub(crate) fn compile_eval(
     context: EvalContext,
     limits: CompileLimits,
 ) -> Result<Bytecode, CompileError> {
+    compile_eval_inner(
+        program,
+        visible,
+        variable_environment_names,
+        lexical_conflicts,
+        context,
+        limits,
+        false,
+    )
+}
+
+/// The private stack helper uses the same native completion-folding loop as
+/// `await using`; ordinary eval never enables this compiler mode.
+pub(crate) fn compile_async_dispose_helper() -> Result<Bytecode, CompileError> {
+    let program = crate::parse("(async function(entries) {})")
+        .expect("the fixed disposal helper signature is valid JavaScript");
+    compile_eval_inner(
+        &program,
+        &[],
+        &[],
+        &[],
+        EvalContext::default(),
+        CompileLimits::default(),
+        true,
+    )
+}
+
+fn compile_eval_inner(
+    program: &Program,
+    visible: &[(String, Binding, u32)],
+    variable_environment_names: &[String],
+    lexical_conflicts: &[String],
+    context: EvalContext,
+    limits: CompileLimits,
+    async_dispose_helper: bool,
+) -> Result<Bytecode, CompileError> {
     let EvalContext {
         strict,
         new_target_allowed,
@@ -503,6 +585,7 @@ pub(crate) fn compile_eval(
     } = context;
     let with_depth = with_scopes.depth;
     let mut compiler = Compiler {
+        prune_guards: Vec::new(),
         bytecode: Bytecode::empty(),
         names: vec![HashMap::new()],
         private_scopes: vec![HashMap::new()],
@@ -514,6 +597,9 @@ pub(crate) fn compile_eval(
         max_metadata_entries: limits.max_metadata_entries.min(u64::from(u32::MAX) + 1),
         max_list_items: limits.max_list_items.min(u32::MAX / 2),
         function: false,
+        async_dispose_helper,
+        diagnostic_ast_ids: None,
+        diagnostic_owner: None,
         current_root_statement_index: None,
         local_scope: 1,
         with_depth,
@@ -564,7 +650,7 @@ pub(crate) fn compile_eval(
                 scope_map.insert(private_name, name.clone());
             }
         }
-        compiler.bytecode.bindings.push(binding.clone());
+        compiler.bytecode.bindings_mut().push(binding.clone());
         compiler.bytecode.captures.push(*caller_slot);
     }
     let lexical = lexical_names(&program.body);
@@ -608,8 +694,9 @@ pub(crate) fn compile_eval(
                     .copied()
             })
             .collect();
-        for &slot in &compiler.bytecode.dynamic_eval_slots {
-            compiler.bytecode.bindings[slot as usize].eval_var = true;
+        let slots = compiler.bytecode.dynamic_eval_slots.clone();
+        for slot in slots {
+            compiler.bytecode.bindings_mut()[slot as usize].eval_var = true;
         }
     }
     if has_using_declaration(&program.body) {
@@ -631,7 +718,23 @@ struct Loop {
     iterator: Option<u32>,
 }
 
+/// The names a closure being compiled was *not* given from its enclosing scopes because its
+/// source never mentions them (see `ast::function_mentions`). If compiling the closure still
+/// looks one of them up, the analysis was wrong; `missed` records that so the closure is
+/// compiled again with every name captured.
+struct PruneGuard {
+    /// Names the function (or one nested in it) looked up and did not find among what it
+    /// captured. After the build, the creator is asked whether it could see any of them: a
+    /// name it could is one the analysis wrongly left out.
+    not_found: std::cell::RefCell<HashSet<String>>,
+}
+
 struct Compiler {
+    /// One guard per enclosing closure that left names out, innermost last; a function nested
+    /// in it inherits them, since a name it needs must come through each.
+    prune_guards: Vec<std::rc::Rc<PruneGuard>>,
+    diagnostic_ast_ids: Option<std::rc::Rc<crate::program_debug::ast_ids::DiagnosticAstNodeIds>>,
+    diagnostic_owner: Option<u32>,
     bytecode: Bytecode,
     names: Vec<HashMap<String, u32>>,
     /// Each lexical class private-name environment maps the source spelling
@@ -649,6 +752,9 @@ struct Compiler {
     max_metadata_entries: u64,
     max_list_items: u32,
     function: bool,
+    /// Only the fixed native AsyncDisposableStack helper replaces its empty
+    /// function body with the compiler's awaited disposal loop.
+    async_dispose_helper: bool,
     /// Set only while the root code unit compiles one source-order statement.
     current_root_statement_index: Option<usize>,
     local_scope: usize,
@@ -743,6 +849,15 @@ impl Compiler {
         if u64::from(offset) + opcode.width() as u64 > u64::from(self.max_bytecode_bytes) {
             return Err(CompileError::ProgramTooLarge);
         }
+        if self.diagnostic_ast_ids.is_some() {
+            self.metadata_index(self.bytecode.diagnostic_ast_owners.len())?;
+            self.bytecode.diagnostic_ast_owners.push(
+                crate::diagnostics::DiagnosticInstructionOwner {
+                    bytecode_offset: offset,
+                    ast_node_ordinal: self.diagnostic_owner,
+                },
+            );
+        }
         self.bytecode.code.push(opcode as u8);
         if opcode.width() == 5 {
             self.bytecode.code.extend_from_slice(&operand.to_le_bytes());
@@ -797,7 +912,7 @@ impl Compiler {
                 return Err(CompileError::DuplicateBinding(name));
             }
             let slot = self.metadata_index(self.bytecode.bindings.len())?;
-            self.bytecode.bindings.push(Binding {
+            self.bytecode.bindings_mut().push(Binding {
                 name: name.clone(),
                 mutable: !matches!(
                     kind,
@@ -829,11 +944,29 @@ impl Compiler {
         Ok(())
     }
 
-    fn resolve(&self, name: &str) -> Option<u32> {
+    /// [`Self::resolve`] without recording a miss for the enclosing closures' guards.
+    fn resolve_unrecorded(&self, name: &str) -> Option<u32> {
         self.names
             .iter()
             .rev()
             .find_map(|scope| scope.get(name).copied())
+    }
+
+    fn resolve(&self, name: &str) -> Option<u32> {
+        let found = self
+            .names
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(name).copied());
+        if found.is_none() {
+            for guard in &self.prune_guards {
+                let mut seen = guard.not_found.borrow_mut();
+                if !seen.contains(name) {
+                    seen.insert(name.to_owned());
+                }
+            }
+        }
+        found
     }
 
     /// Returns an active lexical binding that is inside the innermost `with`

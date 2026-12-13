@@ -5,8 +5,8 @@
 pub(super) mod classes;
 mod computed_fields;
 mod module_exports;
-mod namespaces;
-mod patterns;
+pub(super) mod namespaces;
+pub(super) mod patterns;
 
 use classes::*;
 use namespaces::*;
@@ -228,6 +228,7 @@ pub(super) fn lower_module(
                             init: Some(bluejs::Expr::Identifier(export.name.clone())),
                         }],
                     ));
+                    provenance.push((export.span.clone(), LoweringProvenanceKind::LoweredSyntax));
                 }
                 exports.push(bluejs::ExportEntry::Local {
                     export_name: "default".to_string(),
@@ -559,12 +560,7 @@ fn lower_function_body(
                 body.push(lower_function_try(module, statement)?);
             }
             FunctionBodyItem::TypeAlias(_) => {}
-            FunctionBodyItem::Function(function) => {
-                return Err(unsupported(
-                    function.span.clone(),
-                    "nested function declarations are not yet in the v1 direct bridge subset",
-                ));
-            }
+            FunctionBodyItem::Function(function) => body.push(lower_function(module, function)?),
             FunctionBodyItem::Opaque(span) => {
                 return Err(unsupported(
                     span.clone(),
@@ -672,19 +668,14 @@ fn ensure_supported_try_body(items: &[FunctionBodyItem]) -> Result<(), BridgeErr
             }
             FunctionBodyItem::If(statement) => ensure_supported_try_if(statement)?,
             FunctionBodyItem::TypeAlias(_) => {}
-            FunctionBodyItem::Function(function) => {
-                return Err(unsupported(
-                    function.span.clone(),
-                    "a nested function declaration is outside the direct try subset",
-                ));
-            }
             FunctionBodyItem::Opaque(span) => {
                 return Err(unsupported(
                     span.clone(),
                     "body syntax is outside the direct try subset",
                 ));
             }
-            FunctionBodyItem::Expression { .. }
+            FunctionBodyItem::Function(_)
+            | FunctionBodyItem::Expression { .. }
             | FunctionBodyItem::Throw { .. }
             | FunctionBodyItem::Return { .. } => {}
         }
@@ -726,19 +717,14 @@ fn ensure_supported_while_body(items: &[FunctionBodyItem]) -> Result<(), BridgeE
                 ensure_supported_while_if(statement)?;
             }
             FunctionBodyItem::TypeAlias(_) => {}
-            FunctionBodyItem::Function(function) => {
-                return Err(unsupported(
-                    function.span.clone(),
-                    "a nested function declaration is outside the direct while subset",
-                ));
-            }
             FunctionBodyItem::Opaque(span) => {
                 return Err(unsupported(
                     span.clone(),
                     "loop body syntax is outside the direct while subset",
                 ));
             }
-            FunctionBodyItem::Expression { .. }
+            FunctionBodyItem::Function(_)
+            | FunctionBodyItem::Expression { .. }
             | FunctionBodyItem::Throw { .. }
             | FunctionBodyItem::Return { .. } => {}
         }
@@ -782,6 +768,6 @@ fn lex_module(module: &Module) -> Result<Vec<Token>, BridgeError> {
     blueice_bluets::lex(&module.id, &module.source).map_err(BridgeError::BlueTs)
 }
 
-fn from_diagnostic(diagnostic: blueice_bluets::Diagnostic) -> BridgeError {
+pub(super) fn from_diagnostic(diagnostic: blueice_bluets::Diagnostic) -> BridgeError {
     unsupported(diagnostic.span, diagnostic.message)
 }

@@ -16,7 +16,162 @@
 
 use super::*;
 
+#[cfg(any(test, coverage))]
+#[path = "../../../tests/fixtures/thunk_origin_storage.rs"]
+mod thunk_origin_storage_tests;
+
+struct PreparedThunkOrigin {
+    origin: ThrowOrigin,
+    growth: promise_queue_storage::PreparedMap<ObjectId, ThrowOrigin>,
+    charge: Option<host_scheduling::SharedSchedulingCharge>,
+}
+impl PreparedThunkOrigin {
+    fn publish(self, vm: &mut Vm, state: ObjectId) {
+        let Self {
+            origin,
+            growth,
+            charge,
+        } = self;
+        growth.commit_after_pruning(&mut vm.promise_thunk_origins);
+        vm.promise_thunk_origins.insert(state, origin);
+        drop(charge);
+        vm.reconcile_scheduling_ownership();
+    }
+}
+
 impl Vm {
+    fn prepare_thunk_origin(&mut self) -> Result<PreparedThunkOrigin, RuntimeError> {
+        let (origin, charge) = self.prepare_current_rejection_origin()?;
+        let growth = promise_queue_storage::PreparedMap::for_insert(
+            &self.promise_thunk_origins,
+            self.host_scheduling.as_ref(),
+        )?;
+        Ok(PreparedThunkOrigin {
+            origin,
+            growth,
+            charge,
+        })
+    }
+
+    fn allocate_finally_thunk_state(
+        &mut self,
+        argument: &Value,
+        catch: bool,
+    ) -> Result<ObjectId, RuntimeError> {
+        let before = self.heap.stats();
+        let result = self.allocate_finally_thunk_state_inner(argument, catch);
+        // All candidates have committed or dropped before deferred GC cleanup.
+        self.finish_promise_record_attempt(before);
+        result
+    }
+
+    fn allocate_finally_thunk_state_inner(
+        &mut self,
+        argument: &Value,
+        catch: bool,
+    ) -> Result<ObjectId, RuntimeError> {
+        let mut prepared = if catch {
+            Some(self.prepare_thunk_origin()?)
+        } else {
+            None
+        };
+        let previous = self.preserve_promise_table_capacity;
+        self.preserve_promise_table_capacity = previous || prepared.is_some();
+        let base = self.stack.len();
+        self.stack
+            .push(argument.object_id().map_or(Value::Undefined, Value::Object));
+        let result = (|| {
+            let state = self.promise_state()?;
+            self.stack.push(Value::Object(state));
+            self.promise_state_set(state, "value", argument.clone())?;
+            self.check_scheduling_failure()?;
+            if let Some(prepared) = prepared.take() {
+                prepared.publish(self, state);
+            }
+            Ok(state)
+        })();
+        self.stack.truncate(base);
+        drop(prepared);
+        self.preserve_promise_table_capacity = previous;
+        result
+    }
+
+    fn prepare_stored_thunk_origin(
+        &mut self,
+        state: ObjectId,
+    ) -> Result<(ThrowOrigin, Option<host_scheduling::SharedSchedulingCharge>), RuntimeError> {
+        self.synchronize_scheduling_usage()?;
+        let bytes = self
+            .promise_thunk_origins
+            .get(&state)
+            .map_or(0, ThrowOrigin::payload_bytes);
+        let mut charge = self
+            .host_scheduling
+            .as_ref()
+            .map(|scope| scope.shared_charge(bytes))
+            .transpose()?;
+        let origin = self
+            .promise_thunk_origins
+            .get(&state)
+            .cloned()
+            .unwrap_or_default();
+        if let Some(charge) = &mut charge {
+            charge.resize(origin.payload_bytes())?;
+        }
+        Ok((origin, charge))
+    }
+
+    /// Native resolving functions retain the Promise and AlreadyResolved record
+    /// in their immutable NativeFunction payload. The VM traces both records.
+    pub(in super::super) fn promise_resolving_function(
+        &mut self,
+        promise: ObjectId,
+        state: ObjectId,
+        value: Value,
+        fulfill: bool,
+    ) -> Result<Value, RuntimeError> {
+        // This operation also creates the flag on its first call. Retaining
+        // the record does not eliminate that property-allocation refusal.
+        if self.promise_already_resolved(state)? {
+            return Ok(Value::Undefined);
+        }
+        if fulfill {
+            self.resolve_promise(promise, value)?;
+        } else {
+            self.settle_promise(promise, PromiseStatus::Rejected(value))
+                .expect("a native resolver retains its tracked Promise record");
+        }
+        Ok(Value::Undefined)
+    }
+
+    /// Iterator-result creation on this path allocates only a fresh ordinary
+    /// object and its data slots. Its failures are uncatchable resource refusals;
+    /// propagate them before settling the retained continuation target.
+    pub(in super::super) fn promise_async_from_sync_fulfill(
+        &mut self,
+        target: ObjectId,
+        value: Value,
+        done: bool,
+    ) -> Result<Value, RuntimeError> {
+        let result = self.iterator_result(value, done)?;
+        self.settle_promise(target, PromiseStatus::Fulfilled(result))
+            .expect("an async-from-sync continuation retains its tracked target");
+        Ok(Value::Undefined)
+    }
+
+    pub(in super::super) fn promise_async_from_sync_reject(
+        &mut self,
+        target: ObjectId,
+        record: ObjectId,
+        value: Value,
+    ) -> Result<Value, RuntimeError> {
+        // IteratorClose with a throw completion preserves the original rejection.
+        self.iterator_close_preserving_throw(&Value::Object(record));
+        self.settle_promise(target, PromiseStatus::Rejected(value))
+            .expect("an async-from-sync continuation retains its tracked target");
+        Ok(Value::Undefined)
+    }
+
     pub(in super::super) fn new_promise(&mut self) -> Result<ObjectId, RuntimeError> {
         // `promise_prototype()` alone builds the prototype object (`then`/
         // `catch`/`finally`/`@@toStringTag`) but not its "constructor" link
@@ -38,15 +193,7 @@ impl Vm {
         &mut self,
         prototype: ObjectId,
     ) -> Result<ObjectId, RuntimeError> {
-        let promise = self.with_roots(|heap| heap.alloc_object(Some(prototype)))?;
-        self.promises.insert(
-            promise,
-            PromiseRecord {
-                status: PromiseStatus::Pending,
-                reactions: Vec::new(),
-            },
-        );
-        Ok(promise)
+        self.allocate_promise_record(prototype)
     }
 
     /// A built-in function object with no name: `length`, then `name` (both
@@ -120,6 +267,7 @@ impl Vm {
         promise: ObjectId,
     ) -> Result<(Value, Value), RuntimeError> {
         let base = self.stack.len();
+        self.stack.push(Value::Object(promise));
         let result = (|| {
             let state = self.promise_state()?;
             self.stack.push(Value::Object(state));
@@ -131,7 +279,8 @@ impl Vm {
                 },
                 1,
             )?;
-            self.stack.push(resolve.clone());
+            self.stack
+                .push(resolve.object_id().map_or(Value::Undefined, Value::Object));
             let reject = self.promise_native_function(
                 NativeFunction::PromiseResolvingFunction {
                     promise,
@@ -191,14 +340,25 @@ impl Vm {
                 NativeFunction::PromiseCapabilityExecutor { storage },
                 2,
             )?;
-            self.stack.push(executor.clone());
+            self.stack
+                .push(executor.object_id().map_or(Value::Undefined, Value::Object));
             let promise =
                 self.call_native(constructor.clone(), Value::Undefined, vec![executor], true)?;
             // Construct always yields an object.
-            self.stack.push(promise.clone());
+            self.stack
+                .push(promise.object_id().map_or(Value::Undefined, Value::Object));
             let resolve = self.promise_field(storage, "resolve");
             let reject = self.promise_field(storage, "reject");
-            if !self.is_callable(&resolve)? || !self.is_callable(&reject)? {
+            // The executor stores both values through Heap::set, which
+            // validates object handles. The retained private record owns
+            // them; classifying those values cannot fail a heap lookup.
+            if !self
+                .is_callable(&resolve)
+                .expect("the retained capability record owns its validated resolve value")
+                || !self
+                    .is_callable(&reject)
+                    .expect("the retained capability record owns its validated reject value")
+            {
                 return Err(RuntimeError::TypeError(
                     "Promise constructor did not provide resolving functions".into(),
                 ));
@@ -245,13 +405,27 @@ impl Vm {
             return Ok(value);
         }
         let base = self.stack.len();
-        self.stack.extend([constructor.clone(), value.clone()]);
+        self.stack.extend([
+            constructor
+                .object_id()
+                .map_or(Value::Undefined, Value::Object),
+            value.object_id().map_or(Value::Undefined, Value::Object),
+        ]);
         let result = (|| {
             let capability = self.new_promise_capability(constructor)?;
             self.stack.extend([
-                capability.promise.clone(),
-                capability.resolve.clone(),
-                capability.reject.clone(),
+                capability
+                    .promise
+                    .object_id()
+                    .map_or(Value::Undefined, Value::Object),
+                capability
+                    .resolve
+                    .object_id()
+                    .map_or(Value::Undefined, Value::Object),
+                capability
+                    .reject
+                    .object_id()
+                    .map_or(Value::Undefined, Value::Object),
             ]);
             self.call_native(capability.resolve, Value::Undefined, vec![value], false)?;
             Ok(capability.promise)
@@ -281,13 +455,27 @@ impl Vm {
         reason: &Value,
     ) -> Result<Value, RuntimeError> {
         let base = self.stack.len();
-        self.stack.extend([constructor.clone(), reason.clone()]);
+        self.stack.extend([
+            constructor
+                .object_id()
+                .map_or(Value::Undefined, Value::Object),
+            reason.object_id().map_or(Value::Undefined, Value::Object),
+        ]);
         let result = (|| {
             let capability = self.new_promise_capability(constructor)?;
             self.stack.extend([
-                capability.promise.clone(),
-                capability.resolve.clone(),
-                capability.reject.clone(),
+                capability
+                    .promise
+                    .object_id()
+                    .map_or(Value::Undefined, Value::Object),
+                capability
+                    .resolve
+                    .object_id()
+                    .map_or(Value::Undefined, Value::Object),
+                capability
+                    .reject
+                    .object_id()
+                    .map_or(Value::Undefined, Value::Object),
             ]);
             self.call_native(
                 capability.reject,
@@ -329,7 +517,11 @@ impl Vm {
         self.stack.push(Value::Object(promise));
         let result = (|| {
             let (resolve, reject) = self.promise_resolving_functions(promise)?;
-            self.stack.extend([resolve.clone(), reject.clone()]);
+            self.stack.extend([
+                resolve.object_id().map_or(Value::Undefined, Value::Object),
+                reject.object_id().map_or(Value::Undefined, Value::Object),
+            ]);
+            let epoch = self.throw_epoch;
             if let Err(error) = self.call_native(
                 executor,
                 Value::Undefined,
@@ -338,9 +530,13 @@ impl Vm {
             ) {
                 // An abrupt executor rejects through the reject function, so
                 // an earlier resolve() call still wins.
+                let origin = self.caught_rejection_origin(epoch);
                 let reason = self.error_value(error)?;
-                self.stack.push(reason.clone());
-                self.call_native(reject, Value::Undefined, vec![reason], false)?;
+                self.stack
+                    .push(reason.object_id().map_or(Value::Undefined, Value::Object));
+                self.with_rejection_origin(Some(origin), |vm| {
+                    vm.call_native(reject, Value::Undefined, vec![reason], false)
+                })?;
             }
             Ok(Value::Object(promise))
         })();
@@ -354,13 +550,26 @@ impl Vm {
         constructor: &Value,
     ) -> Result<Value, RuntimeError> {
         let base = self.stack.len();
-        self.stack.push(constructor.clone());
+        self.stack.push(
+            constructor
+                .object_id()
+                .map_or(Value::Undefined, Value::Object),
+        );
         let result = (|| {
             let capability = self.new_promise_capability(constructor)?;
             self.stack.extend([
-                capability.promise.clone(),
-                capability.resolve.clone(),
-                capability.reject.clone(),
+                capability
+                    .promise
+                    .object_id()
+                    .map_or(Value::Undefined, Value::Object),
+                capability
+                    .resolve
+                    .object_id()
+                    .map_or(Value::Undefined, Value::Object),
+                capability
+                    .reject
+                    .object_id()
+                    .map_or(Value::Undefined, Value::Object),
             ]);
             let object_prototype = self.object_prototype;
             let record = self.with_roots(|heap| heap.alloc_object(Some(object_prototype)))?;
@@ -389,26 +598,46 @@ impl Vm {
             ));
         }
         let base = self.stack.len();
-        self.stack.push(constructor.clone());
-        self.stack.extend(args.iter().cloned());
+        self.stack.push(
+            constructor
+                .object_id()
+                .map_or(Value::Undefined, Value::Object),
+        );
+        self.stack
+            .extend(args.iter().filter_map(Value::object_id).map(Value::Object));
         let result = (|| {
             let callback = native::argument(args, 0).clone();
             let rest = args.iter().skip(1).cloned().collect();
+            let epoch = self.throw_epoch;
             match self.call_native(callback, Value::Undefined, rest, false) {
                 Ok(value) => {
-                    self.stack.push(value.clone());
+                    self.stack
+                        .push(value.object_id().map_or(Value::Undefined, Value::Object));
                     self.promise_resolve_constructor(constructor, value)
                 }
                 Err(error) => {
+                    let origin = self.caught_rejection_origin(epoch);
                     let reason = self.error_value(error)?;
-                    self.stack.push(reason.clone());
+                    self.stack
+                        .push(reason.object_id().map_or(Value::Undefined, Value::Object));
                     let capability = self.new_promise_capability(constructor)?;
                     self.stack.extend([
-                        capability.promise.clone(),
-                        capability.resolve.clone(),
-                        capability.reject.clone(),
+                        capability
+                            .promise
+                            .object_id()
+                            .map_or(Value::Undefined, Value::Object),
+                        capability
+                            .resolve
+                            .object_id()
+                            .map_or(Value::Undefined, Value::Object),
+                        capability
+                            .reject
+                            .object_id()
+                            .map_or(Value::Undefined, Value::Object),
                     ]);
-                    self.call_native(capability.reject, Value::Undefined, vec![reason], false)?;
+                    self.with_rejection_origin(Some(origin), |vm| {
+                        vm.call_native(capability.reject, Value::Undefined, vec![reason], false)
+                    })?;
                     Ok(capability.promise)
                 }
             }
@@ -434,70 +663,7 @@ impl Vm {
         promise: ObjectId,
         status: PromiseStatus,
     ) -> Result<(), RuntimeError> {
-        let record = self
-            .promises
-            .get_mut(&promise)
-            .ok_or(RuntimeError::TypeError("invalid Promise receiver".into()))?;
-        if !matches!(record.status, PromiseStatus::Pending) {
-            return Ok(());
-        }
-        let (fulfilled, value) = match &status {
-            PromiseStatus::Fulfilled(value) => (true, value.clone()),
-            PromiseStatus::Rejected(value) => (false, value.clone()),
-            PromiseStatus::Pending => {
-                return Err(RuntimeError::TypeError(
-                    "a Promise settles as fulfilled or rejected, never as pending".into(),
-                ))
-            }
-        };
-        let reactions = std::mem::take(&mut record.reactions);
-        record.status = status;
-        self.promise_jobs
-            .extend(reactions.into_iter().map(|reaction| match reaction {
-                PromiseReaction::Then(reaction) => PromiseJob::Reaction {
-                    target: reaction.target,
-                    handler: if fulfilled {
-                        reaction.on_fulfilled
-                    } else {
-                        reaction.on_rejected
-                    },
-                    value: value.clone(),
-                    fulfilled,
-                },
-                PromiseReaction::ModuleAwait { continuation } => PromiseJob::ModuleAwait {
-                    continuation,
-                    value: value.clone(),
-                    fulfilled,
-                },
-                PromiseReaction::AsyncAwait { continuation } => PromiseJob::AsyncAwait {
-                    continuation,
-                    value: value.clone(),
-                    fulfilled,
-                },
-                PromiseReaction::AsyncGeneratorYield {
-                    generator,
-                    target,
-                    result,
-                } => PromiseJob::AsyncGeneratorYield {
-                    generator,
-                    target,
-                    result,
-                    value: value.clone(),
-                    fulfilled,
-                },
-                PromiseReaction::AsyncGeneratorDelegate {
-                    generator,
-                    target,
-                    kind,
-                } => PromiseJob::AsyncGeneratorDelegate {
-                    generator,
-                    target,
-                    kind,
-                    value: value.clone(),
-                    fulfilled,
-                },
-            }));
-        Ok(())
+        self.settle_promise_with_input_charge(promise, status, None)
     }
 
     /// The body of a Promise Resolve Function after its [[AlreadyResolved]]
@@ -519,22 +685,31 @@ impl Vm {
             return Ok(());
         }
         let base = self.stack.len();
-        self.stack.push(resolution.clone());
+        self.stack.push(
+            resolution
+                .object_id()
+                .map_or(Value::Undefined, Value::Object),
+        );
+        let epoch = self.throw_epoch;
         let then = self.get_property(&resolution, &"then".into());
         self.stack.truncate(base);
         let then = match then {
             Ok(then) => then,
             Err(error) => {
+                let origin = self.caught_rejection_origin(epoch);
                 let error = self.error_value(error)?;
-                self.settle_tracked_promise(promise, PromiseStatus::Rejected(error));
+                self.reject_promise_with_origin(promise, error, origin)?;
                 return Ok(());
             }
         };
-        if !self.is_callable(&then)? {
+        if !self
+            .is_callable(&then)
+            .expect("Get returned a live local value or an imported facade")
+        {
             self.settle_tracked_promise(promise, PromiseStatus::Fulfilled(resolution));
             return Ok(());
         }
-        self.promise_jobs.push_back(PromiseJob::Thenable {
+        self.enqueue_promise_job(PromiseJob::Thenable {
             target: promise,
             thenable: resolution,
             then,
@@ -557,8 +732,10 @@ impl Vm {
                 "Promise.prototype.then receiver".into(),
             ))?;
         let base = self.stack.len();
-        self.stack.push(receiver.clone());
-        self.stack.extend(args.iter().cloned());
+        self.stack
+            .push(receiver.object_id().map_or(Value::Undefined, Value::Object));
+        self.stack
+            .extend(args.iter().filter_map(Value::object_id).map(Value::Object));
         let result = (|| {
             let target = self.new_promise()?;
             self.perform_promise_then(
@@ -590,7 +767,10 @@ impl Vm {
         if matches!(species, Value::Undefined | Value::Null) {
             return Ok(default);
         }
-        if !self.is_constructor(&species)? {
+        if !self
+            .is_constructor(&species)
+            .expect("Get returned a live local value or an imported facade")
+        {
             return Err(RuntimeError::TypeError(
                 "Promise species must be a constructor".into(),
             ));
@@ -611,11 +791,17 @@ impl Vm {
                 "Promise.prototype.then receiver".into(),
             ))?;
         let base = self.stack.len();
-        self.stack.push(receiver.clone());
-        self.stack.extend(args.iter().cloned());
+        self.stack
+            .push(receiver.object_id().map_or(Value::Undefined, Value::Object));
+        self.stack
+            .extend(args.iter().filter_map(Value::object_id).map(Value::Object));
         let result = (|| {
             let constructor = self.promise_species_constructor(receiver)?;
-            self.stack.push(constructor.clone());
+            self.stack.push(
+                constructor
+                    .object_id()
+                    .map_or(Value::Undefined, Value::Object),
+            );
             let (target, derived) =
                 if constructor == self.global("Promise").expect(PROMISE_INTRINSICS) {
                     let derived = self.new_promise()?;
@@ -625,7 +811,8 @@ impl Vm {
                     let derived = capability.promise.clone();
                     (ReactionTarget::Capability(capability), derived)
                 };
-            self.stack.push(derived.clone());
+            self.stack
+                .push(derived.object_id().map_or(Value::Undefined, Value::Object));
             self.perform_promise_then(
                 promise,
                 native::argument(args, 0).clone(),
@@ -647,8 +834,10 @@ impl Vm {
         args: Vec<Value>,
     ) -> Result<Value, RuntimeError> {
         let base = self.stack.len();
-        self.stack.push(value.clone());
-        self.stack.extend(args.iter().cloned());
+        self.stack
+            .push(value.object_id().map_or(Value::Undefined, Value::Object));
+        self.stack
+            .extend(args.iter().filter_map(Value::object_id).map(Value::Object));
         let result = self
             .get_property(value, &name.into())
             .and_then(|method| self.call_native(method, value.clone(), args, false));
@@ -681,10 +870,19 @@ impl Vm {
             ));
         }
         let base = self.stack.len();
-        self.stack.extend([receiver.clone(), on_finally.clone()]);
+        self.stack.extend([
+            receiver.object_id().map_or(Value::Undefined, Value::Object),
+            on_finally
+                .object_id()
+                .map_or(Value::Undefined, Value::Object),
+        ]);
         let result = (|| {
             let constructor = self.promise_species_constructor(receiver)?;
-            self.stack.push(constructor.clone());
+            self.stack.push(
+                constructor
+                    .object_id()
+                    .map_or(Value::Undefined, Value::Object),
+            );
             let (then_finally, catch_finally) = if self.is_callable(on_finally)? {
                 let state = self.promise_state()?;
                 self.stack.push(Value::Object(state));
@@ -697,7 +895,11 @@ impl Vm {
                     },
                     1,
                 )?;
-                self.stack.push(then_finally.clone());
+                self.stack.push(
+                    then_finally
+                        .object_id()
+                        .map_or(Value::Undefined, Value::Object),
+                );
                 let catch_finally = self.promise_native_function(
                     NativeFunction::PromiseFinallyFunction { state, catch: true },
                     1,
@@ -724,26 +926,32 @@ impl Vm {
         argument: &Value,
     ) -> Result<Value, RuntimeError> {
         let base = self.stack.len();
-        self.stack.push(argument.clone());
+        self.stack
+            .push(argument.object_id().map_or(Value::Undefined, Value::Object));
         let result = (|| {
-            let on_finally = self.promise_field(state, "onFinally");
-            let constructor = self.promise_field(state, "constructor");
-            let outcome = self.call_native(on_finally, Value::Undefined, Vec::new(), false)?;
-            self.stack.push(outcome.clone());
-            let promise = self.promise_resolve_constructor(&constructor, outcome)?;
-            self.stack.push(promise.clone());
-            let thunk_state = self.promise_state()?;
-            self.stack.push(Value::Object(thunk_state));
-            self.promise_state_set(thunk_state, "value", argument.clone())?;
-            let thunk = self.promise_native_function(
-                NativeFunction::PromiseValueThunk {
-                    state: thunk_state,
-                    thrower: catch,
-                },
-                0,
-            )?;
-            self.stack.push(thunk.clone());
-            self.invoke(&promise, "then", vec![thunk])
+            let (origin, origin_charge) = self.prepare_current_rejection_origin()?;
+            self.with_leased_rejection_origin(Some(origin), origin_charge, |vm| {
+                let on_finally = vm.promise_field(state, "onFinally");
+                let constructor = vm.promise_field(state, "constructor");
+                let outcome = vm.call_native(on_finally, Value::Undefined, Vec::new(), false)?;
+                vm.stack
+                    .push(outcome.object_id().map_or(Value::Undefined, Value::Object));
+                let promise = vm.promise_resolve_constructor(&constructor, outcome)?;
+                vm.stack
+                    .push(promise.object_id().map_or(Value::Undefined, Value::Object));
+                let thunk_state = vm.allocate_finally_thunk_state(argument, catch)?;
+                vm.stack.push(Value::Object(thunk_state));
+                let thunk = vm.promise_native_function(
+                    NativeFunction::PromiseValueThunk {
+                        state: thunk_state,
+                        thrower: catch,
+                    },
+                    0,
+                )?;
+                vm.stack
+                    .push(thunk.object_id().map_or(Value::Undefined, Value::Object));
+                vm.invoke(&promise, "then", vec![thunk])
+            })
         })();
         self.stack.truncate(base);
         result
@@ -756,27 +964,34 @@ impl Vm {
         state: ObjectId,
         thrower: bool,
     ) -> Result<Value, RuntimeError> {
-        let value = self.promise_field(state, "value");
         if thrower {
+            let (origin, charge) = self.prepare_stored_thunk_origin(state)?;
+            let value = self.promise_field(state, "value");
+            self.publish_rejection_origin(origin);
+            drop(charge);
+            self.reconcile_scheduling_ownership();
             Err(RuntimeError::Thrown(value))
         } else {
-            Ok(value)
+            Ok(self.promise_field(state, "value"))
         }
     }
 
     /// Implements the settled-value portion of Await. A pending promise needs
     /// a saved interpreter continuation, which remains a separate boundary.
-    pub(in super::super) fn await_value(&self, value: Value) -> Result<Value, RuntimeError> {
-        // The interpreter passes the result of PromiseResolve, which is always
-        // a native promise the VM tracks.
-        let record = self
-            .promises
-            .get(&value.object_id().expect("PromiseResolve returns a promise"))
-            .expect("PromiseResolve returns a promise the VM tracks");
-        match &record.status {
-            PromiseStatus::Pending => Err(RuntimeError::Unsupported("pending await continuation")),
-            PromiseStatus::Fulfilled(value) => Ok(value.clone()),
-            PromiseStatus::Rejected(value) => Err(RuntimeError::Thrown(value.clone())),
+    pub(in super::super) fn await_value(&mut self, value: Value) -> Result<Value, RuntimeError> {
+        let promise = value.object_id().expect("PromiseResolve returns a promise");
+        // The immediate path shares copy admission and original-owner guards
+        // with saved continuations, without admitting a queued resumption.
+        let (status, _copy_storage) = self.prepare_promise_status_copy(promise)?;
+        match status {
+            PromiseAwaitStatus::Pending => {
+                Err(RuntimeError::Unsupported("pending await continuation"))
+            }
+            PromiseAwaitStatus::Fulfilled(value) => Ok(value),
+            PromiseAwaitStatus::Rejected(value, origin) => {
+                self.publish_rejection_origin(origin);
+                Err(RuntimeError::Thrown(value))
+            }
         }
     }
 
@@ -793,7 +1008,8 @@ impl Vm {
         // Keep `value` rooted while lazy intrinsic initialization or thenable
         // lookup can allocate.
         let base = self.stack.len();
-        self.stack.push(value.clone());
+        self.stack
+            .push(value.object_id().map_or(Value::Undefined, Value::Object));
         let outcome = (|| {
             let constructor = self.global("Promise")?;
             if value
@@ -816,7 +1032,8 @@ impl Vm {
         // Allocating the promise can collect, and `value` (typically a freshly
         // built error object) is not stored anywhere until it is settled.
         let base = self.stack.len();
-        self.stack.push(value.clone());
+        self.stack
+            .push(value.object_id().map_or(Value::Undefined, Value::Object));
         let promise = self.new_promise();
         let settled = promise.map(|promise| {
             self.settle_tracked_promise(promise, PromiseStatus::Rejected(value));
@@ -836,7 +1053,8 @@ impl Vm {
         let record = self.with_roots(|heap| heap.alloc_object(Some(prototype)))?;
         let base = self.stack.len();
         self.stack.push(Value::Object(record));
-        self.stack.push(value.clone());
+        self.stack
+            .push(value.object_id().map_or(Value::Undefined, Value::Object));
         let result = (|| {
             self.define_data(
                 record,

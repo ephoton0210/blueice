@@ -4,10 +4,53 @@
 
 use super::*;
 
+/// Numeric text copies held across a user-visible radix/ToString callback are
+/// charged to the document that owns the entry, and released on drop.
+struct NumericTextCredit {
+    owner: Option<host_scheduling::SharedSchedulingCharge>,
+    utf16: Option<host_scheduling::SharedSchedulingCharge>,
+    utf8: Option<host_scheduling::SharedSchedulingCharge>,
+}
+
+impl NumericTextCredit {
+    fn utf16(&mut self, string: &JsString) -> Result<(), RuntimeError> {
+        if let Some(owner) = &self.owner {
+            self.utf16 = Some(owner.reserve_peer(string.as_code_units().len() * 2)?);
+        }
+        Ok(())
+    }
+
+    fn utf8(&mut self, text: &str) -> Result<(), RuntimeError> {
+        if let Some(owner) = &self.owner {
+            self.utf8 = Some(owner.reserve_peer(text.len())?);
+        }
+        Ok(())
+    }
+}
+
+impl Vm {
+    /// Only a realm that has a document (or console) owner pays for numeric
+    /// text. The owner is validated before any user code can run.
+    fn numeric_text_credit(&mut self) -> Result<NumericTextCredit, RuntimeError> {
+        let owner = if self.host_console.is_some() || self.host_scheduling.is_some() {
+            self.console_owners(None)?.owner
+        } else {
+            None
+        };
+        Ok(NumericTextCredit {
+            owner,
+            utf16: None,
+            utf8: None,
+        })
+    }
+}
+
 impl Vm {
     pub fn install_test262_done(&mut self) -> Result<(), RuntimeError> {
         let global = self.global("globalThis")?.object_id().unwrap();
-        let prototype = self.function_prototype()?;
+        let prototype = self
+            .function_prototype()
+            .expect("materializing globalThis initialized Function intrinsics");
         self.install_native(global, prototype, "$DONE", 1, NativeFunction::Test262Done)
     }
 
@@ -47,7 +90,10 @@ impl Vm {
         };
         for name in names {
             let method = self.get_property(value, &name.into())?;
-            if self.is_callable(&method)? {
+            if self
+                .is_callable(&method)
+                .expect("Get returned a live local value or an imported facade")
+            {
                 let result = self.call_native(method, value.clone(), Vec::new(), false)?;
                 if !matches!(result, Value::Object(_)) {
                     return Ok(result);
@@ -136,10 +182,13 @@ impl Vm {
         value: &Value,
         radix: &Value,
     ) -> Result<Value, RuntimeError> {
+        let mut credit = self.numeric_text_credit()?;
         let string = self.coerce_string(value)?;
+        credit.utf16(&string)?;
         // A lone surrogate is not a digit, a sign or whitespace: it simply
         // ends the numeric prefix, exactly as U+FFFD does.
         let string = String::from_utf16_lossy(string.as_code_units());
+        credit.utf8(&string)?;
         let mut input = string.trim_start_matches(primitive::whitespace);
         let negative = input.starts_with('-');
         if matches!(input.as_bytes().first(), Some(b'+' | b'-')) {
@@ -188,10 +237,13 @@ impl Vm {
     /// decimal/Infinity prefix after StringTrim; hexadecimal and binary text
     /// therefore stop after their leading decimal zero.
     pub(in super::super) fn parse_float(&mut self, value: &Value) -> Result<Value, RuntimeError> {
+        let mut credit = self.numeric_text_credit()?;
         let string = self.coerce_string(value)?;
+        credit.utf16(&string)?;
         // A lone surrogate is not part of any numeric literal: it simply ends
         // the prefix, exactly as U+FFFD does.
         let input = String::from_utf16_lossy(string.as_code_units());
+        credit.utf8(&input)?;
         let input = input.trim_start_matches(primitive::whitespace);
         let sign_end = usize::from(matches!(input.as_bytes().first(), Some(b'+' | b'-')));
         let negative = input.starts_with('-');
@@ -315,7 +367,9 @@ impl Vm {
         let value = self.coerce_primitive(value, "string")?;
         Ok(match value {
             Value::Symbol(symbol) => symbol.into(),
-            value => primitive::string(&value)?.into(),
+            value => primitive::string(&value)
+                .expect("ToPrimitive produced a non-Symbol primitive property key")
+                .into(),
         })
     }
 
@@ -341,7 +395,10 @@ impl Vm {
         if matches!(method, Value::Undefined | Value::Null) {
             return Ok(Value::Undefined);
         }
-        if !self.is_callable(&method)? {
+        if !self
+            .is_callable(&method)
+            .expect("Get returned a live local value or an imported facade")
+        {
             return Err(RuntimeError::TypeError("property is not callable".into()));
         }
         Ok(method)
@@ -355,7 +412,11 @@ impl Vm {
         if !matches!(matcher, Value::Undefined) {
             return self.to_boolean(&matcher);
         }
-        Ok(self.heap.regexp(*id)?.is_some())
+        Ok(self
+            .heap
+            .regexp(*id)
+            .expect("Get of @@match validated this retained receiver")
+            .is_some())
     }
 
     pub(in super::super) fn dispatch_string_method(
@@ -445,11 +506,11 @@ impl Vm {
         configurable: bool,
     ) -> Result<(), RuntimeError> {
         let key = key.into();
-        let result = self.with_roots(|heap| {
+        let result = self.with_roots_lazy(|heap| {
             heap.define_own_property(
                 owner,
-                key,
-                PropertyDescriptor::data(value, writable, enumerable, configurable),
+                key.clone(),
+                PropertyDescriptor::data(value.clone(), writable, enumerable, configurable),
             )
         })?;
         result
@@ -486,11 +547,11 @@ impl Vm {
         let base = self.stack.len();
         self.stack.extend(values.iter().cloned());
         let result = (|| {
-            let array =
-                self.with_roots(|heap| heap.alloc_array(values.len() as u32, Some(prototype)))?;
+            let array = self
+                .with_roots_lazy(|heap| heap.alloc_array(values.len() as u32, Some(prototype)))?;
             self.stack.push(Value::Object(array));
             for (index, value) in values.into_iter().enumerate() {
-                self.with_roots(|heap| heap.set(array, index.to_string(), value))?;
+                self.with_roots_lazy(|heap| heap.set(array, index.to_string(), value.clone()))?;
             }
             Ok(Value::Object(array))
         })();
@@ -504,13 +565,16 @@ impl Vm {
         done: bool,
     ) -> Result<Value, RuntimeError> {
         let prototype = self.object_prototype;
+        let base = self.stack.len();
         self.stack.push(value.clone());
-        let result = self.with_roots(|heap| heap.alloc_object(Some(prototype)))?;
-        self.stack.push(Value::Object(result));
-        self.with_roots(|heap| heap.set(result, "value", value))?;
-        self.with_roots(|heap| heap.set(result, "done", Value::Bool(done)))?;
-        self.stack.pop();
-        self.stack.pop();
-        Ok(Value::Object(result))
+        let outcome = (|| {
+            let result = self.with_roots_lazy(|heap| heap.alloc_object(Some(prototype)))?;
+            self.stack.push(Value::Object(result));
+            self.with_roots_lazy(|heap| heap.set(result, "value", value.clone()))?;
+            self.with_roots_lazy(|heap| heap.set(result, "done", Value::Bool(done)))?;
+            Ok(Value::Object(result))
+        })();
+        self.stack.truncate(base);
+        outcome
     }
 }

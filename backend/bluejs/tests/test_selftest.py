@@ -4,6 +4,7 @@
 
 """Public contracts for selecting and executing tests without a full engine run."""
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -21,10 +22,23 @@ from backend.bluejs.selftest.graph import empty_graph, inventory, plan, static_e
 from backend.bluejs.selftest.coverage import covered_sources, import_baseline, latest_baseline, profile_owners
 from backend.bluejs.selftest.report import compare_outcomes, coverage_summary, publish_report, render_report
 from backend.bluejs.selftest.runner import Manager, refresh_observations, test262_passed, validate_impact
-from backend.bluejs.selftest.shared_functions import body_contract, shared_function_graph, verified_body_contracts
+from backend.bluejs.selftest.shared_functions import body_contract, shared_function_edges, shared_function_graph, verified_body_contracts
 from backend.bluejs.selftest.partitions import (case_partitions, changed_opcodes, changed_symbols, latest_rust_anchor,
                                               partition_plan, passed_partition, public_reference_cases, selection_identity)
 from backend.bluejs.selftest.server import Application, make_server
+
+
+def executable_fixture(path, program):
+    """Use a real child process for the same fixture on every host."""
+    if os.name == "nt":
+        script = path.with_suffix(".py")
+        script.write_text(program, encoding="utf-8", newline="\n")
+        command = path.with_suffix(".cmd")
+        command.write_text(f'@"{sys.executable}" "{script}" %*\n', encoding="utf-8")
+        return command
+    path.write_text(f"#!{sys.executable}\n" + program, encoding="utf-8")
+    path.chmod(0o755)
+    return path
 
 
 class ImpactContracts(unittest.TestCase):
@@ -150,6 +164,42 @@ class ImpactContracts(unittest.TestCase):
         edges, _ = static_edges(self.root)
         for owner in ("first", "second"):
             self.assertIn({"source": f"backend/bluejs/src/{owner}.rs", "target": "backend/bluejs/src/caller.rs", "kind": "shared-function"}, edges)
+
+    def test_array_classification_keeps_heap_and_vm_definitions_conservative(self):
+        heap = "backend/bluejs/src/heap/array.rs"
+        owner = "backend/bluejs/src/vm/builtins/arrays.rs"
+        caller = "backend/bluejs/src/vm/json.rs"
+        self.write(heap, "impl Heap { fn is_array(&self, id: u64) -> bool { true } }")
+        self.write(owner, "impl Vm { fn is_array(&self, value: &Value) -> bool { self.heap.is_array(1) } }")
+        self.write(caller, "fn json() { vm.is_array(value); }")
+        entry = next(item for item in shared_function_graph(self.root) if item["symbol"] == "is_array")
+        self.assertEqual(entry["boundary"], "array-classification")
+        self.assertEqual({item["source"] for item in entry["definitions"]}, {heap, owner})
+        edges = shared_function_edges([entry])
+        for source in (heap, owner):
+            self.assertIn({"source": source, "target": caller, "kind": "shared-function"}, edges)
+
+    def test_settlement_and_options_registry_tracks_real_owner_references(self):
+        options = "backend/bluejs/src/vm/temporal/conversion/options.rs"
+        promise = "backend/bluejs/src/vm/builtins/promise_core.rs"
+        caller = "backend/bluejs/src/vm/builtins/native_dispatch/dispatch.rs"
+        self.write(options, "fn temporal_fractional_second_digits(options: &Value) { old(); }")
+        self.write(promise, "fn promise_async_from_sync_fulfill(target: u64) { old(); }")
+        self.write(caller, "fn native_call() { self.promise_async_from_sync_fulfill(1); self.temporal_fractional_second_digits(value); }")
+        entries = shared_function_graph(self.root)
+        for symbol, source, family in [
+            ("temporal_fractional_second_digits", options, "temporal-options"),
+            ("promise_async_from_sync_fulfill", promise, "promise-settlement"),
+        ]:
+            entry = next(item for item in entries if item["symbol"] == symbol)
+            self.assertEqual(entry["boundary"], family)
+            self.assertEqual(entry["definitions"][0]["source"], source)
+            self.assertEqual(entry["references"][0]["function"], "native_call")
+        sources = {source: (self.root / source).read_text() for source in (options, promise)}
+        contracts = verified_body_contracts(sources, "complete")
+        self.assertEqual(set(contracts), {options, promise})
+        self.assertEqual(body_contract(sources[options]), body_contract(sources[options].replace("old()", "new()")))
+        self.assertNotEqual(body_contract(sources[options]), body_contract(sources[options].replace("&Value", "&String")))
 
     def test_shared_body_contract_uses_current_complete_evidence_and_checks_signatures(self):
         owner = "backend/bluejs/src/heap/capabilities.rs"
@@ -380,6 +430,32 @@ class MeasurementContracts(unittest.TestCase):
             self.assertIn("| **Total Temporal** | 2 | 2 |", report)
             self.assertIn("| **Total ECMA-402** | 2 | 2 |", report)
             self.assertIn("| Top-level Intl fixtures and locale methods on other built-ins | 1 | 1 |", report)
+            self.assertIn("| Metric | Current result |", report)
+            self.assertIn("| Complete instrumented files | 1 / 1 |", report)
+            self.assertIn("| Incomplete instrumented files | 0 |", report)
+            self.assertIn("| Originally complete files preserved | 1 / 1 |", report)
+            self.assertIn("| Per-file coverage percentage regressions | 0 |", report)
+            self.assertIn("| Modified production files complete | 1 / 1 |", report)
+            self.assertEqual(report.count("| [`a.rs`]"), 1)
+            self.assertNotIn("Nine most difficult and thirteen difficult files", report)
+            self.assertNotIn("Preservation of previously complete files", report)
+            self.assertNotRegex(report, r"100\.0+%")
+            self.assertIn("1 / 1 (100%)", report)
+            partial_values = {"lines": {"count": 7, "covered": 1},
+                              "functions": {"count": 3, "covered": 0},
+                              "regions": {"count": 3, "covered": 2}}
+            partial_data = {**data, "files": {"a.rs": partial_values}, "totals": partial_values,
+                            "test262": {**data["test262"], "results": {"pass": len(paths) - 1, "fail": 1}},
+                            "outcomes": [{**row, "status": "fail" if index == 0 else "pass"}
+                                         for index, row in enumerate(data["outcomes"])]}
+            partial_report = render_report(partial_data, root, root / "report.md")
+            self.assertIn("1 / 7 (14.286%)", partial_report)
+            self.assertIn("0 / 3 (0%)", partial_report)
+            self.assertIn("2 / 3 (66.667%)", partial_report)
+            self.assertIn("| `language/` | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0% |", partial_report)
+            self.assertIn("75.000%", partial_report)
+            self.assertIn("83.333%", partial_report)
+            self.assertNotRegex(partial_report, r"\b(?:0|100)\.0+%")
             self.assertIn("completion gates are not yet satisfied", report)
             data["workspace"] = True
             data["static_gates"] = {"snapshot": "older", **{key: {"status": "passed"} for key in ("rustfmt", "diff_check", "workspace_clippy")}}
@@ -392,12 +468,12 @@ class MeasurementContracts(unittest.TestCase):
             data["modified"].append("heap/tests.rs")
             data["no_counters"] = {"heap/tests.rs": "Test source; not a coverage target"}
             audited = render_report(data, root, root / "report.md")
-            self.assertIn("Modified production files complete: **1 / 1**", audited)
+            self.assertIn("| Modified production files complete | 1 / 1 |", audited)
             self.assertIn("Test source; not a coverage target", audited)
             self.assertIn("completion gates are satisfied", audited)
             data["modified"].append("missing.rs")
             unreviewed = render_report(data, root, root / "report.md")
-            self.assertIn("Modified production files complete: **1 / 2**", unreviewed)
+            self.assertIn("| Modified production files complete | 1 / 2 |", unreviewed)
             self.assertIn("Missing counters", unreviewed)
             self.assertIn("completion gates are not yet satisfied", unreviewed)
 
@@ -491,7 +567,7 @@ class ExecutionContracts(unittest.TestCase):
         directory = self.manager.state / "runs/20261006-120000-abcdef12"
         directory.mkdir(parents=True)
         (directory / "source-state.json").write_text(json.dumps(frozen))
-        (directory / "frozen-rust-sources.json").write_text(json.dumps({name: (self.root / name).read_text()
+        (directory / "frozen-rust-sources.json").write_text(json.dumps({name: (self.root / name).read_bytes().decode("utf-8")
             for name in frozen["files"] if name.endswith(".rs")}))
         (directory / "run.json").write_text(json.dumps({"id": directory.name, "status": "passed", "mode": "full",
             "snapshot": frozen["identity"], "tasks": [{"id": "full:" + key, "status": "passed", "counts": [[1, 0, 0]]}
@@ -535,25 +611,32 @@ class ExecutionContracts(unittest.TestCase):
         ordinary = next(test for test in selection["tests"] if test["id"] == "rust:test:ordinary_library")
         self.assertEqual(ordinary["case_filters"], ["boundary_case"])
 
-    def test_registered_common_fixture_selects_both_builds_when_new_helpers_change(self):
+    def test_registered_fixtures_select_both_builds_when_new_helpers_change(self):
         ordinary = self.root / "backend/bluejs/tests/ordinary_library.rs"
-        ordinary.write_text("#[test] fn common_case() {Vm::verify_common_boundary_contracts();}\n"
-                            "#[test] fn unrelated_case() {}")
+        ordinary.write_text("#[test] fn unrelated_case() {}")
         self.retain_rust_anchor()
-        fixture = self.root / "backend/bluejs/tests/fixtures/common_boundary_contracts.rs"
-        fixture.parent.mkdir(parents=True)
-        fixture.write_text("fn shared_setup() { install_real_host(); }\n"
-                           "#[cfg_attr(test, test)] fn actual_boundary() {shared_setup();}\n"
-                           "pub fn verify_common_boundary_contracts() {actual_boundary();}")
-        selection = partition_plan(self.manager, [str(fixture)])
-        self.assertEqual(selection["unknown_sources"], [])
-        self.assertEqual({t["id"] for t in selection["tests"]}, {"rust:lib", "rust:test:ordinary_library"})
-        library = next(t for t in selection["tests"] if t["id"] == "rust:lib")
-        self.assertEqual(library["case_filters"], ["vm::classification::boundary_contracts::"])
-        public = next(t for t in selection["tests"] if t["id"] == "rust:test:ordinary_library")
-        self.assertEqual(public["case_filters"], ["common_case"])
-        fixture.write_text(fixture.read_text().replace("install_real_host", "protect_vm_roots"))
-        self.assertEqual(partition_plan(self.manager, [str(fixture)])["unknown_sources"], [])
+        for name, wrapper, prefix in [
+            ("common_boundary_contracts", "verify_common_boundary_contracts", "vm::classification::boundary_contracts::"),
+            ("payload_accounting_contracts", "verify_payload_accounting_contracts", "ast::retained_payload::accounting_contracts::"),
+            ("independent_boundary_contracts", "verify_independent_boundary_contracts", "vm::tests::independent_boundary_contracts::"),
+        ]:
+            with self.subTest(fixture=name):
+                ordinary.write_text(f"#[test] fn boundary_case() {{Vm::{wrapper}();}}\n"
+                                    "#[test] fn unrelated_case() {}")
+                fixture = self.root / f"backend/bluejs/tests/fixtures/{name}.rs"
+                fixture.parent.mkdir(parents=True, exist_ok=True)
+                fixture.write_text("fn shared_setup() { install_real_host(); }\n"
+                                   "#[cfg_attr(test, test)] fn actual_boundary() {shared_setup();}\n"
+                                   f"pub fn {wrapper}() {{actual_boundary();}}")
+                selection = partition_plan(self.manager, [str(fixture)])
+                self.assertEqual(selection["unknown_sources"], [])
+                self.assertEqual({t["id"] for t in selection["tests"]}, {"rust:lib", "rust:test:ordinary_library"})
+                library = next(t for t in selection["tests"] if t["id"] == "rust:lib")
+                self.assertEqual(library["case_filters"], [prefix])
+                public = next(t for t in selection["tests"] if t["id"] == "rust:test:ordinary_library")
+                self.assertEqual(public["case_filters"], ["boundary_case"])
+                fixture.write_text(fixture.read_text().replace("install_real_host", "protect_vm_roots"))
+                self.assertEqual(partition_plan(self.manager, [str(fixture)])["unknown_sources"], [])
 
     def test_registered_common_fixture_without_expected_wrapper_keeps_broad_fallback(self):
         self.retain_rust_anchor()
@@ -723,13 +806,11 @@ class ExecutionContracts(unittest.TestCase):
         directory = self.manager.state / "runs" / run_id
         directory.mkdir(parents=True)
         self.manager.active = {"id": run_id, "status": "running", "tasks": [], "message": ""}
-        failed_binary = self.root / "failed-rust"
-        failed_binary.write_text("#!/bin/sh\necho 'test result: FAILED. 0 passed; 1 failed; 0 ignored'\nexit 1\n")
-        failed_binary.chmod(0o755)
+        failed_binary = executable_fixture(self.root / "failed-rust",
+            "print('test result: FAILED. 0 passed; 1 failed; 0 ignored')\nraise SystemExit(1)\n")
         forbidden = self.root / "must-not-run"
-        next_binary = self.root / "next-rust"
-        next_binary.write_text("#!/bin/sh\ntouch must-not-run\necho 'test result: ok. 1 passed; 0 failed; 0 ignored'\n")
-        next_binary.chmod(0o755)
+        next_binary = executable_fixture(self.root / "next-rust",
+            "from pathlib import Path\nPath('must-not-run').touch()\nprint('test result: ok. 1 passed; 0 failed; 0 ignored')\n")
         tests = [
             {"id": "test262:all", "label": "conformance", "kind": "test262"},
             {"id": "rust:test:other", "label": "other", "kind": "rust"},
@@ -772,7 +853,7 @@ class ExecutionContracts(unittest.TestCase):
         anchor = self.manager.state / "runs/20261006-120000-abcdef12"
         anchor.mkdir(parents=True)
         (anchor / "source-state.json").write_text(json.dumps(frozen))
-        (anchor / "frozen-rust-sources.json").write_text(json.dumps({name: (self.root / name).read_text()
+        (anchor / "frozen-rust-sources.json").write_text(json.dumps({name: (self.root / name).read_bytes().decode("utf-8")
             for name in frozen["files"] if name.endswith(".rs")}))
         targets = inventory(self.root)
         (anchor / "run.json").write_text(json.dumps({"id": anchor.name, "status": "failed", "mode": "pipeline",
@@ -883,18 +964,17 @@ class ExecutionContracts(unittest.TestCase):
         directory = self.manager.state / "runs" / run_id
         directory.mkdir(parents=True)
         self.manager.active = {"id": run_id, "status": "running", "tasks": [], "message": ""}
-        binary = self.root / "native-partition"
-        binary.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\necho 'test result: ok. 2 passed; 0 failed; 0 ignored'\n")
-        binary.chmod(0o755)
+        binary = executable_fixture(self.root / "native-partition",
+            "import sys\nprint('\\n'.join(sys.argv[1:]))\nprint('test result: ok. 2 passed; 0 failed; 0 ignored')\n")
         case = {"id": "rust:lib:partition:vm::scope", "target_id": "rust:lib", "case": "vm::scope", "partition": True,
                 "case_names": ["vm::scope::first", "vm::scope::second"], "kind": "rust", "label": "scope"}
         self.assertTrue(self.manager.run_tests([case], "partition", artifacts={"rust:lib": str(binary)}))
         task = self.manager.active["tasks"][0]
         self.assertIn("--exact\nvm::scope::first\nvm::scope::second", (directory / task["log"]).read_text())
-        self.assertIn("/partition/profiles/", task["profile_directory"])
+        self.assertIn("/partition/profiles/", Path(task["profile_directory"]).as_posix())
         self.assertFalse((directory / "full/profiles").exists())
         self.assertNotIn(case["id"], self.manager.graph()["tests"])
-        binary.write_text("#!/bin/sh\necho 'test result: ok. 1 passed; 0 failed; 0 ignored'\n")
+        binary = executable_fixture(binary.with_suffix(""), "print('test result: ok. 1 passed; 0 failed; 0 ignored')\n")
         self.assertFalse(self.manager.run_tests([case], "partition", artifacts={"rust:lib": str(binary)}))
         self.assertEqual(task["status"], "failed")
 
@@ -932,6 +1012,46 @@ class ExecutionContracts(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.manager.start("full", ["backend/bluejs/src/lib.rs"])
 
+    def test_same_snapshot_partition_retires_only_observed_exact_cases(self):
+        target = {"id": "rust:lib", "kind": "rust", "label": "unit"}
+        failed = self.manager.state / "runs/20261006-120000-abcdef12"
+        failed.mkdir(parents=True)
+        (failed / "case.log").write_text("test vm::one ... FAILED\ntest vm::two ... FAILED\n")
+        (failed / "run.json").write_text(json.dumps({"id": failed.name, "mode": "pipeline", "status": "failed",
+            "tasks": [{"id": "impact:rust:lib", "status": "failed", "log": "case.log"}]}))
+        passed = self.manager.state / "runs/20261006-120050-abcdef13"
+        passed.mkdir()
+        binary = self.root / "current-unit-artifact"
+        binary.write_bytes(b"retained native artifact identity")
+        task = {"id": "partition:rust:lib:case:vm::one", "target_id": "rust:lib", "case": "vm::one",
+                "status": "passed", "binary": str(binary), "binary_sha256": digest(binary),
+                "counts": [[1, 0, 0]], "command": [str(binary), "--test-threads=8", "--exact", "vm::one"], "log": "case.log"}
+        row = {"id": passed.name, "mode": "partition", "status": "passed", "snapshot": "same-source", "tasks": [task]}
+        (passed / "case.log").write_text("test vm::one ... ok\n")
+        self.manager.active = {"id": "20261006-120100-abcdef14", "snapshot": "same-source"}
+        invalid = [
+            ("source", {"snapshot": "older-source"}, {}),
+            ("hash", {}, {"binary_sha256": "different"}),
+            ("zero", {}, {"counts": [[0, 0, 0]]}),
+            ("ignored", {}, {"counts": [[0, 0, 1]]}),
+            ("failed", {}, {"status": "failed"}),
+            ("wrong-selection", {}, {"command": [str(binary), "--exact", "vm::two"]}),
+            ("not-exact", {}, {"command": [str(binary), "vm::one"]}),
+            ("missing-log", {}, {"log": "missing.log"}),
+            ("missing-binary", {}, {"binary": str(self.root / "absent")}),
+            ("unexpected-count", {}, {"counts": [[2, 0, 0]]}),
+        ]
+        for label, changes, task_changes in invalid:
+            with self.subTest(label=label):
+                (passed / "run.json").write_text(json.dumps({**row, **changes, "tasks": [{**task, **task_changes}]}))
+                self.assertEqual({t["case"] for t in self.manager.prior_failed_cases([target])}, {"vm::one", "vm::two"})
+        (passed / "run.json").write_text(json.dumps(row))
+        self.assertEqual([t["case"] for t in self.manager.prior_failed_cases([target])], ["vm::two"])
+        # Native selection identity also guards against an artifact replaced
+        # after a partition passed, even when its path is unchanged.
+        binary.write_bytes(b"rebuilt native artifact")
+        self.assertEqual({t["case"] for t in self.manager.prior_failed_cases([target])}, {"vm::one", "vm::two"})
+
     def test_cancelled_round_keeps_known_failure_cases_for_the_next_partition_run(self):
         target = {"id": "rust:lib", "kind": "rust", "label": "unit"}
         directory = self.manager.state / "runs/20261006-120000-abcdef12"
@@ -964,14 +1084,13 @@ class ExecutionContracts(unittest.TestCase):
         directory = self.manager.state / "runs" / run_id
         directory.mkdir(parents=True)
         self.manager.active = {"id": run_id, "status": "running", "tasks": [], "message": ""}
-        binary = self.root / "fake-case"
-        binary.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\necho 'test result: ok. 1 passed; 0 failed; 0 ignored'\n")
-        binary.chmod(0o755)
+        binary = executable_fixture(self.root / "fake-case",
+            "import sys\nprint('\\n'.join(sys.argv[1:]))\nprint('test result: ok. 1 passed; 0 failed; 0 ignored')\n")
         case = {"id": "rust:lib:case:vm::boundary", "target_id": "rust:lib", "case": "vm::boundary", "label": "case", "kind": "rust"}
         self.assertTrue(self.manager.run_tests([case], "recheck", artifacts={"rust:lib": str(binary)}))
         task = self.manager.active["tasks"][0]
         self.assertIn("--exact\nvm::boundary", (directory / task["log"]).read_text())
-        self.assertIn("/recheck/profiles/", task["profile_directory"])
+        self.assertIn("/recheck/profiles/", Path(task["profile_directory"]).as_posix())
         self.assertFalse((directory / "full/profiles").exists())
         self.assertNotIn(case["id"], self.manager.graph()["tests"])
         self.assertIn(case["id"], self.manager.graph()["case_history"])
@@ -1061,9 +1180,8 @@ class ExecutionContracts(unittest.TestCase):
             directory = self.manager.state / "runs" / run_id
             directory.mkdir(parents=True)
             self.manager.active = {"id": run_id, "status": "running", "tasks": [], "message": ""}
-            binary = self.root / "fake-case"
-            binary.write_text(f"#!/bin/sh\necho 'test result: ok. 0 passed; 0 failed; {ignored} ignored'\n")
-            binary.chmod(0o755)
+            binary = executable_fixture(self.root / "fake-case",
+                f"print('test result: ok. 0 passed; 0 failed; {ignored} ignored')\n")
             case = {"id": "rust:lib:case:vm::boundary", "target_id": "rust:lib", "case": "vm::boundary", "label": "case", "kind": "rust"}
             self.assertEqual(self.manager.run_tests([case], "recheck", artifacts={"rust:lib": str(binary)}), expected)
             self.assertEqual(self.manager.active["tasks"][0]["status"], "failed" if ignored else "skipped")
@@ -1121,9 +1239,9 @@ class ExecutionContracts(unittest.TestCase):
         run_id = "20261006-120000-abcdef12"
         (self.manager.state / "runs" / run_id).mkdir(parents=True)
         self.manager.active = {"id": run_id, "status": "running", "tasks": [], "message": ""}
-        worker = self.root / "worker"
-        worker.write_text("#!/bin/sh\nread input && exit 2\nprintf '\\026\\000\\000\\000bluejs-regexp-worker/1'\n")
-        worker.chmod(0o755)
+        worker = executable_fixture(self.root / "worker",
+            "import sys\nif sys.stdin.buffer.read(): raise SystemExit(2)\n"
+            "payload=b'bluejs-regexp-worker/1'\nsys.stdout.buffer.write(len(payload).to_bytes(4,'little')+payload)\n")
         self.assertTrue(self.manager.worker_ready({"bluejs-regexp-worker": str(worker)}, None, "impact"))
         task = self.manager.active["tasks"][0]
         row = json.loads((self.manager.state / "runs" / run_id / task["log"]).read_text())
@@ -1132,9 +1250,7 @@ class ExecutionContracts(unittest.TestCase):
         self.assertFalse((self.manager.state / "runs" / run_id / "impact/profiles").exists())
 
     def test_invalid_worker_frame_stops_pipeline_before_any_test(self):
-        worker = self.root / "bad-worker"
-        worker.write_text("#!/bin/sh\nprintf 'unframed worker output'\n")
-        worker.chmod(0o755)
+        worker = executable_fixture(self.root / "bad-worker", "print('unframed worker output')\n")
         self.manager.environment = lambda: {}
         self.manager.build = lambda *args: ({}, {"bluejs-regexp-worker": str(worker)})
         with patch.object(self.manager, "run_tests") as run_tests:

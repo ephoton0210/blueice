@@ -59,18 +59,33 @@ fn a_registered_host_timer_wakes_an_idle_vm_and_releases_its_callback_root() {
 }
 
 #[cfg_attr(test, test)]
-fn template_cache_root_refusal_restores_operands_and_publishes_no_template() {
+fn template_cache_needs_no_permanent_root_registration() {
     let code = compile(&parse("tag`answer${42}tail`").unwrap()).unwrap();
     let site = &code.templates[0];
     let mut vm = Vm::default();
     vm.string_intrinsics().unwrap();
     vm.stack.push(Value::Number(7.0));
+    let registrations = vm.heap.stats().root_registrations;
     vm.heap.allow_root_registrations(0);
-    assert_eq!(
-        vm.template_object(site),
-        Err(RuntimeError::Heap(HeapError::IdExhausted))
-    );
+    let object = vm.template_object(site).unwrap().object_id().unwrap();
+    assert_eq!(vm.heap.stats().root_registrations, registrations);
     assert_eq!(vm.stack, vec![Value::Number(7.0)]);
+    vm.with_roots(|heap| {
+        heap.collect_major();
+        Ok(())
+    })
+    .unwrap();
+    assert!(vm.heap.get_own(object, "raw").is_ok());
+    vm.templates.clear();
+    vm.with_roots(|heap| {
+        heap.collect_major();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        vm.heap.get_own(object, "raw"),
+        Err(HeapError::InvalidObject(object))
+    );
     assert!(vm.templates.is_empty());
     vm.stack.clear();
     assert_eq!(
@@ -254,8 +269,8 @@ fn synchronous_root_exit_protocol_preserves_value_and_rejects_suspension() {
         root_interpreter_exit(InterpreterExit::Yield {
             value: Value::Undefined,
             pc: 0,
-            iterators: Vec::new(),
-            handlers: Vec::new()
+            iterators: Vec::new().into(),
+            handlers: Vec::new().into()
         }),
         Err(RuntimeError::TypeError(
             "yield requires a generator function".into()
@@ -264,8 +279,8 @@ fn synchronous_root_exit_protocol_preserves_value_and_rejects_suspension() {
     assert!(
         std::panic::catch_unwind(|| root_interpreter_exit(InterpreterExit::Suspend {
             pc: 0,
-            iterators: Vec::new(),
-            handlers: Vec::new()
+            iterators: Vec::new().into(),
+            handlers: Vec::new().into()
         }))
         .is_err()
     );
@@ -275,7 +290,7 @@ fn synchronous_root_exit_protocol_preserves_value_and_rejects_suspension() {
         std::panic::catch_unwind(|| root_interpreter_exit(InterpreterExit::Await {
             promise,
             pc: 0,
-            handlers: Vec::new()
+            handlers: Vec::new().into()
         }))
         .is_err()
     );
@@ -1034,11 +1049,18 @@ fn async_generator_queue_rejects_invalid_brand_serial_and_completion_order() {
         .is_empty());
     let mut control = vm.heap.async_generator_control(generator).unwrap().unwrap();
     control.next_request_id = 2;
-    control.requests.push_back(AsyncGeneratorRequest {
-        id: 1,
-        completion: AsyncGeneratorCompletion::Next(Value::Undefined),
-        target: promise,
-    });
+    control
+        .push_request(AsyncGeneratorRequest {
+            value_storage: None,
+            scheduling: crate::vm::HeapReactionLease::unowned(),
+            id: 1,
+            completion: AsyncGeneratorCompletion::Next(Value::Undefined),
+            target: promise,
+            origin: crate::heap::AsyncGeneratorOrigin::unowned(
+                crate::diagnostics::ThrowOrigin::default(),
+            ),
+        })
+        .unwrap();
     vm.heap
         .set_async_generator_control(generator, control)
         .unwrap();
@@ -1066,11 +1088,18 @@ fn async_generator_queue_rejects_invalid_brand_serial_and_completion_order() {
     // A heap queue supplied at the scheduler boundary must retain its head
     // when later request IDs do not strictly follow it.
     let mut control = vm.heap.async_generator_control(generator).unwrap().unwrap();
-    control.requests.push_back(AsyncGeneratorRequest {
-        id: 1,
-        completion: AsyncGeneratorCompletion::Next(Value::Undefined),
-        target: wrong_target,
-    });
+    control
+        .push_request(AsyncGeneratorRequest {
+            value_storage: None,
+            scheduling: crate::vm::HeapReactionLease::unowned(),
+            id: 1,
+            completion: AsyncGeneratorCompletion::Next(Value::Undefined),
+            target: wrong_target,
+            origin: crate::heap::AsyncGeneratorOrigin::unowned(
+                crate::diagnostics::ThrowOrigin::default(),
+            ),
+        })
+        .unwrap();
     vm.heap
         .set_async_generator_control(generator, control)
         .unwrap();
@@ -1558,14 +1587,18 @@ fn iterator_cleanup_keeps_pending_records_and_the_first_throw_alive_across_colle
             let sources = vm
                 .execute_script(&compile(&parse(&source).unwrap()).unwrap())
                 .unwrap();
-            let values = vm.array_like_values(&sources).unwrap();
-            let mut records = Vec::new();
-            let mut roots = Vec::new();
-            for value in values {
-                let record = vm.get_iterator(&value).unwrap();
-                roots.push(vm.heap.root(record.object_id().unwrap()).unwrap());
-                records.push(record);
-            }
+            let (mut records, roots) = vm
+                .with_array_like_values(&sources, |vm, values| {
+                    let mut records = vm.iterator_records(Vec::new());
+                    let mut roots = Vec::new();
+                    for value in &values.values {
+                        let record = vm.get_iterator(value)?;
+                        roots.push(vm.heap.root(record.object_id().unwrap())?);
+                        records.try_push(vm, record)?;
+                    }
+                    Ok((records, roots))
+                })
+                .unwrap();
             vm.execute_script(&compile(&parse("0").unwrap()).unwrap())
                 .unwrap();
             for root in roots {
@@ -1683,15 +1716,22 @@ fn root_identifier_exhaustion_propagates_without_invalidating_existing_heaps() {
     for exhaust_child in [false, true] {
         let mut vm = Vm::default();
         vm.install_test262_harness().unwrap();
-        vm.execute_script(&compile(&parse("$262.createRealm();").unwrap()).unwrap())
-            .unwrap();
+        // An unreferenced child realm is reclaimed, so keep this one reachable.
+        vm.execute_script(
+            &compile(&parse("globalThis.keptRealm = $262.createRealm();").unwrap()).unwrap(),
+        )
+        .unwrap();
         let realm = *vm.test262_realms.keys().next().unwrap();
-        let child = &mut vm.test262_realms.get_mut(&realm).unwrap().vm;
-        let target = child.heap.alloc_object(None).unwrap();
-        let root = child.heap.root(target).unwrap();
-        if exhaust_child {
-            child.heap.allow_root_registrations(0);
-        } else {
+        let (target, root) = {
+            let child = &mut vm.test262_realms.get_mut(&realm).unwrap().vm.borrow_mut();
+            let target = child.heap.alloc_object(None).unwrap();
+            let root = child.heap.root(target).unwrap();
+            if exhaust_child {
+                child.heap.allow_root_registrations(0);
+            }
+            (target, root)
+        };
+        if !exhaust_child {
             vm.heap.allow_root_registrations(0);
         }
         assert_eq!(
@@ -1704,6 +1744,7 @@ fn root_identifier_exhaustion_propagates_without_invalidating_existing_heaps() {
             .get_mut(&realm)
             .unwrap()
             .vm
+            .borrow_mut()
             .heap
             .unroot(root)
             .unwrap();
@@ -1712,8 +1753,11 @@ fn root_identifier_exhaustion_propagates_without_invalidating_existing_heaps() {
     let mut vm = Vm::default();
     vm.install_test262_harness().unwrap();
     vm.execute_script(
-        &compile(&parse("$262.createRealm(); globalThis.retained = {answer:42};").unwrap())
-            .unwrap(),
+        &compile(
+            &parse("globalThis.keptRealm = $262.createRealm(); globalThis.retained = {answer:42};")
+                .unwrap(),
+        )
+        .unwrap(),
     )
     .unwrap();
     let realm = *vm.test262_realms.keys().next().unwrap();
@@ -1736,8 +1780,11 @@ fn failed_reverse_facade_root_registration_releases_every_unpublished_owner() {
             .unwrap()
             .object_id()
             .unwrap();
+        // The facade is only rooted until the next execution, and an
+        // unreferenced child realm is reclaimed: keep it reachable.
+        let _realm_root = vm.heap.root(realm).unwrap();
         {
-            let child = &mut vm.test262_realms.get_mut(&realm).unwrap().vm;
+            let child = &mut vm.test262_realms.get_mut(&realm).unwrap().vm.borrow_mut();
             child
                 .with_roots(|heap| {
                     heap.collect_major();
@@ -1745,7 +1792,7 @@ fn failed_reverse_facade_root_registration_releases_every_unpublished_owner() {
                 })
                 .unwrap();
         }
-        let before = vm.test262_realms[&realm].vm.heap.stats();
+        let before = vm.test262_realms[&realm].vm.borrow_mut().heap.stats();
         let source = vm
             .execute_script(&compile(&parse("({answer:42})").unwrap()).unwrap())
             .unwrap();
@@ -1755,6 +1802,7 @@ fn failed_reverse_facade_root_registration_releases_every_unpublished_owner() {
                 .get_mut(&realm)
                 .unwrap()
                 .vm
+                .borrow_mut()
                 .heap
                 .allow_root_registrations(1);
         } else {
@@ -1769,6 +1817,7 @@ fn failed_reverse_facade_root_registration_releases_every_unpublished_owner() {
             .contains_key(&source_id));
         assert!(vm.test262_realms[&realm]
             .vm
+            .borrow_mut()
             .test262_reverse_values
             .is_empty());
         assert_eq!(
@@ -1779,7 +1828,7 @@ fn failed_reverse_facade_root_registration_releases_every_unpublished_owner() {
             !vm.heap.contains(source_id),
             "failed reverse construction retained its parent target root"
         );
-        let child = &mut vm.test262_realms.get_mut(&realm).unwrap().vm;
+        let child = &mut vm.test262_realms.get_mut(&realm).unwrap().vm.borrow_mut();
         child
             .with_roots(|heap| {
                 heap.collect_major();
@@ -1907,13 +1956,14 @@ fn shadow_wrapped_functions_reject_construction_and_busy_realms_reject_imports()
     let function = vm
         .shadow_realm_evaluate(
             realm.clone(),
-            Value::String("(function() {return 42;})".into()),
+            &Value::String("(function() {return 42;})".into()),
         )
         .unwrap();
     let wrapper = function.object_id().unwrap();
     let wrapper_root = vm.heap.root(wrapper).unwrap();
+    let entry = vm.call_entry_charge(&function, &Value::Undefined, &Vec::new());
     assert_eq!(
-        vm.shadow_call_wrapped(wrapper, Value::Undefined, Vec::new(), true),
+        vm.shadow_call_wrapped(wrapper, Value::Undefined, Vec::new(), true, entry),
         Err(RuntimeError::TypeError(
             "a ShadowRealm wrapped function has no [[Construct]]".into()
         ))
@@ -1939,8 +1989,9 @@ fn shadow_wrapped_functions_reject_construction_and_busy_realms_reject_imports()
         vm.get_property(&error, &"name".into()).unwrap(),
         Value::String("TypeError".into())
     );
+    let entry = vm.call_entry_charge(&function, &Value::Undefined, &Vec::new());
     assert_eq!(
-        vm.shadow_call_wrapped(wrapper, Value::Undefined, Vec::new(), false),
+        vm.shadow_call_wrapped(wrapper, Value::Undefined, Vec::new(), false, entry),
         Ok(Value::Number(42.0))
     );
     vm.heap.unroot(wrapper_root).unwrap();
@@ -1957,26 +2008,34 @@ fn shadow_ancestor_resolution_rejects_absent_and_self_contexts_before_reborrowin
         "the ShadowRealm this function belongs to is no longer reachable".into(),
     );
     assert_eq!(
-        child.resolve_shadow_ancestor(None),
+        child
+            .resolve_shadow_ancestor(None)
+            .map(|entry| entry.pointer()),
         Err(unavailable.clone())
     );
     assert_eq!(
-        child.resolve_shadow_ancestor(Some(parent_heap)),
+        child
+            .resolve_shadow_ancestor(Some(parent_heap))
+            .map(|entry| entry.pointer()),
         Err(unavailable)
     );
     let expected = &mut parent as *mut Vm;
     {
-        let guard = register_active(&mut parent);
+        let guard = register_active(&mut parent).unwrap();
         assert_eq!(
-            child.resolve_shadow_ancestor(Some(parent_heap)),
+            child
+                .resolve_shadow_ancestor(Some(parent_heap))
+                .map(|entry| entry.pointer()),
             Ok(expected)
         );
         drop(guard);
     }
     let child_heap = child.object_prototype.heap;
-    let guard = register_active(&mut child);
+    let guard = register_active(&mut child).unwrap();
     assert_eq!(
-        child.resolve_shadow_ancestor(Some(child_heap)),
+        child
+            .resolve_shadow_ancestor(Some(child_heap))
+            .map(|entry| entry.pointer()),
         Err(RuntimeError::TypeError(
             "a ShadowRealm boundary cannot resolve to itself".into()
         ))
@@ -2062,29 +2121,37 @@ fn reverse_definition_and_deletion_reject_an_inactive_parent() {
         .unwrap()
         .object_id()
         .unwrap();
-    let child = &mut parent.test262_realms.get_mut(&realm).unwrap().vm;
-    assert_eq!(
-        child.test262_reverse_reference(wrapper).unwrap().1,
-        original.object_id().unwrap()
-    );
-    let unavailable = RuntimeError::TypeError(
-        "the Test262 realm this value belongs to is no longer reachable".into(),
-    );
-    assert_eq!(
-        child.test262_reverse_define_own_property(
-            wrapper,
-            "answer".into(),
-            PropertyDescriptor {
-                value: Some(Value::Number(0.0)),
-                ..PropertyDescriptor::default()
-            },
-        ),
-        Err(unavailable.clone())
-    );
-    assert_eq!(
-        child.test262_reverse_delete(wrapper, &"answer".into()),
-        Err(unavailable)
-    );
+    {
+        let child = &mut parent
+            .test262_realms
+            .get_mut(&realm)
+            .unwrap()
+            .vm
+            .borrow_mut();
+        assert_eq!(
+            child.test262_reverse_reference(wrapper).unwrap().1,
+            original.object_id().unwrap()
+        );
+        let unavailable = RuntimeError::TypeError(
+            "the Test262 realm this value belongs to is no longer reachable".into(),
+        );
+        assert_eq!(
+            child.test262_reverse_define_own_property(
+                wrapper,
+                "answer".into(),
+                PropertyDescriptor {
+                    value: Some(Value::Number(0.0)),
+                    ..PropertyDescriptor::default()
+                },
+                &mut None,
+            ),
+            Err(unavailable.clone())
+        );
+        assert_eq!(
+            child.test262_reverse_delete(wrapper, &"answer".into()),
+            Err(unavailable)
+        );
+    }
     assert_eq!(
         parent.execute_script(&compile(&parse("retainedParent.answer").unwrap()).unwrap()),
         Ok(Value::Number(42.0))
@@ -2102,7 +2169,7 @@ fn failed_shadow_wrapper_does_not_retain_its_target() {
         let realm_root = vm.heap.root(realm_id).unwrap();
         let source = format!("globalThis.target = function() {{return 42;}}; Object.defineProperty(target, '{property}', {{get() {{throw 'private';}}, configurable: true}}); target");
         assert!(matches!(
-            vm.shadow_realm_evaluate(realm.clone(), Value::String(source.into())),
+            vm.shadow_realm_evaluate(realm.clone(), &Value::String(source.into())),
             Err(RuntimeError::TypeError(_))
         ));
         assert!(vm.shadow_wrapped_functions.is_empty());
@@ -2129,7 +2196,7 @@ fn failed_shadow_wrapper_does_not_retain_its_target() {
         );
         drop(child);
         assert_eq!(
-            vm.shadow_realm_evaluate(realm, Value::String("21 + 21".into())),
+            vm.shadow_realm_evaluate(realm, &Value::String("21 + 21".into())),
             Ok(Value::Number(42.0))
         );
         vm.heap.unroot(realm_root).unwrap();
@@ -2763,7 +2830,7 @@ fn failed_shadow_wrapping_releases_child_targets_and_preserves_opaque_metadata_e
         vm.heap.allow_only(extra);
         let result = vm.shadow_realm_evaluate(
             realm.clone(),
-            Value::String("(function named(value) {return value + 1;})".into()),
+            &Value::String("(function named(value) {return value + 1;})".into()),
         );
         if result.is_err() {
             next_extra = vm.heap.next_allocation_headroom(extra);
@@ -2796,7 +2863,7 @@ fn failed_shadow_wrapping_releases_child_targets_and_preserves_opaque_metadata_e
             assert!(matches!(
                 vm.shadow_realm_evaluate(
                     realm,
-                    Value::String("(function(value) {return value + 1;})".into())
+                    &Value::String("(function(value) {return value + 1;})".into())
                 ),
                 Ok(Value::Object(_))
             ));
@@ -2856,25 +2923,28 @@ fn foreign_snapshot_allocation_failures_preserve_both_realms_and_source_identity
             vm.install_test262_harness().unwrap();
             vm.execute_script(&setup).unwrap();
             let realm = *vm.test262_realms.keys().next().unwrap();
-            let child = &mut vm.test262_realms.get_mut(&realm).unwrap().vm;
-            child.with_roots(|heap| {heap.collect_major(); Ok(())}).unwrap();
+            let child_limit = {
+                let child = &mut vm.test262_realms.get_mut(&realm).unwrap().vm.borrow_mut();
+                child.with_roots(|heap| {heap.collect_major(); Ok(())}).unwrap();
+                if limit_parent { None } else { Some(child.heap.allow_only(extra)) }
+            };
             let limit = if limit_parent {
                 vm.with_roots(|heap| {heap.collect_major(); Ok(())}).unwrap();
                 vm.heap.allow_only(extra)
-            } else {
-                child.heap.allow_only(extra)
-            };
+            } else { child_limit.unwrap() };
             match vm.execute_script(&operation) {
                 Ok(answer) => {assert_eq!(answer, Value::Number(42.0), "{source}"); completed = true;}
                 Err(RuntimeError::Heap(HeapError::HeapLimitExceeded {limit: actual})) => {assert_eq!(actual, limit); failures += 1;}
                 Err(error) => panic!("{setup_source}; {source}, parent={limit_parent}, headroom {extra}: {error:?}"),
             }
             assert!(vm.stack.is_empty());
-            let child = &mut vm.test262_realms.get_mut(&realm).unwrap().vm;
+            {
+            let child = &mut vm.test262_realms.get_mut(&realm).unwrap().vm.borrow_mut();
             assert!(child.stack.is_empty());
             if !completed && !limit_parent { next_extra = child.heap.next_allocation_headroom(extra); }
             child.heap.allow_only(16 * 1024 * 1024);
             assert_eq!(child.execute_script(&reuse), Ok(Value::Number(42.0)));
+            }
             if !completed && limit_parent { next_extra = vm.heap.next_allocation_headroom(extra); }
             vm.heap.allow_only(16 * 1024 * 1024);
             assert_eq!(vm.execute_script(&reuse), Ok(Value::Number(42.0)));
@@ -3150,7 +3220,7 @@ impl Vm {
         lazy_intrinsic_root_refusals_preserve_existing_globals_and_roots();
         foreign_proxy_import_root_refusals_preserve_both_heaps_and_partial_facades();
         cold_iterator_entry_and_setter_refusals_leave_receivers_usable();
-        template_cache_root_refusal_restores_operands_and_publishes_no_template();
+        template_cache_needs_no_permanent_root_registration();
         unpublished_collection_promise_and_disposal_prototypes_are_strong_vm_edges();
         cached_shadow_prototypes_survive_collection_and_refused_roots_publish_nothing();
         segmenter_prototype_root_failures_release_the_first_prototype_without_publishing();
@@ -3453,7 +3523,7 @@ fn compiled_eval_with_references_use_real_dynamic_environments() {
         vm.prepare_root_execution(&parent, false).unwrap();
         vm.prepare_global_declarations(&parent).unwrap();
         vm.execute_eval(&eval_code, Vec::new(), false).unwrap();
-        let mut iterators = Vec::new();
+        let mut iterators = vm.iterator_records(Vec::new());
         let InterpreterExit::Suspend {
             pc,
             mut iterators,
@@ -4089,6 +4159,7 @@ fn foreign_proxy_import_root_refusals_preserve_both_heaps_and_partial_facades() 
                     .get_mut(&realm)
                     .unwrap()
                     .vm
+                    .borrow_mut()
                     .execute_script(&script(source))
                     .unwrap();
                 if limit_parent {
@@ -4098,6 +4169,7 @@ fn foreign_proxy_import_root_refusals_preserve_both_heaps_and_partial_facades() 
                         .get_mut(&realm)
                         .unwrap()
                         .vm
+                        .borrow_mut()
                         .heap
                         .allow_root_registrations(registrations);
                 }
@@ -4112,9 +4184,13 @@ fn foreign_proxy_import_root_refusals_preserve_both_heaps_and_partial_facades() 
                     ),
                 }
                 assert!(vm.stack.is_empty());
-                let child = &mut vm.test262_realms.get_mut(&realm).unwrap().vm;
-                assert!(child.stack.is_empty() && child.heap.contains(target.object_id().unwrap()));
-                assert_eq!(child.execute_script(&reuse), Ok(Value::Number(42.0)));
+                {
+                    let child = &mut vm.test262_realms.get_mut(&realm).unwrap().vm.borrow_mut();
+                    assert!(
+                        child.stack.is_empty() && child.heap.contains(target.object_id().unwrap())
+                    );
+                    assert_eq!(child.execute_script(&reuse), Ok(Value::Number(42.0)));
+                }
                 assert_eq!(vm.execute_script(&reuse), Ok(Value::Number(42.0)));
                 if completed {
                     break;

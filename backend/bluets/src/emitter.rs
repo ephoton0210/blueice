@@ -189,6 +189,7 @@ pub(crate) fn emit(
                         javascript: String::new(),
                         provenance: Vec::new(),
                         segment_limit: None,
+                        diagnostic_source_map: false,
                         overflowed: false,
                     },
                     None,
@@ -370,6 +371,7 @@ struct EmittedJavaScript {
     javascript: String,
     provenance: Vec<ProvenanceSegment>,
     segment_limit: Option<usize>,
+    diagnostic_source_map: bool,
     overflowed: bool,
 }
 
@@ -500,6 +502,7 @@ fn emit_javascript(
                 BTreeMap::new()
             },
             None,
+            options.source_map && options.diagnostic_source_map,
         ),
         module,
         project,
@@ -522,7 +525,12 @@ fn emit_javascript(
     let emitted = helper_selection::lower(emitted, module, project, options)?;
     let emitted = type_elision::preserve_module_identity(emitted, module, options);
     let emitted = if wrapper == crate::ModuleKind::System {
-        system::wrap(emitted, module, options)?
+        system::wrap(
+            emitted,
+            module,
+            options,
+            crate::checker::top_level_await(project, module),
+        )?
     } else {
         emitted
     };
@@ -636,6 +644,7 @@ fn apply_edits_with_provenance(
         BTreeMap::new(),
         BTreeMap::new(),
         None,
+        false,
     )
 }
 
@@ -646,13 +655,14 @@ fn apply_edits_with_anchors(
     token_anchors: BTreeMap<usize, Option<usize>>,
     token_end_anchors: BTreeMap<usize, usize>,
     copied_boundaries: Option<Vec<usize>>,
+    diagnostic_source_map: bool,
 ) -> EmittedJavaScript {
     edits.sort_by_key(|edit| (edit.start, edit.end));
     // A replacement may carry relocation markers (see `decorators::relocated`):
     // the text of another source range, with the edits inside it applied.
     let relocating = edits.iter().any(|edit| edit.replacement.contains('\u{0}'));
     let snapshot = relocating.then(|| edits.clone());
-    let mut emitted = ProvenanceEmitter::new(source, source.len(), segment_limit);
+    let mut emitted = ProvenanceEmitter::new(source, source.len(), segment_limit, diagnostic_source_map);
     emitted.token_anchors = token_anchors;
     emitted.token_end_anchors = token_end_anchors;
     emitted.copied_boundaries = copied_boundaries;
@@ -925,6 +935,7 @@ struct ProvenanceEmitter<'a> {
     generated_line: usize,
     generated_column: usize,
     segment_limit: Option<usize>,
+    diagnostic_source_map: bool,
     overflowed: bool,
     tokens: Vec<crate::syntax::Token>,
     line_comment_starts: BTreeSet<usize>,
@@ -938,7 +949,12 @@ struct ProvenanceEmitter<'a> {
 }
 
 impl<'a> ProvenanceEmitter<'a> {
-    fn new(source: &'a str, capacity: usize, segment_limit: Option<usize>) -> Self {
+    fn new(
+        source: &'a str,
+        capacity: usize,
+        segment_limit: Option<usize>,
+        diagnostic_source_map: bool,
+    ) -> Self {
         let tokens = if segment_limit.is_some() {
             crate::syntax::lex("<source-map>", source).unwrap_or_default()
         } else {
@@ -955,6 +971,7 @@ impl<'a> ProvenanceEmitter<'a> {
             generated_line: 0,
             generated_column: 0,
             segment_limit,
+            diagnostic_source_map,
             overflowed: false,
             tokens,
             line_comment_starts: comments.iter().map(|range| range.start).collect(),
@@ -1018,11 +1035,16 @@ impl<'a> ProvenanceEmitter<'a> {
                 }
             } else if self.line_comment_starts.contains(&position)
                 || self.line_comment_ends.contains(&position)
-                || (self
-                    .tokens
-                    .get(token_index)
-                    .is_some_and(|token| token.start == position)
-                    && token_maps::mark_start(self.source, &self.tokens, token_index))
+                || self.tokens.get(token_index).is_some_and(|token| {
+                    let template_character = self.diagnostic_source_map
+                        && token.kind == crate::syntax::TokenKind::Template
+                        && token.start <= position
+                        && position < token.end;
+                    template_character || token.start == position
+                        && token.kind != crate::syntax::TokenKind::Eof
+                        && (self.diagnostic_source_map
+                            || token_maps::mark_start(self.source, &self.tokens, token_index))
+                })
             {
                 self.mark(position);
             }
@@ -1161,6 +1183,7 @@ impl<'a> ProvenanceEmitter<'a> {
             javascript: self.javascript,
             provenance: self.provenance,
             segment_limit: self.segment_limit,
+            diagnostic_source_map: self.diagnostic_source_map,
             overflowed: self.overflowed,
         }
     }

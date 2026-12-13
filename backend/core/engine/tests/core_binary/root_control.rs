@@ -336,17 +336,11 @@ fn real_subprocess_pauses_and_resumes_a_non_entry_root_safe_point_without_debugg
     );
     // `GetExecutionState` holds a transition for its reply, then an idle
     // session tick resumes the retained BlueJS frame without a debugger lease.
-    thread::sleep(Duration::from_millis(100));
-    assert_eq!(
-        debugger_request(
-            &mut debugger,
-            &blueice_ipc::debugger::DebuggerRequest::GetExecutionState { program },
-            PAGE_SECRET,
-        ),
-        blueice_ipc::debugger::DebuggerReply::ExecutionState {
-            program,
-            state: blueice_ipc::debugger::DebuggerExecutionState::Completed,
-        }
+    wait_for_debugger_state(
+        &mut debugger,
+        program,
+        blueice_ipc::debugger::DebuggerExecutionState::Completed,
+        PAGE_SECRET,
     );
 
     // A replacement realm must make every old target stale before it can

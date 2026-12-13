@@ -30,25 +30,82 @@ impl Vm {
     pub(super) fn interpret(
         &mut self,
         code: &Bytecode,
-        iterators: &mut Vec<Value>,
+        iterators: &mut IteratorRecords,
         start_pc: usize,
         resume_value: Option<Value>,
         suspend_at: Option<InterpreterSuspensionPoint>,
-        restored_handlers: Option<(Vec<HandlerFrame>, usize)>,
+        restored_handlers: Option<(HandlerRecords, usize)>,
     ) -> Result<InterpreterExit, RuntimeError> {
-        let iterator_root_base = self.async_frame_roots.len();
-        let result = self.interpret_frame(
+        self.interpret_with_input(
             code,
             iterators,
             start_pc,
-            resume_value,
+            generator_input::InterpreterResumeInput {
+                value: resume_value,
+                storage: None,
+            },
             suspend_at,
             restored_handlers,
-            iterator_root_base,
-        );
+        )
+    }
+
+    pub(super) fn interpret_with_input(
+        &mut self,
+        code: &Bytecode,
+        iterators: &mut IteratorRecords,
+        start_pc: usize,
+        mut input: generator_input::InterpreterResumeInput<'_>,
+        suspend_at: Option<InterpreterSuspensionPoint>,
+        restored_handlers: Option<(HandlerRecords, usize)>,
+    ) -> Result<InterpreterExit, RuntimeError> {
+        if let Err(error) = iterators.bind(self) {
+            drop(input.value.take());
+            if let Some(storage) = input.storage.as_deref_mut() {
+                generator_input::release_generator_payload(storage, 0);
+            }
+            return Err(error);
+        }
+        let iterator_root_base = self.async_frame_roots.len();
+        let previous_diagnostic_frame = self.active_diagnostic_frame.take();
+        let _previous_diagnostic_charge =
+            self.charge_diagnostic_payload(previous_diagnostic_frame.as_ref().map_or(
+                0,
+                crate::diagnostics::ActiveDiagnosticFrame::owned_payload_bytes,
+            ));
+        self.active_diagnostic_frame =
+            crate::diagnostics::ActiveDiagnosticFrame::new(code, start_pc);
+        // Generator/module continuations can enter directly from a native
+        // Promise algorithm. Their JavaScript body owns its own known or
+        // unavailable sites, independently of the native request's origin.
+        let mut result = self.with_rejection_origin(None, |vm| {
+            vm.interpret_frame(
+                code,
+                iterators,
+                start_pc,
+                &mut input,
+                suspend_at,
+                restored_handlers,
+                iterator_root_base,
+            )
+        });
+        drop(input.value.take());
+        if let Some(storage) = input.storage.as_deref_mut() {
+            // The interpreter has removed its returned value from VM fields.
+            // Reconcile that pure move before its Rust result takes the lease.
+            self.reconcile_scheduling_ownership();
+            let bytes = generator_input::interpreter_result_bytes(&result);
+            if let Err(error) = generator_input::retain_generator_payload(storage, bytes) {
+                result = Err(error);
+                generator_input::release_generator_payload(storage, 0);
+            }
+        }
         // Every exit, including a resource refusal, releases this active
         // frame's records. A suspended frame's caller owns them afterwards.
         self.async_frame_roots.truncate(iterator_root_base);
+        self.active_diagnostic_frame = previous_diagnostic_frame;
+        drop(_previous_diagnostic_charge);
+        self.release_empty_module_referrer_storage();
+        self.reconcile_scheduling_ownership();
         result
     }
 
@@ -56,22 +113,28 @@ impl Vm {
     fn interpret_frame(
         &mut self,
         code: &Bytecode,
-        iterators: &mut Vec<Value>,
+        iterators: &mut IteratorRecords,
         start_pc: usize,
-        resume_value: Option<Value>,
+        input: &mut generator_input::InterpreterResumeInput<'_>,
         suspend_at: Option<InterpreterSuspensionPoint>,
-        restored_handlers: Option<(Vec<HandlerFrame>, usize)>,
+        restored_handlers: Option<(HandlerRecords, usize)>,
         iterator_root_base: usize,
     ) -> Result<InterpreterExit, RuntimeError> {
         let stack_base = self.stack.len();
         let pending_base = self.pending_completions.len();
         let save_base = self.completion_saves.len();
-        if let Some(value) = resume_value {
+        if let Some(value) = input.value.take() {
             self.stack.push(value);
+        }
+        if let Some(storage) = input.storage.as_deref_mut() {
+            generator_input::release_generator_payload(storage, 0);
+            self.reconcile_scheduling_ownership();
         }
         let mut pc = start_pc;
         let (mut handlers, handler_stack_base) =
-            restored_handlers.unwrap_or_else(|| (Vec::new(), stack_base));
+            restored_handlers.unwrap_or_else(|| (self.handler_records(Vec::new()), stack_base));
+        handlers.bind(self)?;
+        handlers.refresh_payload(self);
         // Suspended frames store stack offsets relative to their saved stack,
         // while an active interpreter may have an ambient caller frame below
         // it.  Convert at the boundary so catch/finally cleanup always uses
@@ -87,12 +150,15 @@ impl Vm {
             // The Rust iterator vector is therefore an active GC owner too.
             // Nested interpreters append their roots after this frame's set.
             self.async_frame_roots.truncate(iterator_root_base);
-            self.async_frame_roots
-                .extend(iterators.iter().filter_map(Value::object_id));
+            self.extend_async_frame_roots(iterators.iter().filter_map(Value::object_id))?;
             if matches!(suspend_at, Some(InterpreterSuspensionPoint::Offset(target)) if target == pc)
                 || (executed_root_instruction
                     && suspend_at == Some(InterpreterSuspensionPoint::AfterRootInstruction))
             {
+                // A pause transfers this retained frame to the host. Admit
+                // the preceding instruction's payload without charging fuel
+                // for the instruction that has not executed yet.
+                self.synchronize_execution_payload()?;
                 // The caller owns the returned records while execution is
                 // suspended. Handler stack depths are relative to this
                 // frame's operand-stack base, exactly like `Yield`, so a
@@ -112,6 +178,9 @@ impl Vm {
                 .instruction(pc)
                 .expect("compiler emits valid instruction boundaries");
             let operand = instruction.operand.unwrap_or(0) as usize;
+            if let Some(frame) = &mut self.active_diagnostic_frame {
+                frame.set_offset(instruction.offset as u32);
+            }
             pc += instruction.opcode.width();
             let throw_epoch_before = self.throw_epoch;
             let outcome: Result<Option<Completion>, RuntimeError> = (|| {
@@ -259,17 +328,29 @@ impl Vm {
                     }
                     Opcode::CallSpread | Opcode::DirectEvalSpread => {
                         let base = self.stack.len() - 3;
-                        let args = self.array_like_values(&self.stack[base + 2].clone())?;
-                        let callee = self.stack[base].clone();
-                        let receiver = self.stack[base + 1].clone();
-                        let result = if instruction.opcode == Opcode::DirectEvalSpread
-                            && self.is_intrinsic_eval(&callee).expect(
-                                "intrinsic eval classification only reads the live callee tag",
-                            ) {
-                            self.direct_eval(native::argument(&args, 0))?
-                        } else {
-                            self.call_native(callee, receiver, args, operand != 0)?
-                        };
+                        let list = self.stack[base + 2].clone();
+                        let result = self.with_array_like_values(&list, |vm, args| {
+                            let callee = vm.take_call_operand(base);
+                            let receiver = vm.take_call_operand(base + 1);
+                            if instruction.opcode == Opcode::DirectEvalSpread
+                                && vm.is_intrinsic_eval(&callee).expect(
+                                    "intrinsic eval classification only reads the live callee tag",
+                                )
+                            {
+                                vm.direct_eval(native::argument(&args.values, 0))
+                            } else {
+                                let callee_id = callee.object_id();
+                                args.call_native(vm, callee, receiver, operand != 0)
+                                    .map_err(|error| {
+                                        vm.word_uncallable_callee(
+                                            error,
+                                            callee_id,
+                                            code,
+                                            instruction.offset,
+                                        )
+                                    })
+                            }
+                        })?;
                         self.stack.truncate(base);
                         self.stack.push(result);
                     }
@@ -544,23 +625,26 @@ impl Vm {
                     Opcode::SuperCall | Opcode::SuperCallSpread | Opcode::SuperCallForward => {
                         // `superCtor` sits below any arguments and stays
                         // rooted on the stack through the construction.
-                        let (constructor_slot, args) = match instruction.opcode {
-                            Opcode::SuperCall => {
-                                let constructor_slot = self.stack.len() - operand - 1;
-                                (
-                                    constructor_slot,
-                                    self.stack[constructor_slot + 1..].to_vec(),
-                                )
-                            }
-                            Opcode::SuperCallSpread => {
-                                let arguments = self.stack[self.stack.len() - 1].clone();
-                                let constructor_slot = self.stack.len() - 2;
-                                (constructor_slot, self.array_like_values(&arguments)?)
-                            }
-                            _ => (self.stack.len() - 1, self.arguments.clone()),
+                        let (constructor_slot, value) = if instruction.opcode
+                            == Opcode::SuperCallSpread
+                        {
+                            let arguments = self.stack[self.stack.len() - 1].clone();
+                            let slot = self.stack.len() - 2;
+                            let constructor = self.stack[slot].clone();
+                            let value = self.with_array_like_values(&arguments, |vm, args| {
+                                args.super_call(vm, constructor)
+                            })?;
+                            (slot, value)
+                        } else {
+                            let (slot, args) = if instruction.opcode == Opcode::SuperCall {
+                                let slot = self.stack.len() - operand - 1;
+                                (slot, self.stack[slot + 1..].to_vec())
+                            } else {
+                                (self.stack.len() - 1, self.arguments.clone())
+                            };
+                            let constructor = self.stack[slot].clone();
+                            (slot, self.super_call(constructor, args)?)
                         };
-                        let constructor = self.stack[constructor_slot].clone();
-                        let value = self.super_call(constructor, args)?;
                         self.stack.truncate(constructor_slot);
                         self.stack.push(value);
                     }
@@ -599,7 +683,7 @@ impl Vm {
                         let iterator = self.get_iterator(&value)?;
                         self.pop();
                         self.stack.push(iterator.clone());
-                        iterators.push(iterator);
+                        iterators.try_push(self, iterator)?;
                     }
                     Opcode::IteratorNext => {
                         // The synchronous yield* compiler is the only
@@ -643,7 +727,7 @@ impl Vm {
                             self.stack.push(value);
                             pc = operand;
                         } else {
-                            iterators.push(Value::Object(record_id));
+                            iterators.try_push(self, Value::Object(record_id))?;
                             // The record stays beneath the yielded result.
                         }
                     }
@@ -652,14 +736,14 @@ impl Vm {
                         let iterator = self.get_async_iterator(&value)?;
                         self.pop();
                         self.stack.push(iterator.clone());
-                        iterators.push(iterator);
+                        iterators.try_push(self, iterator)?;
                     }
                     Opcode::ForInKeys => {
                         let source = self.stack.last().expect("for-in has a source").clone();
                         let record = self.for_in_iterator(&source)?;
                         self.pop();
                         self.stack.push(record.clone());
-                        iterators.push(record);
+                        iterators.try_push(self, record)?;
                     }
                     Opcode::IteratorStep => {
                         let record = self.stack.last().unwrap().clone();
@@ -667,7 +751,7 @@ impl Vm {
                         let result = self.iterator_step(&record, true)?;
                         self.pop();
                         if let Some(value) = result {
-                            iterators.push(record);
+                            iterators.try_push(self, record)?;
                             self.stack.push(value);
                         } else {
                             pc = operand;
@@ -694,7 +778,7 @@ impl Vm {
                         let value = self.async_iterator_step(&record, &result)?;
                         self.stack.truncate(base);
                         if let Some(value) = value {
-                            iterators.push(record);
+                            iterators.try_push(self, record)?;
                             self.stack.push(value);
                         } else {
                             pc = operand;
@@ -727,7 +811,7 @@ impl Vm {
                             self.stack.push(value);
                             pc = operand;
                         } else {
-                            iterators.push(Value::Object(record_id));
+                            iterators.try_push(self, Value::Object(record_id))?;
                             self.stack.push(Value::Object(record_id));
                             self.stack.push(value);
                         }
@@ -739,7 +823,7 @@ impl Vm {
                         let result = self.iterator_step(&record, true)?;
                         self.stack.remove(base);
                         if let Some(value) = result {
-                            iterators.push(record);
+                            iterators.try_push(self, record)?;
                             self.stack.push(value);
                         } else {
                             pc = operand;
@@ -749,7 +833,7 @@ impl Vm {
                         let record = self.stack.last().unwrap().clone();
                         iterators.retain(|active| active != &record);
                         if self.iterator_step(&record, false)?.is_some() {
-                            iterators.push(record);
+                            iterators.try_push(self, record)?;
                         }
                     }
                     Opcode::IteratorClose => {
@@ -757,6 +841,41 @@ impl Vm {
                         iterators.retain(|active| active != &record);
                         self.iterator_close(&record)?;
                         self.pop();
+                    }
+                    Opcode::AsyncIteratorClose => {
+                        let record = self.stack.last().expect("async close has a record").clone();
+                        let throwing = handlers
+                            .last()
+                            .and_then(|frame| frame.pending)
+                            .and_then(|pending| self.pending_completions.get(pending))
+                            .is_some_and(|completion| matches!(completion, Completion::Throw(_)));
+                        iterators.retain(|active| active != &record);
+                        let closed = self.async_iterator_close(&record, throwing)?;
+                        if let Some(promise) = closed {
+                            suspended_await =
+                                Some(promise.object_id().expect("async close returns a Promise"));
+                            return Ok(None);
+                        }
+                        self.stack.push(Value::Undefined);
+                    }
+                    Opcode::AsyncIteratorCloseFinish => {
+                        let value = self.pop();
+                        let record = self
+                            .pop()
+                            .object_id()
+                            .expect("async close retains its record");
+                        let pending = self.heap.get_own(record, "asyncClosePending")?
+                            == Some(Value::Bool(true));
+                        let throwing = handlers
+                            .last()
+                            .and_then(|frame| frame.pending)
+                            .and_then(|pending| self.pending_completions.get(pending))
+                            .is_some_and(|completion| matches!(completion, Completion::Throw(_)));
+                        if pending && !throwing && !matches!(value, Value::Object(_)) {
+                            return Err(RuntimeError::TypeError(
+                                "async iterator return must return an object".into(),
+                            ));
+                        }
                     }
                     Opcode::CloseIteratorBinding => {
                         if let Some(record) = self.binding_value(operand).expect(
@@ -801,7 +920,7 @@ impl Vm {
                         let record = self.stack.last().unwrap().clone();
                         let base = self.stack.len() - 1;
                         iterators.retain(|candidate| candidate != &record);
-                        iterators.push(record.clone());
+                        iterators.try_push(self, record.clone())?;
                         // Keep accumulated values in a rooted managed array while
                         // subsequent next/done/value callbacks can trigger GC.
                         let array = self.array_from(Vec::new())?;
@@ -818,7 +937,7 @@ impl Vm {
                         let base = self.stack.len() - 3;
                         let record = self.stack[base].clone();
                         iterators.retain(|active| active != &record);
-                        iterators.push(record.clone());
+                        iterators.try_push(self, record.clone())?;
                         let array = self.array_from(Vec::new())?;
                         self.stack.push(array.clone());
                         while let Some(value) = self.iterator_step(&record, true)? {
@@ -884,6 +1003,7 @@ impl Vm {
                         self.pop();
                     }
                     Opcode::Closure => {
+                        let referrer = self.prepare_closure_module_referrer()?;
                         let child = code.functions[operand].clone();
                         let function_prototype = if child.generator && !child.async_function {
                             self.generator_function_prototype()?
@@ -910,12 +1030,15 @@ impl Vm {
                         } else {
                             Value::Undefined
                         };
-                        let id = self.with_roots(|heap| {
-                            heap.alloc_closure(child.clone(), captures, this, function_prototype)
+                        let id = self.with_roots_lazy(|heap| {
+                            heap.alloc_closure(
+                                child.clone(),
+                                captures.clone(),
+                                this.clone(),
+                                function_prototype,
+                            )
                         })?;
-                        if let Some(module) = &self.active_module_name {
-                            self.module_closure_referrers.insert(id, module.clone());
-                        }
+                        referrer.publish(self, id);
                         self.stack.push(Value::Object(id));
                         if child.arrow && self.new_target != Value::Undefined {
                             let new_target = self.new_target.clone();
@@ -988,8 +1111,8 @@ impl Vm {
                             )?;
                         } else if child.constructible {
                             let object_prototype = self.object_prototype;
-                            let prototype =
-                                self.with_roots(|heap| heap.alloc_object(Some(object_prototype)))?;
+                            let prototype = self
+                                .with_roots_lazy(|heap| heap.alloc_object(Some(object_prototype)))?;
                             self.define_data(
                                 id,
                                 "prototype",
@@ -1264,9 +1387,19 @@ impl Vm {
                     Opcode::PreparePropertyReference => {
                         let base = self.stack.len() - 2;
                         if matches!(self.stack[base], Value::Null | Value::Undefined) {
-                            return Err(RuntimeError::TypeError(
-                                "cannot access a property of null or undefined".into(),
-                            ));
+                            let receiver = self.stack[base].clone();
+                            let key = self.stack[base + 1].clone();
+                            // Naming the key must not run user code before the TypeError.
+                            let key = match &key {
+                                Value::String(text) => PropertyName::String(text.clone()),
+                                Value::Symbol(symbol) => PropertyName::Symbol(symbol.clone()),
+                                Value::Number(n) if n.fract() == 0.0 && n.abs() < 1e15 => {
+                                    PropertyName::from(format!("{}", *n as i64))
+                                }
+                                Value::Number(n) => PropertyName::from(n.to_string()),
+                                _ => PropertyName::from("?"),
+                            };
+                            return Err(super::properties::nullish_property_error(&receiver, &key, "reading"));
                         }
                         let key = self.coerce_property_key(&self.stack[base + 1].clone())?;
                         self.stack[base + 1] = key.value();
@@ -1494,45 +1627,7 @@ impl Vm {
                         let deleted = self.delete_eval_var(operand)?;
                         self.stack.push(Value::Bool(deleted));
                     }
-                    Opcode::EnterScope => {
-                        for slot in &code.scopes[operand] {
-                            if let Some(name) = self.eval_dynamic_slots.get(&(*slot as usize)) {
-                                let cell = self
-                                    .dynamic_eval_bindings
-                                    .get(name)
-                                    .expect("prepared dynamic eval binding survives execution")
-                                    .cell;
-                                self.cells.insert(*slot as usize, cell);
-                                continue;
-                            }
-                            if let Some(name) = self.script_global_slots.get(&(*slot as usize)) {
-                                let cell = self
-                                    .global_bindings
-                                    .get(name)
-                                    .expect("prepared global binding survives script execution")
-                                    .cell;
-                                self.cells.insert(*slot as usize, cell);
-                                continue;
-                            }
-                            if code.module
-                                && operand == 0
-                                && self.cells.contains_key(&(*slot as usize))
-                            {
-                                // ModuleDeclarationInstantiation seeded this
-                                // slot (or linked it to an exporter cell).
-                                continue;
-                            }
-                            self.cells.remove(&(*slot as usize));
-                            self.bindings[*slot as usize] =
-                                if !code.bindings[*slot as usize].lexical {
-                                    Some(Value::Undefined)
-                                } else {
-                                    None
-                                };
-                        }
-                        self.active_scopes.push(operand as u32);
-                        self.active_scope_slots.push(code.scopes[operand].clone());
-                    }
+                    Opcode::EnterScope => self.enter_scope(code, operand as u32)?,
                     Opcode::CloneScope => self.clone_scope(code, operand as u32)?,
                     Opcode::LeaveScope => self.leave_scope(code, operand as u32),
                     Opcode::Pop => {
@@ -1630,13 +1725,14 @@ impl Vm {
                     }
                     Opcode::NewObject => {
                         let prototype = self.object_prototype;
-                        let id = self.with_roots(|heap| heap.alloc_object(Some(prototype)))?;
+                        let id = self.with_roots_lazy(|heap| heap.alloc_object(Some(prototype)))?;
                         self.stack.push(Value::Object(id));
                     }
                     Opcode::NewArray => {
                         let prototype = self.array_prototype;
-                        let id = self
-                            .with_roots(|heap| heap.alloc_array(operand as u32, Some(prototype)))?;
+                        let id = self.with_roots_lazy(|heap| {
+                            heap.alloc_array(operand as u32, Some(prototype))
+                        })?;
                         self.stack.push(Value::Object(id));
                     }
                     Opcode::GetProperty | Opcode::GetMethod => {
@@ -1653,7 +1749,7 @@ impl Vm {
                         let eval_candidate = operand & 1 != 0;
                         let argument_count = operand >> 1;
                         let base = self.stack.len() - argument_count - 2;
-                        let callee = self.stack[base].clone();
+                        let callee = self.take_call_operand(base);
                         if eval_candidate
                             && self.is_intrinsic_eval(&callee).expect(
                                 "intrinsic eval classification only reads the live callee tag",
@@ -1661,7 +1757,11 @@ impl Vm {
                         {
                             // A direct eval runs in this frame's scope: not a
                             // call that can replace it.
-                            let args = self.stack[base + 2..].to_vec();
+                            let args = (base + 2..self.stack.len())
+                                .map(|index| self.take_call_operand(index))
+                                .collect::<Vec<_>>();
+                            let _arguments =
+                                self.charge_execution_payload(host_scheduling::values_bytes(&args));
                             let result = self.direct_eval(native::argument(&args, 0))?;
                             self.check_string(&result)?;
                             self.stack.truncate(base);
@@ -1679,24 +1779,30 @@ impl Vm {
                             // callable (a TypeError raised here, in this
                             // frame): an ordinary call, then the `Return`
                             // the compiler emitted after this instruction.
-                            let receiver = self.stack[base + 1].clone();
-                            let args = self.stack[base + 2..].to_vec();
+                            let receiver = self.take_call_operand(base + 1);
+                            let args = (base + 2..self.stack.len())
+                                .map(|index| self.take_call_operand(index))
+                                .collect::<Vec<_>>();
                             let result = self.call_native(callee, receiver, args, false)?;
                             self.stack.truncate(base);
                             self.stack.push(result);
                         }
                     }
                     Opcode::Call | Opcode::DirectEval | Opcode::Construct => {
-                        // Leave every call input on the stack until dispatch
-                        // completes, so native allocations see all GC roots.
+                        // Keep object edges on the stack until dispatch
+                        // completes; primitive buffers move to the call owner.
                         let base = self.stack.len() - operand - 2;
-                        let callee = self.stack[base].clone();
-                        let receiver = self.stack[base + 1].clone();
-                        let args = self.stack[base + 2..].to_vec();
+                        let callee = self.take_call_operand(base);
+                        let receiver = self.take_call_operand(base + 1);
+                        let args = (base + 2..self.stack.len())
+                            .map(|index| self.take_call_operand(index))
+                            .collect::<Vec<_>>();
                         let result = if instruction.opcode == Opcode::DirectEval
                             && self.is_intrinsic_eval(&callee).expect(
                                 "intrinsic eval classification only reads the live callee tag",
                             ) {
+                            let _arguments =
+                                self.charge_execution_payload(host_scheduling::values_bytes(&args));
                             let value = self.direct_eval(native::argument(&args, 0))?;
                             self.check_string(&value)?;
                             value
@@ -1724,6 +1830,7 @@ impl Vm {
                                 &mut self.debugger_nested_direct_caller_generation,
                                 caller_generation,
                             );
+                            let callee_id = callee.object_id();
                             let result = self.call_native(
                                 callee,
                                 receiver,
@@ -1733,7 +1840,14 @@ impl Vm {
                             self.debugger_nested_direct_call = previous;
                             self.debugger_nested_direct_caller_generation =
                                 previous_caller_generation;
-                            result?
+                            result.map_err(|error| {
+                                self.word_uncallable_callee(
+                                    error,
+                                    callee_id,
+                                    code,
+                                    instruction.offset,
+                                )
+                            })?
                         };
                         if self.debugger_nested_continuation.is_none() {
                             self.stack.truncate(base);
@@ -1816,20 +1930,25 @@ impl Vm {
                     }
                     Opcode::PushHandler => {
                         debug_assert!(operand < code.handlers.len());
-                        handlers.push(HandlerFrame {
-                            metadata: operand,
-                            stack_depth: self.stack.len(),
-                            scope_depth: self.active_scopes.len(),
-                            iterator_depth: iterators.len(),
-                            with_depth: self.with_objects.len(),
-                            state: HandlerState::Try,
-                            pending: None,
-                        });
+                        handlers.try_push(
+                            self,
+                            HandlerFrame {
+                                metadata: operand,
+                                stack_depth: self.stack.len(),
+                                scope_depth: self.active_scopes.len(),
+                                iterator_depth: iterators.len(),
+                                with_depth: self.with_objects.len(),
+                                state: HandlerState::Try,
+                                pending: None,
+                                pending_origin: Default::default(),
+                            },
+                        )?;
                     }
                     Opcode::PopHandler => {
                         handlers
                             .pop()
                             .expect("compiler pops its active try handler");
+                        handlers.refresh_payload(self);
                     }
                     Opcode::EnterFinalizer => {
                         handlers
@@ -1841,7 +1960,7 @@ impl Vm {
                     }
                     Opcode::ResumeCompletion => return Ok(Some(Completion::Resume(operand))),
                     Opcode::MarkDisposables => {
-                        self.dispose_marks.push(self.disposables.len());
+                        self.push_disposal_mark()?;
                     }
                     Opcode::AddDisposableResource => {
                         let value = self.pop();
@@ -1856,11 +1975,7 @@ impl Vm {
                         result?;
                     }
                     Opcode::DisposeResources => {
-                        let mark = self
-                            .dispose_marks
-                            .pop()
-                            .expect("compiler matches every DisposeResources with a mark");
-                        let resources = self.disposables.split_off(mark);
+                        let resources = self.take_disposal_resources()?;
                         // The handler's frame stays on the runtime handler
                         // stack (in `Finally` state) until `ResumeCompletion`
                         // runs after this opcode; only an abrupt entry has a
@@ -1880,14 +1995,13 @@ impl Vm {
                             Some(Completion::Throw(error)) => Some(error),
                             _ => None,
                         };
+                        if prior.is_some() {
+                            self.publish_rejection_origin(frame.pending_origin.clone());
+                        }
                         self.dispose_resources_sync(resources, prior)?;
                     }
                     Opcode::DrainAsyncDisposables => {
-                        let mark = self
-                            .dispose_marks
-                            .pop()
-                            .expect("compiler matches every DrainAsyncDisposables with a mark");
-                        let resources = self.disposables.split_off(mark);
+                        let resources = self.take_disposal_resources()?;
                         // See `Opcode::DisposeResources`'s own comment: same
                         // abrupt-vs-normal-entry distinction, same handler
                         // index trick.
@@ -1905,8 +2019,12 @@ impl Vm {
                             Some(Completion::Throw(error)) => Some(error),
                             _ => None,
                         };
-                        let value = self.build_async_dispose_state(resources, prior)?;
+                        let value = self.build_async_dispose_entries(resources, prior)?;
                         self.stack.push(value);
+                    }
+                    Opcode::UpdateDisposalCompletion => {
+                        self.update_disposal_completion(handlers.as_mut_slice(), operand)?;
+                        handlers.refresh_payload(self);
                     }
                     Opcode::AbruptJump => {
                         let jump = &code.abrupt_jumps[operand];
@@ -1919,6 +2037,16 @@ impl Vm {
                 }
                 Ok(None)
             })();
+            // Diagnostic provenance must preserve an explicit unknown origin
+            // from dynamic code. The debugger may still capture its mapped
+            // caller as a fallback, but that is not the throwing source.
+            let new_diagnostic_throw = match &outcome {
+                Ok(Some(Completion::Throw(error))) => {
+                    error.is_catchable() && instruction.opcode == Opcode::Throw
+                }
+                Err(error) if error.is_catchable() => self.throw_epoch == throw_epoch_before,
+                _ => false,
+            };
             let new_throw = match &outcome {
                 Ok(Some(Completion::Throw(error))) => error.is_catchable(),
                 Err(error) if error.is_catchable() => {
@@ -1928,11 +2056,21 @@ impl Vm {
             };
             let completion = match outcome {
                 Ok(completion) => completion,
-                Err(error) if error.is_catchable() => Some(Completion::Throw(error)),
+                Err(error) if error.is_catchable() => {
+                    if new_throw {
+                        trace_nullish_read(&error, code);
+                    }
+                    Some(Completion::Throw(error))
+                }
                 Err(error) => return Err(error),
             };
             if new_throw {
                 self.throw_epoch = self.throw_epoch.wrapping_add(1);
+                if new_diagnostic_throw {
+                    self.pending_diagnostic_origin = code
+                        .diagnostic_source_location(instruction.offset as u32)
+                        .cloned();
+                }
                 self.pending_throw_site = code
                     .debugger_program_generation
                     .zip(code.debugger_code_unit_ordinal)
@@ -1946,6 +2084,7 @@ impl Vm {
                             }
                         },
                     );
+                self.synchronize_scheduling_usage()?;
             }
             if self.debugger_nested_continuation.is_some() {
                 debug_assert!(matches!(
@@ -1983,7 +2122,12 @@ impl Vm {
                         handlers: std::mem::take(&mut handlers),
                     });
                 }
-                match self.resolve_completion(code, &mut handlers, iterators, completion)? {
+                // Completion resolution accounts its mutable handler set
+                // while cleanup can call nested interpreters.
+                handlers.refresh_payload(self);
+                let action = self.resolve_completion(code, &mut handlers, iterators, completion);
+                handlers.refresh_payload(self);
+                match action? {
                     CompletionAction::Continue => {}
                     CompletionAction::Jump(target) => pc = target,
                     CompletionAction::Return(value) => return Ok(InterpreterExit::Return(value)),
@@ -1999,6 +2143,7 @@ impl Vm {
                         self.unwind_with(0);
                         self.close_iterators_to(iterators, 0);
                         handlers.clear();
+                        handlers.refresh_payload(self);
                         self.pending_completions.truncate(pending_base);
                         self.completion_saves.truncate(save_base);
                         self.completion = Value::Undefined;
@@ -2013,4 +2158,22 @@ impl Vm {
             executed_root_instruction = true;
         }
     }
+}
+
+/// Development aid: with `BLUEJS_TRACE_NULLISH` set, a fresh nullish-property
+/// TypeError prints the function that raised it (its source's start and the
+/// bytecode offset), since BlueJS errors carry no source locations.
+fn trace_nullish_read(error: &RuntimeError, code: &Bytecode) {
+    use std::sync::OnceLock;
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("BLUEJS_TRACE_NULLISH").is_some()) {
+        return;
+    }
+    let RuntimeError::TypeError(message) = error else { return };
+    if !message.starts_with("Cannot read properties of") {
+        return;
+    }
+    let text = code.source_text.as_str().unwrap_or("").to_string();
+    let head: String = text.chars().take(300).collect::<String>().replace('\n', " ");
+    eprintln!("NULLISH-THROW {message} in: {head}");
 }

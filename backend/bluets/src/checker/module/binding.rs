@@ -30,7 +30,8 @@ use modules::specialize_imported_class_type;
 mod namespaces;
 pub(in crate::checker::module) use functions::promise_value_type;
 pub(crate) use namespaces::{ExportedValue, NamespaceExport, NamespaceMembers};
-pub(in crate::checker::module) use nested_functions::declared_function_type;
+pub(in crate::checker::module) use nested_functions::async_result;
+pub(in crate::checker) use nested_functions::declared_function_type;
 mod nested_functions;
 pub(in crate::checker) use classes::{
     class_definition_parameters, class_export, class_instance_type, class_with_interface_heritage,
@@ -754,22 +755,58 @@ impl<'a> ModuleChecker<'a> {
         fields: &[TypeField],
         span: &SourceSpan,
     ) {
+        let declared_record = Type::Record(fields.to_vec());
+        let mut checked_names = HashSet::new();
         for field in fields {
+            // An overload group is one property. Compare its complete set,
+            // so any compatible signature can satisfy each inherited one.
+            if !checked_names.insert(&field.name) {
+                continue;
+            }
             let inherited = {
                 let mut visited = HashSet::new();
                 let mut budget = TypeExpansionBudget::new(self.max_type_expansions);
                 property_type(parent, &field.name, &self.types, &mut visited, &mut budget)
             };
-            let PropertyType::Found {
-                value: inherited, ..
-            } = inherited
-            else {
-                continue;
+            let inherited = match inherited {
+                PropertyType::Found { value, .. } => value,
+                PropertyType::Exhausted => {
+                    self.type_error(
+                        span,
+                        format!(
+                            "interface heritage lookup exceeds the {} type-expansion limit",
+                            self.max_type_expansions
+                        ),
+                        DiagnosticCode::ResourceLimit,
+                    );
+                    continue;
+                }
+                PropertyType::Missing | PropertyType::Indeterminate => continue,
             };
-            let declared = if field.optional {
-                Type::Union(vec![field.value.clone(), Type::Undefined])
-            } else {
-                field.value.clone()
+            let declared = {
+                let mut visited = HashSet::new();
+                let mut budget = TypeExpansionBudget::new(self.max_type_expansions);
+                property_type(
+                    &declared_record,
+                    &field.name,
+                    &self.types,
+                    &mut visited,
+                    &mut budget,
+                )
+            };
+            let PropertyType::Found {
+                value: declared, ..
+            } = declared
+            else {
+                self.type_error(
+                    span,
+                    format!(
+                        "interface overload lookup exceeds the {} type-expansion limit",
+                        self.max_type_expansions
+                    ),
+                    DiagnosticCode::ResourceLimit,
+                );
+                continue;
             };
             if !self.is_assignable_bounded(&declared, &inherited, span) {
                 self.type_error(
@@ -989,7 +1026,11 @@ impl<'a> ModuleChecker<'a> {
             self.check_indexed_calls_in_expression(tokens, scope, span);
         }
         self.check_class_index_accesses(tokens, scope);
-        self.check_direct_property_access(tokens, scope, span);
+        for range in member_calls::property_access_ranges(tokens, |start| {
+            self.module.generic_call_type_arguments.contains_key(&start)
+        }) {
+            self.check_direct_property_access(&tokens[range], scope, span);
+        }
         self.check_member_assignment(tokens, scope, span);
         self.check_variable_assignment(tokens, scope, span);
         self.check_restricted_member_access(tokens, scope, span);

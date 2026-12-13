@@ -44,7 +44,7 @@ fn dump_layout(doc: &Document, fragment: &Fragment, depth: usize, out: &mut Stri
         fmt(fragment.height)
     );
     match &fragment.kind {
-        FragmentKind::Block => {
+        FragmentKind::Block | FragmentKind::NativeControl { .. } => {
             let tag = fragment
                 .node
                 .map(|n| match doc.data(n) {
@@ -57,7 +57,7 @@ fn dump_layout(doc: &Document, fragment: &Fragment, depth: usize, out: &mut Stri
         FragmentKind::Line => {
             out.push_str(&format!("| {indent}line {geometry}\n"));
         }
-        FragmentKind::Text(text) => {
+        FragmentKind::Text(text) | FragmentKind::NativeText { text, .. } | FragmentKind::Placeholder(text) => {
             out.push_str(&format!("| {indent}\"{text}\" {geometry}\n"));
         }
     }
@@ -100,6 +100,7 @@ fn layout_geometry_fixtures() {
             &styles,
             Constraints {
                 available_width: VIEWPORT_WIDTH,
+                viewport_height: 720.0,
             },
         );
         let mut actual = String::new();

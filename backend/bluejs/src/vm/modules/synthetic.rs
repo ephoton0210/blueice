@@ -9,6 +9,38 @@
 
 use super::*;
 
+mod request_storage;
+
+#[cfg(any(test, coverage))]
+#[path = "../../../tests/fixtures/module_code_storage.rs"]
+mod code_storage_tests;
+
+#[cfg(any(test, coverage))]
+#[path = "../../../tests/fixtures/synthetic_request_storage.rs"]
+mod request_storage_tests;
+
+#[cfg(any(test, coverage))]
+#[path = "../../../tests/fixtures/synthetic_module_boundary.rs"]
+mod boundary_tests;
+
+#[cfg(any(test, coverage))]
+#[path = "../../../tests/fixtures/synthetic_value_ownership.rs"]
+mod ownership_tests;
+
+#[cfg(any(test, coverage))]
+#[path = "../../../tests/fixtures/json_module_ownership.rs"]
+mod json_ownership_tests;
+
+// Value-only fixtures provide their Bytecode as host input. Their assertions
+// continue to measure conversion/root budgets independently of VM code storage.
+#[cfg(any(test, coverage))]
+fn value_fixture_code(value: SyntheticModuleValue) -> Bytecode {
+    let mut code = super::super::module_code_storage::PreparedModuleCode::synthetic(None)
+        .expect("fixed host fixture metadata fits");
+    code.code.synthetic_default_export = Some(value);
+    code.into_unleased()
+}
+
 /// A module whose record is synthesized from host data rather than parsed as
 /// JavaScript. Keeping this separate from `ModuleType` makes the source-text
 /// case impossible inside `ensure_synthetic_module`.
@@ -52,8 +84,8 @@ impl Vm {
     /// resource the required object identity
     /// (`language/import/import-attributes/json-idempotency.js`).
     ///
-    /// `key` must already be the *resolved* module key
-    /// ([`ModuleType::module_key`]). `roots` roots a freshly built object
+    /// `key` must already be the *resolved*, type-qualified module key.
+    /// `roots` roots a freshly built object
     /// value immediately: it is not yet reachable from any GC root until a
     /// later step attaches it to a module's cell, and this function may run
     /// before that step's own major collection.
@@ -61,78 +93,120 @@ impl Vm {
         &mut self,
         key: &str,
         module_type: SyntheticModuleType,
-        modules: &mut HashMap<String, Bytecode>,
-        roots: &mut Vec<RootId>,
+        modules: &mut ModuleRegistryDraft,
+        roots: &mut ModuleRoots,
     ) -> Result<(), RuntimeError> {
-        if modules.contains_key(key) {
+        if let Some(code) = modules.get(key) {
+            if let (Some(value), Some(scope)) =
+                (&code.synthetic_default_export, &self.host_scheduling)
+            {
+                value.attach(scope)?;
+            }
             return Ok(());
         }
+        let code = self.create_synthetic_module_code(key, module_type, roots)?;
+        modules.insert_prepared(key, code, self.host_scheduling.as_ref())
+    }
+
+    /// Prepare metadata before value conversion, retaining its native owner
+    /// until the registry adopts the complete record.
+    pub(super) fn create_synthetic_module_code(
+        &mut self,
+        key: &str,
+        module_type: SyntheticModuleType,
+        roots: &mut ModuleRoots,
+    ) -> Result<super::super::module_code_storage::PreparedModuleCode, RuntimeError> {
         let (path, _) = ModuleType::split_module_key(key);
+        let (kind, present) = match module_type {
+            SyntheticModuleType::Json => ("JSON", self.json_module_sources.contains_key(path)),
+            SyntheticModuleType::Text => ("text", self.text_module_sources.contains_key(path)),
+            SyntheticModuleType::Bytes => ("bytes", self.bytes_module_sources.contains_key(path)),
+        };
+        if !present {
+            return Err(RuntimeError::TypeError(format!(
+                "host did not provide a {kind} module source for {path}"
+            )));
+        }
+        self.synchronize_scheduling_usage()?;
+        let mut code = super::super::module_code_storage::PreparedModuleCode::synthetic(
+            self.host_scheduling.as_ref(),
+        )?;
+        code.code.synthetic_default_export =
+            Some(self.create_synthetic_module_value(key, module_type, roots)?);
+        Ok(code)
+    }
+
+    /// Value conversion and root ownership have an independent boundary from
+    /// native Bytecode metadata preparation.
+    pub(super) fn create_synthetic_module_value(
+        &mut self,
+        key: &str,
+        module_type: SyntheticModuleType,
+        roots: &mut ModuleRoots,
+    ) -> Result<SyntheticModuleValue, RuntimeError> {
+        let (path, _) = ModuleType::split_module_key(key);
+        let mut root_slot = None;
         let value = match module_type {
             SyntheticModuleType::Json => {
-                let Some(source) = self.json_module_sources.get(path).cloned() else {
+                let sources = self.json_module_sources.clone();
+                let Some(source) = sources.get(path) else {
                     return Err(RuntimeError::TypeError(format!(
                         "host did not provide a JSON module source for {path}"
                     )));
                 };
-                self.json_parse(&Value::String(source.into()), None)
-                    .map_err(|error| {
+                let first = source
+                    .bytes()
+                    .find(|byte| !matches!(byte, b' ' | b'\n' | b'\r' | b'\t'));
+                if matches!(first, Some(b'{' | b'[')) {
+                    root_slot = Some(roots.prepare_slot(self.host_scheduling.as_ref())?);
+                }
+                let output = self.prepare_synthetic_value(0)?;
+                let value = self.json_module_value(source).map_err(|error| {
+                    if matches!(error, RuntimeError::SyntaxError(_)) {
                         RuntimeError::ModuleResolution(format!(
                             "invalid JSON module {path}: {error}"
                         ))
-                    })?
+                    } else {
+                        // Preserve each resource failure's identity at
+                        // the module loading boundary.
+                        error
+                    }
+                })?;
+                output.adopt_copy(value)?
             }
             SyntheticModuleType::Text => {
-                let Some(source) = self.text_module_sources.get(path).cloned() else {
+                let sources = self.text_module_sources.clone();
+                let Some(source) = sources.get(path) else {
                     return Err(RuntimeError::TypeError(format!(
                         "host did not provide a text module source for {path}"
                     )));
                 };
-                Value::String(source.into())
+                self.prepare_synthetic_value(source.encode_utf16().count().saturating_mul(2))?
+                    .text(source)?
             }
             SyntheticModuleType::Bytes => {
-                let Some(bytes) = self.bytes_module_sources.get(path).cloned() else {
+                let sources = self.bytes_module_sources.clone();
+                let Some(bytes) = sources.get(path) else {
                     return Err(RuntimeError::TypeError(format!(
                         "host did not provide a bytes module source for {path}"
                     )));
                 };
-                self.create_bytes_module_value(bytes)?
+                root_slot = Some(roots.prepare_slot(self.host_scheduling.as_ref())?);
+                let output = self.prepare_synthetic_value(0)?;
+                let bytes =
+                    module_values::ModuleBytesCopy::copy(bytes, self.host_scheduling.as_ref())?;
+                let value = self.create_bytes_module_value(bytes)?;
+                output.finish(value)?
             }
         };
-        if let Value::Object(id) = value {
+        if let Some(id) = value.value().object_id() {
             // A JSON parse or bytes-module allocation just returned this
             // object; neither caller nor this branch allocates before rooting.
-            roots.push(
-                self.heap
-                    .root(id)
-                    .expect("a newly synthesized module value is live"),
-            );
+            root_slot
+                .expect("object module values reserve a root slot")
+                .root_into(roots, &mut self.heap, id)?;
         }
-        let mut code = Bytecode::empty();
-        code.module = true;
-        code.strict = true;
-        code.bindings.push(Binding {
-            name: "default".to_string(),
-            mutable: false,
-            strict_immutable: true,
-            lexical: false,
-            catch_parameter: false,
-            eval_var: false,
-        });
-        code.scopes.push(vec![0]);
-        // No function-declaration prefix exists to hoist, so the whole
-        // (empty) instruction stream is the "evaluate" phase; nothing ever
-        // actually runs it, since the module is linked pre-`evaluated`
-        // below (see `execute_module_graph_inner`'s per-`order` pass and its
-        // single-entry counterpart above).
-        code.module_evaluate_entry = Some(0);
-        code.module_exports.push(ModuleExport::Local {
-            export_name: "default".to_string(),
-            local_slot: 0,
-        });
-        code.synthetic_default_export = Some(value);
-        modules.insert(key.to_string(), code);
-        Ok(())
+        Ok(value)
     }
 
     /// Scans a fresh static module graph's own requests for a `with`
@@ -144,68 +218,12 @@ impl Vm {
     /// is needed.
     pub(super) fn register_static_synthetic_modules(
         &mut self,
-        modules: &mut HashMap<String, Bytecode>,
-        roots: &mut Vec<RootId>,
+        modules: &mut ModuleRegistryDraft,
+        roots: &mut ModuleRoots,
     ) -> Result<(), RuntimeError> {
-        let mut targets = Vec::new();
-        // `modules` is host-supplied, so its HashMap iteration order must not
-        // choose which resolution error a cyclic graph reports first. Keep
-        // each module's request order below (that is source order), while
-        // visiting independent module records in canonical key order.
-        let mut names: Vec<_> = modules.keys().collect();
-        names.sort_unstable();
-        for name in names {
-            let code = modules
-                .get(name)
-                .expect("module key was collected from this map");
-            for import in &code.module_imports {
-                if let Some(synthetic_type) =
-                    SyntheticModuleType::from_module_type(import.module_type)
-                {
-                    if !matches!(import.import_name, ModuleImportName::Source) {
-                        targets.push((
-                            Self::resolve_module_target(
-                                name,
-                                &import.module_request,
-                                import.module_type,
-                            )?,
-                            synthetic_type,
-                        ));
-                    }
-                }
-            }
-            for export in &code.module_exports {
-                let (module_request, module_type) = match export {
-                    ModuleExport::Indirect {
-                        module_request,
-                        module_type,
-                        ..
-                    }
-                    | ModuleExport::Star {
-                        module_request,
-                        module_type,
-                    }
-                    | ModuleExport::Namespace {
-                        module_request,
-                        module_type,
-                        ..
-                    }
-                    | ModuleExport::DeferredNamespace {
-                        module_request,
-                        module_type,
-                        ..
-                    } => (module_request, *module_type),
-                    ModuleExport::Local { .. } | ModuleExport::Source { .. } => continue,
-                };
-                if let Some(synthetic_type) = SyntheticModuleType::from_module_type(module_type) {
-                    targets.push((
-                        Self::resolve_module_target(name, module_request, module_type)?,
-                        synthetic_type,
-                    ));
-                }
-            }
-        }
-        for (target, synthetic_type) in targets {
+        let mut targets =
+            request_storage::Requests::collect(modules, self.host_scheduling.as_ref())?;
+        for (target, synthetic_type) in targets.drain() {
             self.ensure_synthetic_module(&target, synthetic_type, modules, roots)?;
         }
         Ok(())
@@ -223,13 +241,17 @@ mod tests {
         key: &str,
     ) -> (Result<(), RuntimeError>, HashMap<String, Bytecode>, usize) {
         let mut modules = HashMap::new();
-        let mut roots = Vec::new();
+        let mut roots = ModuleRoots::default();
         // The module loader gives the synthesis a budget before calling it.
         vm.remaining_instructions = vm.config.instruction_budget;
         let (_, module_type) = ModuleType::split_module_key(key);
         let synthetic_type = SyntheticModuleType::from_module_type(module_type)
             .expect("test keys always name a synthetic module type");
-        let result = vm.ensure_synthetic_module(key, synthetic_type, &mut modules, &mut roots);
+        let result = vm
+            .create_synthetic_module_code(key, synthetic_type, &mut roots)
+            .map(|code| {
+                modules.insert(key.to_string(), code.into_unleased());
+            });
         (result, modules, roots.len())
     }
 
@@ -277,8 +299,10 @@ mod tests {
     fn a_module_that_already_exists_is_not_synthesized_again() {
         let mut vm = vm_with_sources();
         let key = ModuleType::Text.module_key("t/x.txt");
-        let mut modules = HashMap::from([(key.clone(), Bytecode::empty())]);
-        let mut roots = Vec::new();
+        let registry =
+            ModuleRegistry::new(HashMap::from([(key.clone(), Bytecode::empty())]), None).unwrap();
+        let mut modules = ModuleRegistryDraft::new(registry);
+        let mut roots = ModuleRoots::default();
         assert_eq!(
             vm.ensure_synthetic_module(&key, SyntheticModuleType::Text, &mut modules, &mut roots),
             Ok(())

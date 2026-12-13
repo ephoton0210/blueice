@@ -4,6 +4,9 @@
 lib.blueice.d.ts text eol=lf
 lib.blueice.manifest.json text eol=lf
 backend/core/engine/tests/fixtures/host_typings/** text eol=lf
+# Oracle fixtures are quoted verbatim (span text, line offsets) by tests, so a
+# Windows autocrlf checkout must not turn their newlines into CRLF.
+backend/bluets/tests/fixtures/** text eol=lf
 
 # K.3/K.13 diagnostic references record raw UTF-16 offsets from LF sources.
 # Pin both complete input corpora so Windows checkout cannot shift those spans

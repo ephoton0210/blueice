@@ -19,14 +19,112 @@
 //! `WrappedFunctionCreate`) cross at all; every other object is a
 //! `TypeError`.
 
-use super::realm_reentrancy::{register_active, resolve_active};
+use super::compilation_text_storage::NativeText;
+use super::eval_compilation_storage::{ParsedEvalInput, PreparedEvalCode};
+use super::realm_call_storage::{RealmCallInput, RealmCallRoots};
+#[cfg(any(test, coverage))]
+use super::realm_reentrancy::register_active;
+use super::realm_reentrancy::{
+    active_scheduling_scope, prepare_active_registration, resolve_active_entry, ActiveVmEntry,
+};
 use super::*;
+
+#[cfg(any(test, coverage))]
+#[path = "../../tests/fixtures/shadow_eval_storage.rs"]
+mod eval_storage_tests;
 
 #[cfg(any(test, coverage))]
 #[path = "../../tests/fixtures/shadow_realm_boundaries.rs"]
 mod boundary_tests;
 
+#[cfg(any(test, coverage))]
+#[path = "../../tests/fixtures/shadow_displaced_roots.rs"]
+mod displaced_root_tests;
+
+#[cfg(any(test, coverage))]
+#[path = "../../tests/fixtures/realm_alias_home.rs"]
+mod alias_home_tests;
+
+#[cfg(any(test, coverage))]
+#[path = "../../tests/fixtures/shadow_registry_storage.rs"]
+mod registry_storage_tests;
+
+#[cfg(any(test, coverage))]
+#[path = "../../tests/fixtures/shadow_argument_storage.rs"]
+mod argument_storage_tests;
+
+enum EvaluationCode<'a> {
+    #[cfg(any(test, coverage))]
+    Borrowed(&'a Bytecode),
+    Prepared(&'a PreparedEvalCode),
+}
+
+struct PreparedShadowTables {
+    records: promise_queue_storage::PreparedMap<ObjectId, ShadowRealmRecord>,
+    index: promise_queue_storage::PreparedMap<u64, ObjectId>,
+}
+impl EvaluationCode<'_> {
+    fn execute(&self, child: &mut Vm) -> Result<Value, RuntimeError> {
+        match self {
+            #[cfg(any(test, coverage))]
+            Self::Borrowed(code) => child.execute_script(code),
+            Self::Prepared(code) => child.execute_prepared_script(code),
+        }
+    }
+}
+
 impl Vm {
+    fn prepare_shadow_tables(
+        &mut self,
+        instance: ObjectId,
+        heap: u64,
+    ) -> Result<PreparedShadowTables, RuntimeError> {
+        let records = self
+            .shadow_realms
+            .prepare_set(&instance, self.host_scheduling.as_ref())?;
+        let index = self
+            .shadow_realm_by_heap
+            .prepare_set(&heap, self.host_scheduling.as_ref())?;
+        Ok(PreparedShadowTables { records, index })
+    }
+    fn publish_shadow_record(
+        &mut self,
+        prepared: PreparedShadowTables,
+        instance: ObjectId,
+        record: ShadowRealmRecord,
+    ) {
+        self.shadow_realms.commit(prepared.records);
+        self.shadow_realm_by_heap.commit(prepared.index);
+        let previous = self.shadow_realms.get(&instance).map(|old| old.heap);
+        self.shadow_realm_by_heap.set(record.heap, instance);
+        let heap = record.heap;
+        self.shadow_realms.set(instance, record);
+        if let Some(previous) = previous.filter(|previous| *previous != heap) {
+            if self.shadow_realm_by_heap.get(&previous) == Some(&instance) {
+                let replacement = self
+                    .shadow_realms
+                    .iter()
+                    .find_map(|(&id, record)| (record.heap == previous).then_some(id));
+                if let Some(id) = replacement {
+                    *self
+                        .shadow_realm_by_heap
+                        .get_mut(&previous)
+                        .expect("existing previous index") = id;
+                } else {
+                    self.shadow_realm_by_heap.remove(&previous);
+                }
+            }
+        }
+    }
+    fn collect_before_shadow_realm_entry(&mut self) -> Result<(), RuntimeError> {
+        if self.heap.document_heap_budget().is_some() {
+            // Collect the owner before borrowing its child. Once the child
+            // runs, its local collector cannot release dead ancestor storage.
+            self.collect_realm_garbage()?;
+        }
+        Ok(())
+    }
+
     pub(super) fn shadow_realm_constructor(
         &mut self,
         construct: bool,
@@ -36,6 +134,7 @@ impl Vm {
                 "Constructor ShadowRealm requires 'new'".into(),
             ));
         }
+        self.collect_before_shadow_realm_entry()?;
         let default = self.shadow_realm_prototype()?;
         let prototype = self.constructor_prototype(default)?;
         let mut child = Vm::new(self.config)
@@ -45,15 +144,11 @@ impl Vm {
         // choice for the same spec-mandated reason (`Symbol.for` is
         // agent-wide even though every Realm keeps its own globals).
         child.symbol_registry = Rc::clone(&self.symbol_registry);
-        let heap_tag = child.object_prototype.heap;
+        child.inherit_document_policy(self)?;
+        let record = ShadowRealmRecord::new(child)?;
         let instance = self.with_roots(|heap| heap.alloc_object(Some(prototype)))?;
-        self.shadow_realm_by_heap.insert(heap_tag, instance);
-        self.shadow_realms.insert(
-            instance,
-            ShadowRealmRecord {
-                vm: Rc::new(RefCell::new(child)),
-            },
-        );
+        let prepared = self.prepare_shadow_tables(instance, record.heap)?;
+        self.publish_shadow_record(prepared, instance, record);
         Ok(Value::Object(instance))
     }
 
@@ -65,10 +160,18 @@ impl Vm {
     /// `evaluate`/`importValue`/a wrapped-function call reached through the
     /// transported stand-in observes the identical realm -- same
     /// `globalThis`, same prior `evaluate` side effects -- as the original.
-    pub(super) fn adopt_shadow_realm(&mut self, instance: ObjectId, record: ShadowRealmRecord) {
-        let heap_tag = record.vm.borrow().object_prototype.heap;
-        self.shadow_realm_by_heap.insert(heap_tag, instance);
-        self.shadow_realms.insert(instance, record);
+    pub(super) fn adopt_shadow_realm(
+        &mut self,
+        instance: ObjectId,
+        mut record: ShadowRealmRecord,
+    ) -> Result<(), RuntimeError> {
+        let tables = self.prepare_shadow_tables(instance, record.heap)?;
+        let owner = record.owners.prepare_owner(self.host_scheduling.as_ref())?;
+        // A new table entry is an independent owner. Temporary traversal and
+        // call clones retain the same token and do not create new owners.
+        record.owner = record.owners.commit_owner(owner);
+        self.publish_shadow_record(tables, instance, record);
+        Ok(())
     }
 
     /// The live record for `instance`, if this `Vm` has one -- for
@@ -123,23 +226,41 @@ impl Vm {
 
     /// `ShadowRealm.prototype.evaluate` (`PerformShadowRealmEval`). Runs
     /// `source_text` as a classic Script in this instance's own realm and
-    /// returns `GetWrappedValue(callerRealm, result)`. Any abrupt
+    /// returns `GetWrappedValue(callerRealm, result)`. Any catchable abrupt
     /// completion -- a parse failure, a thrown value, or an unsettled
     /// promise job's own rejection -- becomes an opaque, message-less
     /// `TypeError` in the *caller's* realm (`CreateTypeErrorCopy`): the
     /// proposal deliberately does not leak another realm's error identity
-    /// or message across the boundary.
+    /// or message across the boundary. Fatal host aborts retain their identity.
     pub(super) fn shadow_realm_evaluate(
         &mut self,
         this: Value,
-        source_text: Value,
+        source_text: &Value,
     ) -> Result<Value, RuntimeError> {
+        self.synchronize_scheduling_usage()?;
+        self.collect_before_shadow_realm_entry()?;
         let this_id = self.require_shadow_realm(&this, "evaluate")?;
         let Value::String(source_text) = source_text else {
             return Err(RuntimeError::TypeError(
                 "ShadowRealm.prototype.evaluate requires a string".into(),
             ));
         };
+        let record = self
+            .shadow_realms
+            .get(&this_id)
+            .cloned()
+            .expect("require_shadow_realm confirmed this_id names a live ShadowRealm record");
+        let target_scope = match record.vm.try_borrow() {
+            Ok(child) => child.host_scheduling.as_ref().map(SchedulingScope::child),
+            Err(_) => active_scheduling_scope(record.heap),
+        };
+        if let (Some(caller), Some(target)) = (&self.host_scheduling, &target_scope) {
+            if !caller.same_document(target) {
+                return Err(target.fail());
+            }
+        }
+        let scope =
+            target_scope.or_else(|| self.host_scheduling.as_ref().map(SchedulingScope::child));
         // Parsing happens before an eval execution context is ever pushed:
         // a `HostEnsureCanCompileStrings`/`ParseText` failure throws a real
         // `SyntaxError` directly, distinct from the opaque `TypeError`
@@ -149,27 +270,23 @@ impl Vm {
         // ordinarily `self`, or (through `Test262`'s own foreign-call
         // membrane) another realm's `Vm` when `evaluate` was reached via a
         // cross-realm facade, with no extra work required here.
-        let source_text = crate::source_encoding::encode(&source_text);
-        let program = crate::parser::parse_encoded(&source_text)
-            .map_err(|error| RuntimeError::SyntaxError(error.message))?;
-        let code = crate::compile(&program)
-            .map_err(|error| RuntimeError::SyntaxError(error.to_string()))?;
+        let text = NativeText::encoded(source_text, scope.as_ref())?;
+        let program = ParsedEvalInput::parse_script(&text, scope.as_ref())?;
+        drop(text);
+        let mut code = program.compile_with(scope.as_ref(), crate::compile)?;
         // `this_id` names a live record (checked above), so this record is
         // always present; it may still be a *shared* one -- see
         // `ShadowRealmRecord`'s own doc comment -- if it was ever
         // transported into another realm.
-        let record = self
-            .shadow_realms
-            .get(&this_id)
-            .cloned()
-            .expect("require_shadow_realm confirmed this_id names a live ShadowRealm record");
         return match record.vm.try_borrow_mut() {
             Ok(mut child) => {
-                let child_guard = register_active(&mut child);
-                let outcome = Self::run_evaluate(self, &mut child, &code, false);
+                let child_registration = prepare_active_registration(&mut child, scope.as_ref())?;
+                let child_guard = child_registration.publish(&mut child)?;
+                let outcome = Self::run_prepared_evaluate(self, &mut child, &mut code, false);
                 drop(child_guard);
                 match outcome {
                     Ok(value) => self.shadow_wrap_into(&mut child, value),
+                    Err(error) if !error.is_catchable() => Err(error),
                     Err(_) => Err(RuntimeError::TypeError(String::new())),
                 }
             }
@@ -186,17 +303,37 @@ impl Vm {
                     .iter()
                     .find(|&(_, &id)| id == this_id)
                     .map(|(&tag, _)| tag);
-                let ptr = self.resolve_shadow_ancestor(heap_tag)?;
-                // SAFETY: see `ACTIVE`'s documentation and the identical
-                // reasoning in `shadow_call_wrapped`.
-                let record_vm = unsafe { &mut *ptr };
-                let outcome = Self::run_evaluate(self, record_vm, &code, true);
-                match outcome {
-                    Ok(value) => self.shadow_wrap_into(record_vm, value),
-                    Err(_) => Err(RuntimeError::TypeError(String::new())),
-                }
+                let entry = self.resolve_shadow_ancestor(heap_tag)?;
+                entry.with(|record_vm| {
+                    let outcome = Self::run_prepared_evaluate(self, record_vm, &mut code, true);
+                    match outcome {
+                        Ok(value) => self.shadow_wrap_into(record_vm, value),
+                        Err(error) if !error.is_catchable() => Err(error),
+                        Err(_) => Err(RuntimeError::TypeError(String::new())),
+                    }
+                })
             }
         };
+    }
+
+    fn run_prepared_evaluate(
+        caller: &mut Vm,
+        child: &mut Vm,
+        code: &mut PreparedEvalCode,
+        reentrant: bool,
+    ) -> Result<Value, RuntimeError> {
+        child.synchronize_scheduling_usage()?;
+        // Related bounded realms share one account. A neutral caller attaches
+        // to the child's account; a neutral child retains its caller's lease.
+        // Foreign-document refusal precedes lexical reset or frame suspension.
+        if let Some(scope) = child
+            .host_scheduling
+            .as_ref()
+            .or(caller.host_scheduling.as_ref())
+        {
+            code.attach(scope)?;
+        }
+        Self::run_evaluation_code(caller, child, EvaluationCode::Prepared(code), reentrant)
     }
 
     /// Runs a parsed/compiled `evaluate` body in `child` (registering
@@ -205,16 +342,37 @@ impl Vm {
     /// shared inner step both of `shadow_realm_evaluate`'s two paths (child
     /// freshly checked out vs. already active further up this call chain)
     /// need identically.
+    #[cfg(any(test, coverage))]
     fn run_evaluate(
         caller: &mut Vm,
         child: &mut Vm,
         code: &Bytecode,
         reentrant: bool,
     ) -> Result<Value, RuntimeError> {
+        Self::run_evaluation_code(caller, child, EvaluationCode::Borrowed(code), reentrant)
+    }
+    fn run_evaluation_code(
+        caller: &mut Vm,
+        child: &mut Vm,
+        code: EvaluationCode<'_>,
+        reentrant: bool,
+    ) -> Result<Value, RuntimeError> {
+        // Reentrant setup temporarily hides the ancestor's call depth, even
+        // when its caller is neutral. Its document job still owns kept targets.
+        let _checkpoint_deferral = if reentrant {
+            child
+                .host_scheduling
+                .as_ref()
+                .map(SchedulingScope::defer_checkpoint)
+                .transpose()?
+        } else {
+            None
+        };
+        let registration = prepare_active_registration(caller, child.host_scheduling.as_ref())?;
         if !reentrant {
+            let _guard = registration.publish(caller)?;
             child.reset_lexical_global_bindings();
-            let _guard = register_active(caller);
-            let value = child.execute_script(code)?;
+            let value = code.execute(child)?;
             child.run_promise_jobs()?;
             // Metadata traps execute after this function returns. Retain the
             // evaluation's completion root and remaining instruction budget.
@@ -223,40 +381,43 @@ impl Vm {
         // evaluate may reenter an ancestor realm that is still executing a
         // wrapped function. Its fresh script context must not erase that
         // function's bindings, operand stack, or dynamic eval environments.
-        let lexical_bindings = {
-            let names = child
-                .global_bindings
-                .iter()
-                .filter(|(_, binding)| !binding.property)
-                .map(|(name, _)| name.clone())
-                .collect::<Vec<_>>();
-            names
-                .into_iter()
-                .map(|name| {
-                    let binding = child
-                        .global_bindings
-                        .remove(&name)
-                        .expect("the suspended lexical binding is still installed");
-                    (name, binding)
-                })
-                .collect::<HashMap<_, _>>()
-        };
+        let lexical_bindings = child.suspend_lexical_global_bindings()?;
         let execution = child.suspend_module_execution();
-        let mut roots = child.root_suspended_module_execution(&execution);
+        let mut roots = match child.root_suspended_module_execution(&execution) {
+            Ok(roots) => roots,
+            Err(error) => {
+                child.restore_module_execution(execution);
+                lexical_bindings.restore(child);
+                return Err(error);
+            }
+        };
+        // Stage roots for fields outside the common frame before taking any
+        // of them. Registration/admission failure must leave all owners intact.
+        let extra_roots = Self::append_registered_frame_roots(
+            &mut roots,
+            &mut child.heap,
+            child.host_scheduling.as_ref(),
+            child
+                .parameter_eval_env
+                .into_iter()
+                .chain(child.kept_weak_objects.iter().copied()),
+        );
+        if let Err(error) = extra_roots {
+            child.release_module_roots_from(&mut roots, 0);
+            child.restore_module_execution(execution);
+            lexical_bindings.restore(child);
+            return Err(error);
+        }
         let call_depth = std::mem::replace(&mut child.call_depth, 0);
         let parameter_eval_env = child.parameter_eval_env.take();
-        if let Some(env) = parameter_eval_env {
-            roots.push(child.root_new_object(env));
-        }
-        // Script cleanup clears these even when an ancestor call is still
-        // active. Keep weak targets alive for the complete outer job.
+        // Script cleanup clears these even when an ancestor call is active.
         let call_stack = std::mem::take(&mut child.call_stack);
-        let kept_weak_objects = std::mem::take(&mut child.kept_weak_objects);
-        roots.extend(
-            kept_weak_objects
-                .iter()
-                .map(|id| child.root_new_object(*id)),
-        );
+        // Document evaluations share the surrounding kept-target set. Taking
+        // it would discard inner targets when the outer context is restored.
+        let kept_weak_objects = child
+            .host_scheduling
+            .is_none()
+            .then(|| std::mem::take(&mut child.kept_weak_objects));
         let inherited_with_depth = std::mem::replace(&mut child.inherited_with_depth, 0);
         // GetShadowRealmContext ( shadowRealmRecord, strictEval ): "Let
         // lexEnv be NewDeclarativeEnvironment(shadowRealmRecord.[[GlobalEnv]])."
@@ -279,22 +440,24 @@ impl Vm {
         // `globalThis` properties across calls exactly as `execute_script`
         // already provides.
         let outcome = (|| {
+            let _guard = registration.publish(caller)?;
             child.reset_lexical_global_bindings();
-            let _guard = register_active(caller);
-            let value = child.execute_script(code)?;
+            let value = code.execute(child)?;
             // Promise reactions belong to this evaluation context too.
             child.run_promise_jobs()?;
             Ok(value)
         })();
         child.reset_lexical_global_bindings();
-        child.global_bindings.extend(lexical_bindings);
+        lexical_bindings.restore(child);
         if let Some(root) = child.result_root.take() {
             child.release_root(root);
         }
         child.restore_module_execution(execution);
         child.call_depth = call_depth;
         child.call_stack = call_stack;
-        child.kept_weak_objects = kept_weak_objects;
+        if let Some(kept) = kept_weak_objects {
+            child.kept_weak_objects = kept;
+        }
         child.parameter_eval_env = parameter_eval_env;
         child.inherited_with_depth = inherited_with_depth;
         for root in roots {
@@ -317,6 +480,8 @@ impl Vm {
         specifier: Value,
         export_name: Value,
     ) -> Result<Value, RuntimeError> {
+        self.synchronize_scheduling_usage()?;
+        self.collect_before_shadow_realm_entry()?;
         let this_id = self.require_shadow_realm(&this, "importValue")?;
         // ToString happens in the caller's own realm and propagates
         // directly (not as a promise rejection) -- it runs before
@@ -330,6 +495,18 @@ impl Vm {
             return Err(RuntimeError::TypeError(
                 "ShadowRealm.prototype.importValue requires exportName to be a string".into(),
             ));
+        };
+        let mut inherited_module = Some(self.prepare_active_module_name_copy()?);
+        let inherited_registry = match self
+            .module_registry
+            .for_shadow_realm(self.host_scheduling.as_ref())
+        {
+            Ok(registry) => registry,
+            Err(error) => {
+                drop(inherited_module);
+                self.reconcile_scheduling_ownership();
+                return Err(error);
+            }
         };
         let promise_constructor = self.global("Promise")?;
         let PromiseCapability {
@@ -351,26 +528,31 @@ impl Vm {
         let outcome: Result<Value, RuntimeError> = match record.vm.try_borrow_mut() {
             Ok(mut child) => {
                 let inner: Result<Value, RuntimeError> = (|| {
+                    if let Some(scope) = child.host_scheduling.as_ref() {
+                        self.attach_module_sources(scope)?;
+                    }
                     // A ShadowRealm has its own module graph and heap, but
-                    // shares its agent's host module loader.  Copy every
-                    // source registry the host supplied, not only eagerly
-                    // compiled bytecode: Test262 deliberately keeps some
-                    // valid `importValue` fixtures as lazy dynamic sources.
-                    // Do not copy module_graph/source-object caches; their
-                    // ObjectIds belong to the caller heap.
-                    child.module_registry = self.module_registry.clone();
+                    // shares immutable host source and compiled snapshots.
+                    // Only object-valued synthetic records need filtering;
+                    // graph/source-object caches contain caller ObjectIds.
+                    if let Some(scope) = &child.host_scheduling {
+                        inherited_registry.attach(scope)?;
+                    }
+                    child.module_registry = inherited_registry;
                     // A synthetic module the caller already built (JSON, bytes)
                     // carries a value living in the *caller's* heap; the child
                     // rebuilds its own from the host sources copied below.
-                    child.module_registry.retain(|_, code| {
-                        !matches!(code.synthetic_default_export, Some(Value::Object(_)))
-                    });
                     child.dynamic_module_sources = self.dynamic_module_sources.clone();
                     child.json_module_sources = self.json_module_sources.clone();
                     child.text_module_sources = self.text_module_sources.clone();
                     child.bytes_module_sources = self.bytes_module_sources.clone();
                     child.module_source_registry = self.module_source_registry.clone();
-                    child.active_module_name = self.active_module_name.clone();
+                    child.active_module_name = inherited_module
+                        .take()
+                        .expect("the import transfers its referrer once")
+                        .into_name();
+                    self.reconcile_scheduling_ownership();
+                    child.synchronize_scheduling_usage()?;
                     child.remaining_instructions = child.config.instruction_budget;
                     let promise_value = child.dynamic_import(
                         Value::String(specifier.clone()),
@@ -417,6 +599,8 @@ impl Vm {
                 "this ShadowRealm is already mid-call".into(),
             )),
         };
+        drop(inherited_module);
+        self.reconcile_scheduling_ownership();
         let settled = match outcome {
             Ok(value) => self.call_native(resolve, Value::Undefined, vec![value], false),
             Err(_) => self
@@ -439,17 +623,27 @@ impl Vm {
         this_arg: Value,
         args: Vec<Value>,
         construct: bool,
+        entry: execution_payload::CallEntryCharge,
     ) -> Result<Value, RuntimeError> {
+        self.synchronize_scheduling_usage()?;
+        self.collect_before_shadow_realm_entry()?;
         if construct {
             return Err(RuntimeError::TypeError(
                 "a ShadowRealm wrapped function has no [[Construct]]".into(),
             ));
         }
+        let input = RealmCallInput {
+            callee: Value::Object(wrapper),
+            receiver: this_arg,
+            arguments: args,
+            entry,
+        };
         let ShadowWrappedFunction {
             home_heap, target, ..
-        } = *self
+        } = self
             .shadow_wrapped_functions
             .get(&wrapper)
+            .cloned()
             .expect("dispatch_call only routes here for a registered wrapper");
         // The common case: `self` directly holds a (possibly shared, if it
         // was ever transported through Test262's own membrane -- see
@@ -469,8 +663,10 @@ impl Vm {
                     // chain that loops back through it (reaching it only
                     // through `ACTIVE`, below) finds it there instead of
                     // trying to borrow it a second time.
-                    let child_guard = register_active(&mut other);
-                    let result = self.shadow_call_across(&mut other, target, this_arg, args);
+                    let child_registration =
+                        prepare_active_registration(&mut other, self.host_scheduling.as_ref())?;
+                    let child_guard = child_registration.publish(&mut other)?;
+                    let result = self.shadow_call_across(&mut other, target, input);
                     drop(child_guard);
                     return result;
                 }
@@ -484,19 +680,23 @@ impl Vm {
                 }
             };
         }
-        // Otherwise this facade points to a realm not directly reachable
-        // from `self`'s own map: either an ancestor `Vm` that is not
-        // itself a `ShadowRealm` child (e.g. the embedder's own top-level
-        // `Vm`), or -- per the fallback above -- one that is, but is
-        // already checked out further up this very call stack. Either way
-        // it is reachable only through `ACTIVE` (see its own documentation
-        // for why that is sound here).
-        let ptr = self.resolve_shadow_ancestor(Some(home_heap))?;
-        // SAFETY: `ptr` is only present in `ACTIVE` for the dynamic extent
-        // of a suspended ancestor call. The shared resolver rejects `self`
-        // before this reborrow, so the two mutable references do not overlap.
-        let other = unsafe { &mut *ptr };
-        self.shadow_call_across(other, target, this_arg, args)
+        // A short alias need not activate the callable's original owner.
+        // Its weak handle preserves allocation credit without keeping a VM alive.
+        let home = self.shadow_wrapped_functions[&wrapper].home.clone();
+        if let Some(home) = home.and_then(|home| home.upgrade()) {
+            if let Ok(mut other) = home.try_borrow_mut() {
+                let registration =
+                    prepare_active_registration(&mut other, self.host_scheduling.as_ref())?;
+                let guard = registration.publish(&mut other)?;
+                let result = self.shadow_call_across(&mut other, target, input);
+                drop(guard);
+                return result;
+            }
+        }
+        // The home realm is only reachable through an active ancestor call; a
+        // missing one is this boundary's own catchable error.
+        let entry = self.resolve_shadow_ancestor(Some(home_heap))?;
+        entry.with(|other| self.shadow_call_across(other, target, input))
     }
 
     /// Validate the active ancestor before either reentrant boundary reborrows
@@ -504,67 +704,86 @@ impl Vm {
     pub(super) fn resolve_shadow_ancestor(
         &self,
         heap_tag: Option<u64>,
-    ) -> Result<*mut Vm, RuntimeError> {
-        let Some(ptr) = heap_tag.and_then(resolve_active) else {
-            return Err(RuntimeError::TypeError(
+    ) -> Result<ActiveVmEntry, RuntimeError> {
+        let unavailable = || {
+            RuntimeError::TypeError(
                 "the ShadowRealm this function belongs to is no longer reachable".into(),
-            ));
+            )
         };
-        if std::ptr::eq(ptr as *const Vm, self as *const Vm) {
-            // A value that somehow crossed all the way back to its own
-            // origin realm within one call chain. Calling through would
-            // alias `self` with itself; refuse rather than risk it.
+        let Some(tag) = heap_tag else {
+            return Err(unavailable());
+        };
+        if tag == self.object_prototype.heap && realm_reentrancy::is_active(tag) {
             return Err(RuntimeError::TypeError(
                 "a ShadowRealm boundary cannot resolve to itself".into(),
             ));
         }
-        Ok(ptr)
+        // An absent ancestor is this boundary's own catchable error; leave the
+        // generic entry failure for a live ancestor that cannot be borrowed.
+        if !realm_reentrancy::is_active(tag) {
+            return Err(unavailable());
+        }
+        resolve_active_entry(self.object_prototype.heap, tag)?.ok_or_else(unavailable)
     }
 
     /// `OrdinaryWrappedFunctionCall`: wraps `this`/each argument *into*
     /// `other`'s realm (`GetWrappedValue(targetRealm, _)`), invokes the
-    /// target there, then wraps the result (or a fresh `TypeError` on any
-    /// abrupt completion) back into `self`'s realm
+    /// target there, then wraps the result (or a fresh `TypeError` for a
+    /// catchable target exception) back into `self`'s realm
     /// (`GetWrappedValue(callerRealm, _)`).
     fn shadow_call_across(
         &mut self,
         other: &mut Vm,
         target: ObjectId,
-        this_arg: Value,
-        args: Vec<Value>,
+        mut input: RealmCallInput,
     ) -> Result<Value, RuntimeError> {
-        let _guard = register_active(self);
-        // Each facade is a fresh object of `other`'s heap that nothing there
-        // references yet, and building the next one allocates (and may
-        // collect) in that same heap: keep every finished facade on `other`'s
-        // operand stack, a GC root, until the call has pushed its own frame.
-        let base = other.stack.len();
-        let wrapped = (|| {
-            let wrapped_this = other.shadow_wrap_into(&mut *self, this_arg)?;
-            other.stack.push(wrapped_this.clone());
-            let mut wrapped_args = Vec::with_capacity(args.len());
-            for arg in args {
-                let wrapped_arg = other.shadow_wrap_into(&mut *self, arg)?;
-                other.stack.push(wrapped_arg.clone());
-                wrapped_args.push(wrapped_arg);
-            }
-            Ok::<_, RuntimeError>((wrapped_this, wrapped_args))
-        })();
-        let result = match wrapped {
-            Ok((wrapped_this, wrapped_args)) => {
+        let owner = self.realm_call_native_owner(other)?;
+        input.entry.retain_native(
+            self,
+            &input.callee,
+            &input.receiver,
+            &input.arguments,
+            owner.as_ref(),
+        )?;
+        let source_roots = RealmCallRoots::new(input.objects().count(), owner.as_ref())?;
+        input
+            .objects()
+            .try_for_each(|id| source_roots.push(&self.heap, id))?;
+        let target_owner = other.realm_call_native_owner(self)?;
+        let count = 1
+            + input.receiver.object_id().is_some() as usize
+            + input.arguments.iter().filter_map(Value::object_id).count();
+        let target_roots = RealmCallRoots::new(count, target_owner.as_ref())?;
+        target_roots.push(&other.heap, target)?;
+        let registration = prepare_active_registration(self, other.host_scheduling.as_ref())?;
+        let _guard = registration.publish(self)?;
+        // Guest metadata getters can collect in either heap. Original IDs
+        // remain rooted in the source; completed facades get destination IDs.
+        // Primitive buffers move in place in the incoming allocation.
+        let result = self.with_realm_call_roots(source_roots, |source| {
+            other.with_realm_call_roots(target_roots.clone(), |other| {
+                input.receiver = other.shadow_wrap_into(source, input.receiver)?;
+                if let Some(id) = input.receiver.object_id() {
+                    target_roots.push(&other.heap, id)?;
+                }
+                for slot in &mut input.arguments {
+                    let value = std::mem::replace(slot, Value::Undefined);
+                    *slot = other.shadow_wrap_into(source, value)?;
+                    if let Some(id) = slot.object_id() {
+                        target_roots.push(&other.heap, id)?;
+                    }
+                }
                 other.remaining_instructions = other.config.instruction_budget;
-                let result =
-                    other.call_native(Value::Object(target), wrapped_this, wrapped_args, false);
-                other.stack.truncate(base);
-                result
-            }
-            Err(error) => {
-                other.stack.truncate(base);
-                return Err(error);
-            }
-        };
+                // Keep conversion errors distinct from target exceptions.
+                Ok(input.invoke(other, target, false))
+            })
+        })?;
+        if let Some(owner) = &owner {
+            owner.reserve_peer(0)?;
+        }
         match result {
             Ok(value) => self.shadow_wrap_into(other, value),
+            Err(error) if !error.is_catchable() => Err(error),
             Err(_) => Err(RuntimeError::TypeError(String::new())),
         }
     }
@@ -595,43 +814,55 @@ impl Vm {
     ) -> Result<Value, RuntimeError> {
         // `target` may otherwise be an unstored expression completion value
         // with nothing else in `source`'s own reachability graph keeping it
-        // alive; root it there for as long as this facade (leaked for the
-        // Vm's lifetime, like every other cross-realm record here and in
-        // `test262.rs`) can still reach it.
-        let target_root = source.heap.root(target)?;
+        // alive until the facade is collected. Its admitted pin remains in the
+        // home heap until safepoint cleanup observes no external handles; dropping
+        // a handle needs no allocation or borrow of an active ancestor.
+        let target_root = source.heap.realm_root(target)?;
         let outcome = (|| {
-            let function_prototype = self.function_prototype()?;
-            let wrapper = self.with_roots(|heap| {
-                heap.alloc_native_function(
-                    NativeFunction::ShadowRealmWrappedFunction,
-                    "",
-                    function_prototype,
-                )
-            })?;
-            self.stack.push(Value::Object(wrapper));
-            let copied = self.copy_name_and_length(source, wrapper, target);
-            self.stack.pop();
-            // Metadata getters must not expose their original exception
-            // across the boundary. The root transfers to the wrapper record
-            // only after every descriptor has been copied successfully.
-            copied.map_err(|_| {
-                RuntimeError::TypeError("could not wrap this function across a ShadowRealm".into())
-            })?;
-            self.shadow_wrapped_functions.insert(
-                wrapper,
-                ShadowWrappedFunction {
-                    home_heap: target.heap,
-                    target,
-                    _target_root: target_root,
-                },
-            );
-            Ok(Value::Object(wrapper))
+            let owner = self.realm_call_native_owner(source)?;
+            let roots = RealmCallRoots::new(1, owner.as_ref())?;
+            self.with_realm_call_roots(roots.clone(), |vm| {
+                let function_prototype = vm.function_prototype()?;
+                let wrapper = vm.with_roots(|heap| {
+                    heap.alloc_native_function(
+                        NativeFunction::ShadowRealmWrappedFunction,
+                        "",
+                        function_prototype,
+                    )
+                })?;
+                roots.push(&vm.heap, wrapper)?;
+                let copied = vm.copy_name_and_length(source, wrapper, target);
+                // Metadata getters must not expose their original exception
+                // across the boundary. The root transfers to the wrapper record
+                // only after every descriptor has been copied successfully.
+                copied.map_err(|error| {
+                    if error.is_catchable() {
+                        RuntimeError::TypeError(
+                            "could not wrap this function across a ShadowRealm".into(),
+                        )
+                    } else {
+                        error
+                    }
+                })?;
+                let prepared = vm
+                    .shadow_wrapped_functions
+                    .prepare_insert(vm.host_scheduling.as_ref())?;
+                vm.shadow_wrapped_functions.commit(prepared);
+                vm.shadow_wrapped_functions.insert(
+                    wrapper,
+                    ShadowWrappedFunction {
+                        home_heap: target.heap,
+                        target,
+                        target_root: target_root.clone(),
+                        home: source.realm_home.clone(),
+                    },
+                );
+                Ok(Value::Object(wrapper))
+            })
         })();
         if outcome.is_err() {
-            source
-                .heap
-                .unroot(target_root)
-                .expect("failed wrapper construction still owns its target root");
+            drop(target_root);
+            source.heap.release_realm_roots();
         }
         outcome
     }

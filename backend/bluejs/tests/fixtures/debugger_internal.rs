@@ -370,7 +370,11 @@ fn nested_module_object_throws_preserve_identity_and_root_failure_cleans_both_fr
         } else {
             assert_eq!(error, RuntimeError::Thrown(Value::Object(object)));
             assert_eq!(
-                vm.linked_record(entry).unwrap().error,
+                vm.linked_record(entry)
+                    .unwrap()
+                    .error
+                    .as_ref()
+                    .map(|error| error.value.clone()),
                 Some(Value::Object(object))
             );
         }
@@ -807,6 +811,7 @@ fn paused_root_previews_lossless_primitives_and_rejects_wrong_targets() {
             frame.bytecode_offset,
             active_entry(frame, &program, name),
         )
+        .map(|inspection| inspection.as_ref().clone())
     };
     assert_eq!(read("flag").unwrap(), VmDebuggerValuePreview::Bool(true));
     assert_eq!(read("empty").unwrap(), VmDebuggerValuePreview::Null);
@@ -859,10 +864,14 @@ fn paused_root_previews_lossless_primitives_and_rejects_wrong_targets() {
     ] {
         assert!(vm
             .debugger_value_preview(serial, index, unit, offset, entry)
+            .map(|inspection| inspection.as_ref().clone())
             .is_err());
     }
     vm.resume_debugger_execution().unwrap();
-    assert!(vm.debugger_value_preview(None, 0, 0, halt, flag).is_err());
+    assert!(vm
+        .debugger_value_preview(None, 0, 0, halt, flag)
+        .map(|inspection| inspection.as_ref().clone())
+        .is_err());
 }
 
 #[cfg_attr(test, test)]
@@ -913,6 +922,7 @@ fn paused_nested_preview_reads_cell_backed_capture_without_running_child() {
                     frame.bytecode_offset,
                     *entry,
                 )
+                .map(|inspection| inspection.as_ref().clone())
                 .unwrap(),
             );
             break;
@@ -955,7 +965,8 @@ fn paused_intermediate_preview_reads_only_its_retained_frame() {
             frame.code_unit_ordinal,
             frame.bytecode_offset,
             marker,
-        ),
+        )
+        .map(|inspection| inspection.as_ref().clone()),
         Ok(VmDebuggerValuePreview::NumberBits(73.0_f64.to_bits()))
     );
     assert!(vm
@@ -966,6 +977,7 @@ fn paused_intermediate_preview_reads_only_its_retained_frame() {
             frame.bytecode_offset,
             marker,
         )
+        .map(|inspection| inspection.as_ref().clone())
         .is_err());
 }
 
@@ -984,7 +996,7 @@ fn classic_stack_refuses_an_intermediate_from_another_program_generation() {
         .as_mut()
         .expect("the direct middle call retains an intermediate frame")
         .code
-        .debugger_program_generation = Some(foreign_generation);
+        .set_generation_for_test(Some(foreign_generation));
     assert!(matches!(
         vm.debugger_stack_snapshot(Some(1), 3, 256),
         Err(RuntimeError::Unsupported(
@@ -995,7 +1007,7 @@ fn classic_stack_refuses_an_intermediate_from_another_program_generation() {
         .as_mut()
         .unwrap()
         .code
-        .debugger_program_generation = None;
+        .set_generation_for_test(None);
     assert!(matches!(
         vm.debugger_stack_snapshot(Some(1), 3, 256),
         Err(RuntimeError::Unsupported(
@@ -1189,13 +1201,16 @@ fn paused_module_root_preview_reads_retained_module_binding() {
             .iter()
             .find(|entry| entry.slot_ordinal == slot)
         {
-            if let Ok(value) = vm.debugger_value_preview(
-                None,
-                0,
-                frame.code_unit_ordinal,
-                frame.bytecode_offset,
-                *entry,
-            ) {
+            if let Ok(value) = vm
+                .debugger_value_preview(
+                    None,
+                    0,
+                    frame.code_unit_ordinal,
+                    frame.bytecode_offset,
+                    *entry,
+                )
+                .map(|inspection| inspection.as_ref().clone())
+            {
                 preview = Some(value);
                 break;
             }
@@ -1224,6 +1239,7 @@ fn preview_root_binding(
         frame.bytecode_offset,
         active_entry(frame, program, name),
     )
+    .map(|inspection| inspection.as_ref().clone())
 }
 
 #[cfg_attr(test, test)]
@@ -1332,7 +1348,9 @@ fn pauses_a_direct_inner_call_without_consuming_its_parent_call_site() {
         .unwrap();
     let child = vm.debugger_nested_continuation.as_ref().unwrap();
     assert_eq!(child.execution.arguments[0].object_id(), Some(kept));
-    assert!(vm.debugger_continuation_references().contains(&kept));
+    let mut traced = false;
+    vm.visit_debugger_continuation_references(&mut |id| traced |= id == kept);
+    assert!(traced);
     let parent = vm.debugger_continuation.as_ref().unwrap();
     assert_eq!(
         parent.code.instruction(parent.pc).unwrap().opcode,
@@ -1735,8 +1753,8 @@ fn synchronous_debugger_exit_validation_preserves_return_pause_and_error_contrac
             completed(Ok(InterpreterExit::Yield {
                 value: Value::Undefined,
                 pc: 0,
-                iterators: Vec::new(),
-                handlers: Vec::new()
+                iterators: Vec::new().into(),
+                handlers: Vec::new().into()
             })),
             Err(yield_error)
         );
@@ -1755,7 +1773,7 @@ fn synchronous_debugger_exit_validation_preserves_return_pause_and_error_contrac
             completed(Ok(InterpreterExit::Await {
                 promise,
                 pc: 7,
-                handlers: Vec::new()
+                handlers: Vec::new().into()
             })),
             Err(await_error)
         );
@@ -1763,8 +1781,8 @@ fn synchronous_debugger_exit_validation_preserves_return_pause_and_error_contrac
             DebuggerInterpreterExit::classify(
                 Ok(InterpreterExit::Suspend {
                     pc: 9,
-                    iterators: Vec::new(),
-                    handlers: Vec::new()
+                    iterators: Vec::new().into(),
+                    handlers: Vec::new().into()
                 }),
                 frame
             ),
@@ -1772,6 +1790,107 @@ fn synchronous_debugger_exit_validation_preserves_return_pause_and_error_contrac
         ));
     }
     vm.heap.unroot(root).unwrap();
+}
+
+#[cfg_attr(test, test)]
+fn uninstalled_root_pause_refuses_inspection_and_still_resumes() {
+    let program = code("let answer = 41; answer + 1;");
+    let offset = non_entry_root_offset(&program);
+    let mut vm = Vm::default();
+    assert_eq!(
+        vm.execute_script_until_debugger_pause(&program, offset),
+        Ok(VmDebuggerExecutionState::Paused {
+            bytecode_offset: offset
+        })
+    );
+    assert_eq!(
+        vm.debugger_stack_snapshot(None, 1, 256),
+        Err(RuntimeError::Unsupported(
+            "debugger-paused program has no installed generation"
+        ))
+    );
+    assert_eq!(
+        vm.resume_debugger_execution(),
+        Ok(VmDebuggerExecutionState::Completed)
+    );
+    assert_eq!(vm.execute_script(&code("21 + 21")), Ok(Value::Number(42.0)));
+}
+#[cfg_attr(test, test)]
+fn nested_uncaptured_slot_preview_preserves_tdz_without_resuming() {
+    let program = installed_script("function inner() { let local = 19; return local; } inner();");
+    let child = program.child_code_units().next().unwrap();
+    let slot = child
+        .bindings
+        .iter()
+        .position(|b| b.name == "local")
+        .unwrap() as u32;
+    let mut vm = Vm::default();
+    let VmDebuggerNestedExecutionState::Paused { frame_serial, .. } = vm
+        .execute_script_until_nested_debugger_pause(&program, 1, 0)
+        .unwrap()
+    else {
+        panic!("the real child must pause")
+    };
+    let mut saw_tdz = false;
+    let mut saw_value = false;
+    for _ in 0..64 {
+        let frame = vm
+            .debugger_stack_snapshot(Some(frame_serial), 2, 256)
+            .unwrap()
+            .frames[0]
+            .clone();
+        if let Some(entry) = frame
+            .scope_entries
+            .iter()
+            .find(|entry| entry.slot_ordinal == slot)
+        {
+            assert!(!vm
+                .debugger_nested_continuation
+                .as_ref()
+                .unwrap()
+                .execution
+                .cells
+                .contains_key(&(slot as usize)));
+            let before = frame.bytecode_offset;
+            match vm
+                .debugger_value_preview(
+                    Some(frame_serial),
+                    0,
+                    frame.code_unit_ordinal,
+                    before,
+                    *entry,
+                )
+                .map(|inspection| inspection.as_ref().clone())
+            {
+                Err(RuntimeError::Unsupported("debugger value binding is uninitialized")) => {
+                    saw_tdz = true
+                }
+                Ok(VmDebuggerValuePreview::NumberBits(bits)) if bits == 19.0_f64.to_bits() => {
+                    saw_value = true;
+                    break;
+                }
+                outcome => panic!("unexpected real lexical preview: {outcome:?}"),
+            }
+            assert_eq!(
+                vm.debugger_stack_snapshot(Some(frame_serial), 2, 256)
+                    .unwrap()
+                    .frames[0]
+                    .bytecode_offset,
+                before
+            );
+        }
+        vm.step_debugger_nested_instruction(frame_serial).unwrap();
+    }
+    assert!(
+        saw_tdz && saw_value,
+        "observe TDZ followed by the initialized uncaptured slot"
+    );
+    assert!(matches!(
+        vm.resume_debugger_nested_execution(frame_serial),
+        Ok(VmDebuggerNestedExecutionState::FrameReturned { .. })
+    ));
+    vm.resume_debugger_execution().unwrap();
+    assert_eq!(vm.execute_script(&code("21+21")), Ok(Value::Number(42.0)));
 }
 
 impl crate::Vm {
@@ -1799,6 +1918,8 @@ impl crate::Vm {
         stack_snapshot_excludes_inactive_scopes_and_never_evaluates_a_getter();
         paused_root_previews_lossless_primitives_and_rejects_wrong_targets();
         paused_nested_preview_reads_cell_backed_capture_without_running_child();
+        uninstalled_root_pause_refuses_inspection_and_still_resumes();
+        nested_uncaptured_slot_preview_preserves_tdz_without_resuming();
         paused_intermediate_preview_reads_only_its_retained_frame();
         paused_module_root_preview_reads_retained_module_binding();
         paused_preview_copies_plain_records_and_sparse_arrays_without_handles();

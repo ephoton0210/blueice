@@ -96,8 +96,88 @@ impl Vm {
         };
         let first = native::argument(&args, 0);
         match function {
+            NativeFunction::WebAbort(native) => {
+                self.web_abort_call(native, &receiver, &args, construct)
+            }
+            NativeFunction::WebUrl(native) => {
+                self.web_url_call(native, &receiver, &args, construct)
+            }
+            NativeFunction::DOMException
+            | NativeFunction::DOMExceptionName
+            | NativeFunction::DOMExceptionMessage
+            | NativeFunction::DOMExceptionCode => {
+                self.web_dom_exception_call(function, &receiver, &args, construct)
+            }
+            NativeFunction::WebDrag(native) => {
+                self.web_drag_call(native, &receiver, &args, construct)
+            }
+            NativeFunction::WebEvent(native) => {
+                self.web_event_call(native, &receiver, &args, construct)
+            }
+            NativeFunction::WebTarget(native) => {
+                self.web_target_call(native, &receiver, &args, construct)
+            }
+            NativeFunction::WebReader(native) => {
+                self.web_reader_call(native, &receiver, &args, construct)
+            }
+            NativeFunction::WebStream(native) => {
+                self.web_stream_call(native, &receiver, &args, construct)
+            }
+            NativeFunction::StreamReaction {
+                stream,
+                action,
+                rejected,
+            } => self.stream_reaction(stream, action, rejected, first.clone()),
+            NativeFunction::TeePull { tee, branch } => self.tee_pull(tee, branch),
+            NativeFunction::StreamIteration {
+                request,
+                action,
+                rejected,
+            } => self.stream_iteration_reaction(request, action, rejected, first.clone()),
+            NativeFunction::TeeCancel { tee, branch } => {
+                self.tee_cancel(tee, branch, first.clone())
+            }
+            NativeFunction::TeeReaction {
+                tee,
+                reader,
+                action,
+                rejected,
+            } => self.tee_reaction(tee, reader, action, rejected, first.clone()),
+            NativeFunction::FileListIteratorNext => self.web_file_list_iterator_next(&receiver),
+            NativeFunction::HostSelectionCurrentTarget => {
+                self.host_selection_current_target(&receiver)
+            }
+            NativeFunction::HostSelectionPreventDefault => {
+                self.host_selection_prevent_default(&receiver)
+            }
+            NativeFunction::HostSelectionStopPropagation(immediate) => {
+                self.host_selection_stop_propagation(&receiver, immediate)
+            }
+            NativeFunction::FileList => Err(RuntimeError::TypeError(
+                "Illegal FileList constructor".into(),
+            )),
+            NativeFunction::FileListLength
+            | NativeFunction::FileListItem
+            | NativeFunction::FileListIterator => {
+                self.web_file_list_call(function, &receiver, &args)
+            }
+            NativeFunction::HostInputFiles(index) => self.web_input_files(index, &receiver),
+            NativeFunction::Blob | NativeFunction::File => {
+                self.web_blob_construct(&args, construct, function == NativeFunction::File)
+            }
+            NativeFunction::BlobSize
+            | NativeFunction::BlobType
+            | NativeFunction::BlobSlice
+            | NativeFunction::BlobText
+            | NativeFunction::BlobArrayBuffer
+            | NativeFunction::BlobBytes
+            | NativeFunction::FileName
+            | NativeFunction::FileLastModified => self.web_blob_call(function, &receiver, &args),
             NativeFunction::Host(index) => {
                 self.host_function_call(index, receiver, &args, construct)
+            }
+            NativeFunction::HostAsync(index) => {
+                self.host_async_function_call(index, receiver, &args, construct)
             }
             NativeFunction::HostObjectFactory(index) => {
                 self.host_object_factory_call(index, receiver, &args, construct)
@@ -114,6 +194,24 @@ impl Vm {
             NativeFunction::HostClickListenerRemove(index) => {
                 self.host_click_listener_call(index, receiver, &args, construct, false)
             }
+            NativeFunction::HostTimer(function) => self.host_timer_call(function, &args, construct),
+            NativeFunction::HostAnimationFrame(function) => {
+                self.host_animation_frame_call(function, &args, construct)
+            }
+            NativeFunction::WindowAliasGet => self.window_alias_call(&receiver, None, construct),
+            NativeFunction::Console(function) => self.console_call(function, &args, construct),
+            NativeFunction::HostError(function) => {
+                self.host_error_call(function, &receiver, &args, construct)
+            }
+            NativeFunction::HostRejectionHandler(event, set) => {
+                self.host_rejection_handler(event, set, &receiver, &args, construct)
+            }
+            NativeFunction::WindowAliasSet(name) => {
+                self.window_alias_call(&receiver, Some((name, first.clone())), construct)
+            }
+            NativeFunction::HostNodeDispatch(index) => {
+                self.host_node_dispatch_call(index, &receiver, &args, construct)
+            }
             NativeFunction::HostClickPreventDefault => {
                 self.host_click_prevent_default(receiver, &args, construct)
             }
@@ -122,39 +220,15 @@ impl Vm {
                 promise,
                 fulfill,
                 state,
-            } => {
-                if self.promise_already_resolved(state)? {
-                    return Ok(Value::Undefined);
-                }
-                if fulfill {
-                    self.resolve_promise(promise, first.clone())?;
-                } else {
-                    self.settle_promise(promise, PromiseStatus::Rejected(first.clone()))?;
-                }
-                Ok(Value::Undefined)
-            }
+            } => self.promise_resolving_function(promise, state, first.clone(), fulfill),
             NativeFunction::PromiseCapabilityExecutor { storage } => {
                 self.promise_capability_executor(storage, &args)
             }
             NativeFunction::AsyncFromSyncFulfill { target, done } => {
-                let result = self.iterator_result(first.clone(), done);
-                match result {
-                    Ok(result) => self.settle_promise(target, PromiseStatus::Fulfilled(result))?,
-                    Err(error) => {
-                        let error = self.error_value(error)?;
-                        self.settle_promise(target, PromiseStatus::Rejected(error))?;
-                    }
-                }
-                Ok(Value::Undefined)
+                self.promise_async_from_sync_fulfill(target, first.clone(), done)
             }
             NativeFunction::AsyncFromSyncReject { target, record } => {
-                // AsyncFromSyncIteratorContinuation closes with an existing
-                // throw completion. IteratorClose must retain that original
-                // rejection even when the delegate's return method fails or
-                // returns a non-object.
-                let _ = self.iterator_close(&Value::Object(record));
-                self.settle_promise(target, PromiseStatus::Rejected(first.clone()))?;
-                Ok(Value::Undefined)
+                self.promise_async_from_sync_reject(target, record, first.clone())
             }
             NativeFunction::AbstractModuleSource => Err(RuntimeError::TypeError(
                 "AbstractModuleSource is an abstract constructor".into(),
@@ -253,7 +327,9 @@ impl Vm {
             NativeFunction::SupportedLocales => self.supported_locales(&args),
             NativeFunction::CollatorCompareGetter => self.collator_compare_getter(&receiver),
             NativeFunction::CollatorCompare => {
-                let collator = self.collator_data(&receiver)?;
+                let collator = self
+                    .collator_data(&receiver)
+                    .expect("the bound compare function retains its validated Collator");
                 let left = self.coerce_string(first)?;
                 let right = self.coerce_string(native::argument(&args, 1))?;
                 Ok(crate::intl::collate(&collator, &left, &right))
@@ -767,11 +843,10 @@ impl Vm {
                 };
                 if args.len() == 1 {
                     if let Value::Number(length) = first {
-                        let Value::Number(length) =
-                            self.array_length_value(&Value::Number(*length))?
-                        else {
-                            unreachable!()
-                        };
+                        let length = self
+                            .array_length_value(&Value::Number(*length))?
+                            .as_number()
+                            .expect("Array length validation returns a Number");
                         return Ok(Value::Object(self.with_roots(|heap| {
                             heap.alloc_array(length as u32, Some(prototype))
                         })?));
@@ -787,23 +862,27 @@ impl Vm {
             NativeFunction::ArrayBuffer => self.array_buffer_constructor(&args, construct),
             NativeFunction::ArrayBufferByteLength => Ok(Value::Number(
                 self.heap
-                    .array_buffer_byte_length(self.array_buffer_receiver(&receiver)?)?
+                    .array_buffer_byte_length(self.array_buffer_receiver(&receiver)?)
+                    .expect("the validated buffer receiver remains live during slot reads")
                     as f64,
             )),
             NativeFunction::ArrayBufferDetached => Ok(Value::Bool(
                 self.heap
-                    .array_buffer_is_detached(self.array_buffer_receiver(&receiver)?)?,
+                    .array_buffer_is_detached(self.array_buffer_receiver(&receiver)?)
+                    .expect("the validated buffer receiver remains live during slot reads"),
             )),
             NativeFunction::ArrayBufferMaxByteLength => Ok(Value::Number(
                 self.heap
-                    .buffer_max_byte_length(self.array_buffer_receiver(&receiver)?)?
+                    .buffer_max_byte_length(self.array_buffer_receiver(&receiver)?)
+                    .expect("the validated buffer receiver remains live during slot reads")
                     as f64,
             )),
             // IsResizableArrayBuffer looks only at the buffer's kind, so a
             // detached resizable buffer still reports true.
             NativeFunction::ArrayBufferResizable => Ok(Value::Bool(
                 self.heap
-                    .array_buffer_is_resizable(self.array_buffer_receiver(&receiver)?)?,
+                    .array_buffer_is_resizable(self.array_buffer_receiver(&receiver)?)
+                    .expect("the validated buffer receiver remains live during slot reads"),
             )),
             NativeFunction::ArrayBufferResize => self.buffer_resize(&receiver, first),
             NativeFunction::ArrayBufferTransfer => {
@@ -832,17 +911,20 @@ impl Vm {
             }
             NativeFunction::SharedArrayBufferByteLength => Ok(Value::Number(
                 self.heap
-                    .buffer_byte_length(self.shared_array_buffer_receiver(&receiver)?)?
+                    .buffer_byte_length(self.shared_array_buffer_receiver(&receiver)?)
+                    .expect("the validated buffer receiver remains live during slot reads")
                     as f64,
             )),
             NativeFunction::SharedArrayBufferMaxByteLength => Ok(Value::Number(
                 self.heap
-                    .buffer_max_byte_length(self.shared_array_buffer_receiver(&receiver)?)?
+                    .buffer_max_byte_length(self.shared_array_buffer_receiver(&receiver)?)
+                    .expect("the validated buffer receiver remains live during slot reads")
                     as f64,
             )),
             NativeFunction::SharedArrayBufferGrowable => Ok(Value::Bool(
                 self.heap
-                    .buffer_growable(self.shared_array_buffer_receiver(&receiver)?)?,
+                    .buffer_growable(self.shared_array_buffer_receiver(&receiver)?)
+                    .expect("the validated buffer receiver remains live during slot reads"),
             )),
             NativeFunction::SharedArrayBufferGrow => self.shared_buffer_grow(&receiver, first),
             NativeFunction::SharedArrayBufferSlice => {
@@ -860,17 +942,9 @@ impl Vm {
                 let object = receiver.object_id().ok_or_else(|| {
                     RuntimeError::TypeError("DataView method requires a DataView receiver".into())
                 })?;
-                let buffer = self
-                    .heap
-                    .data_view_buffer(object)
-                    .map_err(|error| match error {
-                        HeapError::InvalidInternalSlot(_) | HeapError::InvalidObject(_) => {
-                            RuntimeError::TypeError(
-                                "DataView method requires a DataView receiver".into(),
-                            )
-                        }
-                        error => error.into(),
-                    })?;
+                let buffer = self.heap.data_view_buffer(object).map_err(|_| {
+                    RuntimeError::TypeError("DataView method requires a DataView receiver".into())
+                })?;
                 // A view over an ArrayBuffer of another Test262 realm exposes
                 // that buffer, not the bridge's local mirror of it.
                 if let Some(facade) = self.test262_foreign_buffer_facade(buffer) {
@@ -913,17 +987,11 @@ impl Vm {
                 // Like DataView.prototype.buffer, this accessor exposes the
                 // stored [[ViewedArrayBuffer]] without validating its current
                 // detached or out-of-bounds state.
-                let (buffer, _, _, _) =
-                    self.heap
-                        .typed_array_info(object)
-                        .map_err(|error| match error {
-                            HeapError::InvalidInternalSlot(_) | HeapError::InvalidObject(_) => {
-                                RuntimeError::TypeError(
-                                    "TypedArray method requires a TypedArray receiver".into(),
-                                )
-                            }
-                            error => error.into(),
-                        })?;
+                let (buffer, _, _, _) = self.heap.typed_array_info(object).map_err(|_| {
+                    RuntimeError::TypeError(
+                        "TypedArray method requires a TypedArray receiver".into(),
+                    )
+                })?;
                 if let Some(facade) = self.test262_foreign_buffer_facade(buffer) {
                     return Ok(facade);
                 }
@@ -936,8 +1004,14 @@ impl Vm {
                     )
                 })?;
                 let (buffer, _, length, kind) = self.heap.typed_array_info(object)?;
-                let byte_length = if self.heap.buffer_is_detached(buffer)?
-                    || self.heap.typed_array_is_out_of_bounds(object)?
+                let byte_length = if self
+                    .heap
+                    .buffer_is_detached(buffer)
+                    .expect("a retained TypedArray owns its buffer")
+                    || self
+                        .heap
+                        .typed_array_is_out_of_bounds(object)
+                        .expect("the validated TypedArray remains live")
                 {
                     0
                 } else {
@@ -952,8 +1026,14 @@ impl Vm {
                     )
                 })?;
                 let (buffer, offset, _, _) = self.heap.typed_array_info(object)?;
-                let byte_offset = if self.heap.buffer_is_detached(buffer)?
-                    || self.heap.typed_array_is_out_of_bounds(object)?
+                let byte_offset = if self
+                    .heap
+                    .buffer_is_detached(buffer)
+                    .expect("a retained TypedArray owns its buffer")
+                    || self
+                        .heap
+                        .typed_array_is_out_of_bounds(object)
+                        .expect("the validated TypedArray remains live")
                 {
                     0
                 } else {
@@ -968,8 +1048,14 @@ impl Vm {
                     )
                 })?;
                 let (buffer, _, length, _) = self.heap.typed_array_info(object)?;
-                let element_length = if self.heap.buffer_is_detached(buffer)?
-                    || self.heap.typed_array_is_out_of_bounds(object)?
+                let element_length = if self
+                    .heap
+                    .buffer_is_detached(buffer)
+                    .expect("a retained TypedArray owns its buffer")
+                    || self
+                        .heap
+                        .typed_array_is_out_of_bounds(object)
+                        .expect("the validated TypedArray remains live")
                 {
                     0
                 } else {
@@ -1010,7 +1096,9 @@ impl Vm {
             NativeFunction::Proxy => self.proxy_constructor(&args, construct),
             NativeFunction::ProxyRevocable => self.proxy_revocable(&args),
             NativeFunction::ProxyRevoker(proxy) => {
-                self.with_roots(|heap| heap.revoke_proxy(proxy))?;
+                self.heap
+                    .revoke_proxy(proxy)
+                    .expect("a revoker retains its own Proxy record");
                 Ok(Value::Undefined)
             }
             NativeFunction::Map => self.collection_constructor(true, &args, construct),
@@ -1029,7 +1117,11 @@ impl Vm {
                         "Map size requires a Map receiver".into(),
                     ));
                 }
-                Ok(Value::Number(self.heap.map_size(map)? as f64))
+                Ok(Value::Number(
+                    self.heap
+                        .map_size(map)
+                        .expect("the validated Map remains live") as f64,
+                ))
             }
             NativeFunction::Set => self.collection_constructor(false, &args, construct),
             NativeFunction::SetMethod(method) => self.set_method(method, &receiver, &args),
@@ -1044,7 +1136,11 @@ impl Vm {
                         "Set size requires a Set receiver".into(),
                     ));
                 }
-                Ok(Value::Number(self.heap.set_size(set)? as f64))
+                Ok(Value::Number(
+                    self.heap
+                        .set_size(set)
+                        .expect("the validated Set remains live") as f64,
+                ))
             }
             NativeFunction::WeakMap => self.weak_collection_constructor(true, &args, construct),
             NativeFunction::WeakSet => self.weak_collection_constructor(false, &args, construct),
@@ -1088,9 +1184,7 @@ impl Vm {
                 self.disposable_stack_disposed(&receiver, is_async)
             }
             NativeFunction::ShadowRealm => self.shadow_realm_constructor(construct),
-            NativeFunction::ShadowRealmEvaluate => {
-                self.shadow_realm_evaluate(receiver, first.clone())
-            }
+            NativeFunction::ShadowRealmEvaluate => self.shadow_realm_evaluate(receiver, first),
             NativeFunction::ShadowRealmImportValue => {
                 let second = native::argument(&args, 1);
                 self.shadow_realm_import_value(receiver, first.clone(), second.clone())
@@ -1167,7 +1261,6 @@ impl Vm {
                 // chain: an inherited index setter or read-only property must
                 // see the strict Set the generic algorithm performs.
                 let direct = matches!(self.heap.is_array(object), Ok(true))
-                    && matches!(self.heap.get(object, "length"), Ok(Value::Number(_)))
                     && matches!(self.heap.is_extensible(object), Ok(true))
                     && matches!(
                         self.heap.get_own_property_descriptor(object, "length"),
@@ -1176,7 +1269,7 @@ impl Vm {
                             ..
                         }))
                     )
-                    && self.array_push_is_unobservable(object, args.len())?;
+                    && self.array_push_is_unobservable(object, args.len());
                 if direct {
                     let array = Value::Object(object);
                     self.stack.push(array.clone());
@@ -1246,7 +1339,11 @@ impl Vm {
                 if done {
                     return self.iterator_result(Value::Undefined, true);
                 }
-                let length = if self.heap.is_typed_array(object)? {
+                let length = if self
+                    .heap
+                    .is_typed_array(object)
+                    .expect("the iterator retains its iterated object")
+                {
                     let (_, _, length, _) = self.typed_array_receiver(&Value::Object(object))?;
                     length as f64
                 } else if let Some((length, _)) = self.test262_foreign_typed_array_info(object)? {
@@ -1302,12 +1399,13 @@ impl Vm {
                     return Err(RuntimeError::TypeError("apply requires a callable".into()));
                 }
                 let list = native::argument(&args, 1);
-                let values = if matches!(list, Value::Null | Value::Undefined) {
-                    Vec::new()
+                if matches!(list, Value::Null | Value::Undefined) {
+                    self.call_native(receiver, first.clone(), Vec::new(), false)
                 } else {
-                    self.array_like_values(list)?
-                };
-                self.call_native(receiver, first.clone(), values, false)
+                    self.with_array_like_values(list, |vm, values| {
+                        values.call_native(vm, receiver, first.clone(), false)
+                    })
+                }
             }
             NativeFunction::ReflectApply => {
                 if !self.is_callable(first)? {
@@ -1315,13 +1413,9 @@ impl Vm {
                         "Reflect.apply requires a callable target".into(),
                     ));
                 }
-                let values = self.array_like_values(native::argument(&args, 2))?;
-                self.call_native(
-                    first.clone(),
-                    native::argument(&args, 1).clone(),
-                    values,
-                    false,
-                )
+                self.with_array_like_values(native::argument(&args, 2), |vm, values| {
+                    values.call_native(vm, first.clone(), native::argument(&args, 1).clone(), false)
+                })
             }
             NativeFunction::ReflectConstruct => {
                 let new_target = if args.len() > 2 {
@@ -1334,8 +1428,9 @@ impl Vm {
                         "Reflect.construct requires constructors".into(),
                     ));
                 }
-                let values = self.array_like_values(native::argument(&args, 1))?;
-                self.call_with_target(first.clone(), Value::Undefined, values, true, new_target)
+                self.with_array_like_values(native::argument(&args, 1), |vm, values| {
+                    values.call(vm, first.clone(), Value::Undefined, true, new_target)
+                })
             }
             NativeFunction::FunctionToString => {
                 if !self.is_callable(&receiver)? {
@@ -1344,10 +1439,17 @@ impl Vm {
                     ));
                 }
                 let function = receiver.object_id().unwrap();
-                if let Some(source_text) = self.heap.function_source_text(function)? {
+                if let Some(source_text) = self
+                    .heap
+                    .function_source_text(function)
+                    .expect("the validated callable remains live")
+                {
                     return Ok(Value::String(source_text));
                 }
-                let initial_name = self.heap.function_initial_name(function)?;
+                let initial_name = self
+                    .heap
+                    .function_initial_name(function)
+                    .expect("the validated callable remains live");
                 Ok(Value::String(JsString::native_function_source(
                     initial_name,
                 )))
@@ -1356,13 +1458,7 @@ impl Vm {
                 let value = if boolean {
                     Value::Bool(self.to_boolean(first)?)
                 } else if let Value::BigInt(value) = first {
-                    Value::Number(value.to_f64().unwrap_or_else(|| {
-                        if value.sign() == Sign::Minus {
-                            f64::NEG_INFINITY
-                        } else {
-                            f64::INFINITY
-                        }
-                    }))
+                    Value::Number(Self::number_from_bigint(value))
                 } else {
                     Value::Number(if args.is_empty() {
                         0.0
@@ -1373,11 +1469,16 @@ impl Vm {
                 if !construct {
                     return Ok(value);
                 }
-                let constructor = self.global(if boolean { "Boolean" } else { "Number" })?;
+                let constructor = self
+                    .global(if boolean { "Boolean" } else { "Number" })
+                    .expect("this native constructor was installed with its intrinsic global");
                 let default = self
-                    .get_property(&constructor, &"prototype".into())?
+                    .heap
+                    .get_own(constructor.object_id().unwrap(), "prototype")
+                    .expect("the cached scalar constructor remains live")
+                    .expect("the scalar constructor owns its immutable prototype slot")
                     .object_id()
-                    .unwrap();
+                    .expect("a scalar intrinsic prototype is an object");
                 let prototype = self.constructor_prototype(default)?;
                 Ok(Value::Object(self.with_roots(|heap| {
                     heap.alloc_boxed_primitive(value, prototype)
@@ -1480,7 +1581,9 @@ impl Vm {
                     ));
                 }
                 if string {
-                    Ok(Value::String(primitive::string(&value)?))
+                    Ok(Value::String(primitive::string(&value).expect(
+                        "a validated Number or Boolean has an infallible primitive string",
+                    )))
                 } else {
                     Ok(value)
                 }
@@ -1761,23 +1864,22 @@ impl Vm {
                         let id = *id;
                         if self.is_array(&receiver)? {
                             "Array"
-                        } else if self.heap.boxed_string(id)?.is_some() {
+                        } else if self.heap.boxed_string(id).expect("IsArray validated this retained receiver without running user code").is_some() {
                             "String"
-                        } else if self.heap.is_arguments(id)? {
+                        } else if self.heap.is_arguments(id).expect("IsArray validated this retained receiver without running user code") {
                             "Arguments"
-                        } else if self.heap.is_date(id)? {
+                        } else if self.heap.is_date(id).expect("IsArray validated this retained receiver without running user code") {
                             "Date"
-                        } else if self.is_callable(&receiver)? {
+                        } else if self.is_callable(&receiver).expect("IsArray validated this retained receiver without running user code") {
                             "Function"
-                        } else if self.heap.regexp(id)?.is_some() {
+                        } else if self.heap.regexp(id).expect("IsArray validated this retained receiver without running user code").is_some() {
                             "RegExp"
-                        } else if self.heap.is_error(id)? {
+                        } else if self.heap.is_error(id).expect("IsArray validated this retained receiver without running user code") {
                             "Error"
-                        } else if let Some(value) = self.heap.boxed_primitive(id)? {
+                        } else if let Some(value) = self.heap.boxed_primitive(id).expect("IsArray validated this retained receiver without running user code") {
                             match value {
                                 Value::Number(_) => "Number",
                                 Value::Bool(_) => "Boolean",
-                                Value::BigInt(_) | Value::Symbol(_) => "Object",
                                 _ => "Object",
                             }
                         } else {
@@ -1810,7 +1912,10 @@ impl Vm {
                 let result = (|| {
                     let to_string = self.get_property(&receiver, &"toString".into())?;
                     self.stack.push(to_string.clone());
-                    if !self.is_callable(&to_string)? {
+                    if !self
+                        .is_callable(&to_string)
+                        .expect("Get returned a value retained on the callback stack")
+                    {
                         return Err(RuntimeError::TypeError(
                             "toString property is not callable".into(),
                         ));
@@ -1822,13 +1927,22 @@ impl Vm {
             }
             NativeFunction::ArrayToString => {
                 let object = Value::Object(self.coerce_object(&receiver)?);
+                let base = self.stack.len();
                 self.stack.push(object.clone());
-                let join = self.get_property(&object, &"join".into())?;
-                if self.is_callable(&join)? {
-                    self.call_native(join, object, vec![], false)
-                } else {
-                    self.native_call(NativeFunction::ObjectToString, object, vec![], false)
-                }
+                let result = (|| {
+                    let join = self.get_property(&object, &"join".into())?;
+                    self.stack.push(join.clone());
+                    if self
+                        .is_callable(&join)
+                        .expect("Get returned a value retained on the callback stack")
+                    {
+                        self.call_native(join, object, vec![], false)
+                    } else {
+                        self.native_call(NativeFunction::ObjectToString, object, vec![], false)
+                    }
+                })();
+                self.stack.truncate(base);
+                result
             }
             NativeFunction::ArrayConcat => self.array_concat(&receiver, &args),
             NativeFunction::ArrayJoin => self.array_join(&receiver, first),
@@ -1844,12 +1958,8 @@ impl Vm {
             ))),
             NativeFunction::SymbolFor => {
                 let key = self.coerce_string(first)?;
-                let symbol = self
-                    .symbol_registry
-                    .borrow_mut()
-                    .entry(key.clone())
-                    .or_insert_with(|| JsSymbol::new(Some(key)))
-                    .clone();
+                self.synchronize_scheduling_usage()?;
+                let symbol = self.symbol_registry.borrow_mut().symbol_for(key)?;
                 Ok(Value::Symbol(symbol))
             }
             NativeFunction::SymbolKeyFor => {
@@ -1861,8 +1971,7 @@ impl Vm {
                 Ok(self
                     .symbol_registry
                     .borrow()
-                    .iter()
-                    .find_map(|(key, candidate)| (candidate == symbol).then(|| key.clone()))
+                    .key_for(symbol)
                     .map_or(Value::Undefined, Value::String))
             }
             NativeFunction::Object => {
@@ -1872,37 +1981,41 @@ impl Vm {
                 // makes `class C extends Object {}` and
                 // Reflect.construct(Object, values, C) allocate a fresh C
                 // instance rather than returning `values[0]`.
-                let object_constructor = self.global("Object")?;
+                let object_constructor = self
+                    .global("Object")
+                    .expect("the installed Object callee retains its intrinsic constructor");
                 if construct && self.new_target != object_constructor {
                     let prototype = self.constructor_prototype(self.object_prototype)?;
                     return Ok(Value::Object(
-                        self.with_roots(|heap| heap.alloc_object(Some(prototype)))?,
+                        self.with_roots_lazy(|heap| heap.alloc_object(Some(prototype)))?,
                     ));
                 }
                 if matches!(first, Value::Undefined | Value::Null) {
-                    let proto = if construct {
-                        self.constructor_prototype(self.object_prototype)?
-                    } else {
-                        self.object_prototype
-                    };
+                    // A different new.target was handled above; the intrinsic
+                    // Object constructor owns this immutable prototype slot.
+                    let proto = self.object_prototype;
                     return Ok(Value::Object(
-                        self.with_roots(|heap| heap.alloc_object(Some(proto)))?,
+                        self.with_roots_lazy(|heap| heap.alloc_object(Some(proto)))?,
                     ));
                 }
                 self.coerce_object(first).map(Value::Object)
             }
             NativeFunction::Iterator => {
-                let constructor = self.global("Iterator")?;
+                let constructor = self
+                    .global("Iterator")
+                    .expect("the installed Iterator callee retains its intrinsic constructor");
                 if !construct || self.new_target == constructor {
                     return Err(RuntimeError::TypeError(
                         "Iterator is not directly callable or constructable".into(),
                     ));
                 }
-                let iterator_prototype = self.base_iterator_prototype()?;
+                let iterator_prototype = self
+                    .base_iterator_prototype()
+                    .expect("Iterator installation initialized its base prototype");
                 let prototype = self.constructor_prototype(iterator_prototype)?;
-                Ok(Value::Object(
-                    self.with_roots(|heap| heap.alloc_object(Some(prototype)))?,
-                ))
+                Ok(Value::Object(self.with_roots_lazy(|heap| {
+                    heap.alloc_object(Some(prototype))
+                })?))
             }
             NativeFunction::IteratorFrom => {
                 if construct {
@@ -1986,7 +2099,9 @@ impl Vm {
                 };
                 self.check_string(&Value::String(string.clone()))?;
                 if construct {
-                    let (_, prototype) = self.string_intrinsics()?;
+                    let (_, prototype) = self
+                        .string_intrinsics()
+                        .expect("String iterator installation initialized the intrinsic pair");
                     let prototype = self.constructor_prototype(prototype)?;
                     Ok(Value::Object(self.with_roots(|heap| {
                         heap.alloc_string(string, Some(prototype))
@@ -1999,15 +2114,16 @@ impl Vm {
                 let mut result = JsString::default();
                 for arg in &args {
                     let number = Value::Number(self.coerce_number(arg)?);
-                    let Value::String(part) = native::from_codes(
+                    let part = native::from_codes(
                         &[number],
                         function == NativeFunction::FromCodePoint,
                         self.config.max_string_bytes,
-                    )?
-                    else {
-                        unreachable!()
-                    };
-                    native::append(&mut result, &part, self.config.max_string_bytes)?;
+                    )?;
+                    native::append(
+                        &mut result,
+                        part.as_string().expect("from_codes returns a String"),
+                        self.config.max_string_bytes,
+                    )?;
                 }
                 Ok(Value::String(result))
             }

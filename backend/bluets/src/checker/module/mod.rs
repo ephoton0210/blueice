@@ -149,6 +149,7 @@ mod expressions;
 mod instantiation;
 mod jsx;
 mod return_inference;
+pub(in crate::checker) use binding::declared_function_type;
 pub(in crate::checker) use binding::{
     class_definition_parameters, class_export, class_instance_type, class_with_interface_heritage,
     formal_class_type, heritage_substitutions, specialize_constructor,

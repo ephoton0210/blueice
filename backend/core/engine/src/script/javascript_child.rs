@@ -112,6 +112,8 @@ use std::time::{Duration, Instant};
 /// The maximum number of source-free child-host results retained by core for
 /// the existing tab-addressed control-plane drain.
 const MAX_EXECUTION_REPORTS: usize = 128;
+/// Software render cadence until the native shell provides a vsync source.
+const ANIMATION_FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 /// One page-host execution receives a fixed total DOM-call allowance. The
 /// session still limits each polling turn independently in `script.rs`.
 const MAX_NESTED_SCRIPT_REQUESTS_PER_WAIT: usize = 1_024;
@@ -228,6 +230,8 @@ pub struct OutOfProcessJavaScriptPageExecutor<C> {
     /// live realm. A page, frontend, debugger, and MCP client receive neither
     /// this record nor a handle that could request it.
     realm_stats: BTreeMap<TabId, PageHostRealmStats>,
+    timer_wakes: BTreeMap<TabId, Instant>,
+    animation_frame_wakes: BTreeMap<TabId, Instant>,
     validation_usage: BTreeMap<TabId, PageHostValidationUsage>,
     /// Core-minted public debugger identities keyed by the child-private
     /// program IDs they represent. Child IDs are transport keys only and can
@@ -682,6 +686,8 @@ impl<C> OutOfProcessJavaScriptPageExecutor<C> {
             debugger_execution_deferrals: BTreeMap::new(),
             live_documents: BTreeMap::new(),
             realm_stats: BTreeMap::new(),
+            timer_wakes: BTreeMap::new(),
+            animation_frame_wakes: BTreeMap::new(),
             validation_usage: BTreeMap::new(),
             debugger_programs: BTreeMap::new(),
             debugger_nested_frames: BTreeMap::new(),
@@ -793,6 +799,8 @@ impl<C> OutOfProcessJavaScriptPageExecutor<C> {
             debugger_execution_deferrals: BTreeMap::new(),
             live_documents: BTreeMap::new(),
             realm_stats: BTreeMap::new(),
+            timer_wakes: BTreeMap::new(),
+            animation_frame_wakes: BTreeMap::new(),
             validation_usage: BTreeMap::new(),
             debugger_programs: BTreeMap::new(),
             debugger_nested_frames: BTreeMap::new(),
@@ -994,6 +1002,24 @@ impl<C: PageHostClient> OutOfProcessJavaScriptPageExecutor<C> {
                 .child
                 .synchronize_document_with_script_pump(prepared.document, &mut pump);
             self.finish_document(tab_id, identity, prepared.outcome, result);
+        }
+        // Every inline declaration runs before a FileReader task can fire.
+        // Subsequent turns also service reads started by an earlier native
+        // action or by debugger execution that has just resumed.
+        let task_tabs: Vec<_> = tabs.ids().collect();
+        for tab_id in task_tabs {
+            if self
+                .flush_browser_tasks_serving_script(tabs, tab_id, Some(script_requests))
+                .is_err()
+            {
+                // A failed child turn must not stop Core or automatically
+                // replay the document's scripts on the next session poll.
+                let identity = self.live_documents.get(&tab_id).cloned();
+                self.close_page(tab_id);
+                if let Some(identity) = identity {
+                    self.live_documents.insert(tab_id, identity);
+                }
+            }
         }
         Ok(())
     }
@@ -1234,6 +1260,53 @@ impl<C: PageHostClient> OutOfProcessJavaScriptPageExecutor<C> {
 }
 
 impl<C: PageHostClient> PageJavaScriptExecutor for OutOfProcessJavaScriptPageExecutor<C> {
+    fn drain_console(
+        &mut self,
+        tabs: &TabManager,
+        tab: TabId,
+    ) -> io::Result<blueice_ipc::console::ConsoleMessages> {
+        let identity = tabs
+            .get(tab)
+            .and_then(live_page_identity)
+            .filter(|identity| self.live_documents.get(&tab) == Some(identity))
+            .ok_or_else(|| io::Error::other("Page console document is unavailable"))?;
+        let reply = match self
+            .child
+            .drain_console(tab.as_u64(), identity.document_generation)
+        {
+            Ok(reply) => reply,
+            Err(error) if error.kind() == io::ErrorKind::Unsupported => return Err(error),
+            Err(_) => {
+                self.close_page(tab);
+                self.live_documents.insert(tab, identity);
+                return Err(io::Error::other("Page console transport failed"));
+            }
+        };
+        if let PageHostReply::ConsoleMessages {
+            messages,
+            scheduling_payload_bytes,
+        } = reply
+        {
+            if messages.tab_id == tab.as_u64()
+                && messages.document_generation == identity.document_generation
+                && messages.is_well_formed()
+            {
+                if let Some(stats) = self.realm_stats.get_mut(&tab) {
+                    let updated = PageHostRealmStats {
+                        scheduling_payload_bytes,
+                        ..stats.clone()
+                    };
+                    if updated.is_well_formed() {
+                        *stats = updated;
+                        return Ok(messages);
+                    }
+                }
+            }
+        }
+        self.close_page(tab);
+        self.live_documents.insert(tab, identity);
+        Err(io::Error::other("Page console reply is invalid"))
+    }
     fn synchronize_and_execute(&mut self, tabs: &TabManager) -> io::Result<()> {
         Self::synchronize_and_execute(self, tabs)
     }
@@ -1306,6 +1379,220 @@ impl<C: PageHostClient> PageJavaScriptExecutor for OutOfProcessJavaScriptPageExe
         }
     }
 
+    fn dispatch_file_selection_serving_script(
+        &mut self,
+        tabs: &mut TabManager,
+        tab_id: TabId,
+        node_id: u64,
+        event: blueice_ipc::page_host::PageHostFileSelectionEvent,
+        script_requests: Option<&ScriptRequestReceiver>,
+    ) -> io::Result<()> {
+        let Some(identity) = tabs.get(tab_id).and_then(live_page_identity) else {
+            return Ok(());
+        };
+        if self.live_documents.get(&tab_id) != Some(&identity) {
+            return Ok(());
+        }
+        let Some(script_requests) = script_requests else {
+            return Ok(());
+        };
+        let Some(nodes) = tabs
+            .get_mut(tab_id)
+            .and_then(|page| page.script_file_event_path(node_id))
+        else {
+            return Ok(());
+        };
+        let target = ScriptDocumentTarget {
+            tab_id: tab_id.as_u64(),
+            document_generation: identity.document_generation,
+        };
+        let mut remaining = MAX_NESTED_SCRIPT_REQUESTS_PER_WAIT;
+        let mut pump = || {
+            pump_script_requests_during_child_wait(script_requests, tabs, target, &mut remaining)
+        };
+        match self.child.dispatch_file_selection_with_script_pump(
+            target.tab_id,
+            target.document_generation,
+            nodes,
+            event,
+            &mut pump,
+        )? {
+            PageHostReply::FileSelectionDispatched {
+                tab_id,
+                document_generation,
+                event: reply_event,
+            } if tab_id == target.tab_id
+                && document_generation == target.document_generation
+                && reply_event == event =>
+            {
+                Ok(())
+            }
+            _ => Err(io::Error::other("File selection event response invalid")),
+        }
+    }
+
+    fn dispatch_drag_serving_script(
+        &mut self,
+        tabs: &mut TabManager,
+        tab_id: TabId,
+        node_id: u64,
+        mut event: blueice_ipc::page_host::PageHostDragEvent,
+        script_requests: Option<&ScriptRequestReceiver>,
+    ) -> io::Result<Option<blueice_ipc::page_host::PageHostDragOutcome>> {
+        let Some(identity) = tabs.get(tab_id).and_then(live_page_identity) else {
+            return Ok(None);
+        };
+        if self.live_documents.get(&tab_id) != Some(&identity) {
+            return Ok(None);
+        }
+        let Some(script_requests) = script_requests else {
+            return Ok(None);
+        };
+        let Some(nodes) = tabs
+            .get_mut(tab_id)
+            .and_then(|page| page.script_file_event_path(node_id))
+        else {
+            return Ok(None);
+        };
+        if !event.valid() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid core drag event",
+            ));
+        }
+        if let Some(node) = event.related_target {
+            event.related_target = Some(
+                tabs.get_mut(tab_id)
+                    .and_then(|page| page.script_handle_for_raw_node(node))
+                    .ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidInput, "Stale drag related target")
+                    })?,
+            );
+        }
+        let target = ScriptDocumentTarget {
+            tab_id: tab_id.as_u64(),
+            document_generation: identity.document_generation,
+        };
+        let kind = event.kind;
+        let mut remaining = MAX_NESTED_SCRIPT_REQUESTS_PER_WAIT;
+        let mut pump = || {
+            pump_script_requests_during_child_wait(script_requests, tabs, target, &mut remaining)
+        };
+        match self.child.dispatch_drag_with_script_pump(
+            target.tab_id,
+            target.document_generation,
+            nodes,
+            event,
+            &mut pump,
+        )? {
+            PageHostReply::DragDispatched {
+                tab_id: reply_tab,
+                document_generation,
+                kind: reply_kind,
+                mut outcome,
+            } if reply_tab == target.tab_id
+                && document_generation == target.document_generation
+                && reply_kind == kind
+                && outcome.valid(kind) =>
+            {
+                // Child wrappers carry opaque document-owned handles, never
+                // raw Core node IDs. Resolve a preview only through this
+                // exact live page's handle inventory before using geometry.
+                if let Some(image) = &mut outcome.image {
+                    image.node_id = tabs
+                        .get(tab_id)
+                        .and_then(|page| page.script_raw_node_for_handle(image.node_id))
+                        .ok_or_else(|| io::Error::other("Stale drag image handle"))?;
+                }
+                Ok(Some(outcome))
+            }
+            _ => Err(io::Error::other("Page host drag response invalid")),
+        }
+    }
+
+    fn flush_drag_tasks_serving_script(
+        &mut self,
+        tabs: &mut TabManager,
+        tab_id: TabId,
+        script_requests: Option<&ScriptRequestReceiver>,
+    ) -> io::Result<()> {
+        let Some(identity) = tabs.get(tab_id).and_then(live_page_identity) else {
+            return Ok(());
+        };
+        if self.live_documents.get(&tab_id) != Some(&identity) {
+            return Ok(());
+        }
+        let Some(script_requests) = script_requests else {
+            return Ok(());
+        };
+        let target = ScriptDocumentTarget {
+            tab_id: tab_id.as_u64(),
+            document_generation: identity.document_generation,
+        };
+        let mut remaining = MAX_NESTED_SCRIPT_REQUESTS_PER_WAIT;
+        let mut pump = || {
+            pump_script_requests_during_child_wait(script_requests, tabs, target, &mut remaining)
+        };
+        // Sample before the wait: transport latency must not postpone a due
+        // task. Early wake-ups are safe; the child owns the actual clock.
+        let started = Instant::now();
+        match self.child.flush_drag_tasks_with_script_pump(
+            target.tab_id,
+            target.document_generation,
+            &mut pump,
+        )? {
+            PageHostReply::DragTasksFlushed {
+                tab_id,
+                document_generation,
+                next_wake_in_ms,
+                animation_frame_pending,
+                scheduling_payload_bytes,
+            } if tab_id == target.tab_id && document_generation == target.document_generation => {
+                self.update_scheduling_reply(
+                    TabId::from_u64(tab_id),
+                    started,
+                    next_wake_in_ms,
+                    animation_frame_pending,
+                    scheduling_payload_bytes,
+                )
+            }
+            _ => Err(io::Error::other("Page host drag task response invalid")),
+        }
+    }
+
+    fn flush_browser_tasks_serving_script(
+        &mut self,
+        tabs: &mut TabManager,
+        tab_id: TabId,
+        script_requests: Option<&ScriptRequestReceiver>,
+    ) -> io::Result<()> {
+        if !self.child.browser_tasks_available()
+            || !self.realm_stats.get(&tab_id).is_some_and(|stats| {
+                tabs.get(tab_id)
+                    .is_some_and(|page| stats.document_generation == page.document_generation())
+            })
+        {
+            return Ok(());
+        }
+        self.flush_drag_tasks_serving_script(tabs, tab_id, script_requests)
+    }
+
+    fn next_task_wake(&self) -> Option<Instant> {
+        self.timer_wakes
+            .values()
+            .chain(self.animation_frame_wakes.values())
+            .copied()
+            .min()
+    }
+
+    fn run_render_opportunities_serving_script(
+        &mut self,
+        tabs: &mut TabManager,
+        script_requests: Option<&ScriptRequestReceiver>,
+    ) -> io::Result<()> {
+        self.render_opportunities(tabs, script_requests)
+    }
+
     fn drain_reports_for_tab(&mut self, tab_id: TabId) -> Vec<JavaScriptPageExecutionReport> {
         Self::drain_reports_for_tab(self, tab_id)
     }
@@ -1348,6 +1635,7 @@ impl<C: PageHostClient> PageJavaScriptExecutor for OutOfProcessJavaScriptPageExe
     }
 }
 
+mod animation_frames;
 mod client;
 pub use client::PageHostClient;
 mod connection;

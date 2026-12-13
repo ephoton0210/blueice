@@ -4,6 +4,8 @@
 
 use super::*;
 
+mod legacy;
+
 fn days_from_civil(year: i128, month: i128, day: i128) -> i128 {
     // Howard Hinnant's proleptic-Gregorian civil-date conversion, with the
     // Unix epoch as day zero. Month is normalized by the caller to 1..=12.
@@ -419,11 +421,13 @@ fn parse_spaced_date(source: &str) -> Option<f64> {
 }
 
 /// The time value of a Date string: the ISO format, the two formats
-/// `toString` and `toUTCString` print, or the spaced variant above.
+/// `toString` and `toUTCString` print, the spaced variant above, or one of the
+/// legacy formats every engine reads (`date/legacy.rs`).
 fn parse_date_string(source: &str) -> Option<f64> {
     parse_iso_date(source)
         .or_else(|| parse_own_date_string(source))
         .or_else(|| parse_spaced_date(source))
+        .or_else(|| legacy::parse_legacy_date(source))
 }
 
 fn date_from_parts(
@@ -788,7 +792,10 @@ impl Vm {
                 }
                 for name in names {
                     let method = self.get_property(receiver, &name.into())?;
-                    if !self.is_callable(&method)? {
+                    if !self
+                        .is_callable(&method)
+                        .expect("Get returned a live conversion method")
+                    {
                         continue;
                     }
                     let result = self.call_native(method, receiver.clone(), Vec::new(), false)?;
@@ -818,7 +825,10 @@ impl Vm {
                     }
                 }
                 let to_iso_string = self.get_property(receiver, &"toISOString".into())?;
-                if !self.is_callable(&to_iso_string)? {
+                if !self
+                    .is_callable(&to_iso_string)
+                    .expect("Get returned a live toISOString value")
+                {
                     return Err(RuntimeError::TypeError(
                         "Date toISOString must be callable".into(),
                     ));

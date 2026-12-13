@@ -423,7 +423,7 @@ fn an_import_that_joins_a_running_graph_leaves_its_roots_with_that_graph() {
         "t/dep.js".to_string(),
         "export var x = 1; export var y = 2;".to_string(),
     )]));
-    vm.evaluating_linked = Some(HashMap::new());
+    vm.evaluating_linked = Some(ModuleRecords::default());
     vm.execute_module_graph_inner(
         "t/dep.js",
         &HashMap::new(),
@@ -442,7 +442,7 @@ fn an_import_that_joins_a_running_graph_leaves_its_roots_with_that_graph() {
     vm.store_module_graph(
         ModuleGraphState {
             linked,
-            roots: Vec::new(),
+            roots: ModuleRoots::default(),
         },
         false,
     );
@@ -503,7 +503,7 @@ fn class_definition_opcodes_assign_home_objects_to_closures() {
     let function = vm
         .heap
         .alloc_closure(
-            std::rc::Rc::new(function_code),
+            crate::vm::SharedBytecode::new(function_code),
             Vec::new(),
             Value::Undefined,
             vm.object_prototype,
@@ -525,7 +525,7 @@ fn class_definition_opcodes_assign_home_objects_to_closures() {
     ];
     vm.remaining_instructions = vm.config.instruction_budget;
     assert!(matches!(
-        vm.interpret(&method_code, &mut Vec::new(), 0, None, None, None),
+        vm.interpret(&method_code, &mut Default::default(), 0, None, None, None),
         Ok(InterpreterExit::Return(Value::Undefined))
     ));
     vm.stack = vec![
@@ -535,7 +535,7 @@ fn class_definition_opcodes_assign_home_objects_to_closures() {
     ];
     vm.remaining_instructions = vm.config.instruction_budget;
     assert!(matches!(
-        vm.interpret(&method_code, &mut Vec::new(), 0, None, None, None),
+        vm.interpret(&method_code, &mut Default::default(), 0, None, None, None),
         Ok(InterpreterExit::Return(Value::Undefined))
     ));
 
@@ -543,13 +543,13 @@ fn class_definition_opcodes_assign_home_objects_to_closures() {
     vm.stack = vec![Value::Object(target), Value::Object(function)];
     vm.remaining_instructions = vm.config.instruction_budget;
     assert!(matches!(
-        vm.interpret(&code, &mut Vec::new(), 0, None, None, None),
+        vm.interpret(&code, &mut Default::default(), 0, None, None, None),
         Ok(InterpreterExit::Return(Value::Undefined))
     ));
     vm.stack = vec![Value::Object(target), Value::Undefined];
     vm.remaining_instructions = vm.config.instruction_budget;
     assert!(matches!(
-        vm.interpret(&code, &mut Vec::new(), 0, None, None, None),
+        vm.interpret(&code, &mut Default::default(), 0, None, None, None),
         Err(RuntimeError::TypeError(_))
     ));
 }
@@ -620,7 +620,7 @@ fn super_and_eval_context_errors_describe_missing_internal_context() {
             "super constructor is not a constructor".into()
         ))
     );
-    vm.binding_metadata.push(Binding {
+    std::sync::Arc::make_mut(&mut vm.binding_metadata).push(Binding {
         name: "captured".into(),
         mutable: true,
         strict_immutable: false,
@@ -645,8 +645,8 @@ fn compiler_owned_bytecode_invariants_fail_loudly() {
     assert!(
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vm.resolve_completion(
             &no_handler,
-            &mut Vec::new(),
-            &mut Vec::new(),
+            &mut Default::default(),
+            &mut Default::default(),
             Completion::Yield(Value::Undefined)
         )))
         .is_err()
@@ -1078,18 +1078,57 @@ fn host_click_listener_removal_and_receiver_checks_are_exact() {
         "node.addEventListener.call({}, 'click', listener);",
         "node.addEventListener.call(Object.create(node), 'click', listener);",
         "node.addEventListener('mouseover', listener);",
-        "node.addEventListener('click', {});",
-        "node.addEventListener('click', listener, true);",
+        "node.addEventListener('click', 1);",
+        "node.addEventListener('click', listener, {signal: {}});",
         "new node.addEventListener('click', listener);",
     ] {
-        assert!(matches!(
-            vm.execute_script(&crate::compile(&crate::parse(source).unwrap()).unwrap()),
-            Err(RuntimeError::TypeError(_))
-        ));
+        assert!(
+            matches!(
+                vm.execute_script(&crate::compile(&crate::parse(source).unwrap()).unwrap()),
+                Err(RuntimeError::TypeError(_))
+            ),
+            "invalid listener call must be rejected: {source}"
+        );
     }
     vm.execute_script(
-        &crate::compile(&crate::parse("node.removeEventListener('click', listener);").unwrap())
+        &crate::compile(
+            &crate::parse(
+                "node.addEventListener('click', listener, true); \
+                 node.addEventListener('click', listener, true); \
+                 var objectListener = {handleEvent: function(event) { \
+                   if (this !== objectListener || event.target !== node) throw 'receiver'; \
+                   globalThis.calls += 10; \
+                 }}; node.addEventListener('click', objectListener);",
+            )
             .unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(!vm
+        .dispatch_host_click(family, HostObjectKey::new(7, 3, 42))
+        .unwrap());
+    assert_eq!(vm.execute_script(&read_calls).unwrap(), Value::Number(13.0));
+    vm.execute_script(
+        &crate::compile(
+            &crate::parse(
+                "node.removeEventListener('click', listener); \
+                 node.removeEventListener('click', objectListener); objectListener = undefined;",
+            )
+            .unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(!vm
+        .dispatch_host_click(family, HostObjectKey::new(7, 3, 42))
+        .unwrap());
+    assert_eq!(vm.execute_script(&read_calls).unwrap(), Value::Number(14.0));
+    vm.execute_script(
+        &crate::compile(
+            &crate::parse("node.removeEventListener('click', listener, true);").unwrap(),
+        )
+        .unwrap(),
     )
     .unwrap();
     vm.execute_script(&crate::compile(&crate::parse("listener = undefined;").unwrap()).unwrap())
@@ -1104,7 +1143,7 @@ fn host_click_listener_removal_and_receiver_checks_are_exact() {
     assert!(!vm
         .dispatch_host_click(family, HostObjectKey::new(7, 3, 42))
         .unwrap());
-    assert_eq!(vm.execute_script(&read_calls).unwrap(), Value::Number(1.0));
+    assert_eq!(vm.execute_script(&read_calls).unwrap(), Value::Number(14.0));
 }
 
 #[cfg_attr(test, test)]
@@ -1594,10 +1633,144 @@ fn temporal_duration_receiver_rejects_invalid_internal_values() {
     ));
 }
 
+/// Argument charges must not outlive a run: after one run the document owes
+/// only what the program itself retains, so running the same program again
+/// (fresh bindings, same cached code) leaves the account unchanged.
+fn assert_rerun_leaves_the_account_unchanged(vm: &mut Vm, code: &Bytecode, source: &str) {
+    vm.collect_realm_garbage().unwrap();
+    let first = vm.host_scheduling_usage().unwrap().payload_bytes;
+    assert_eq!(vm.execute_script(code), Ok(Value::Number(0.0)), "{source}");
+    vm.collect_realm_garbage().unwrap();
+    let second = vm.host_scheduling_usage().unwrap().payload_bytes;
+    assert_eq!(
+        second, first,
+        "{source}: a rerun changed the retained charge"
+    );
+}
+
+#[cfg_attr(test, test)]
+fn constructor_entry_retains_argument_charges_during_user_callbacks() {
+    for source in [
+        "var C = class { field = observe(); }; new C(0); new C('payload'); 0;",
+        "var C = class { field = (observe(), (() => { throw 7; })()); }; try { new C(0); } catch {} try { new C('payload'); } catch {} 0;",
+        "function C() {} var T = new Proxy(C, { get(target, key) { if (key === 'prototype') observe(); return Reflect.get(target, key); } }); Reflect.construct(C, [0], T); Reflect.construct(C, ['payload'], T); 0;",
+        "function C() {} var T = new Proxy(C, { get(target, key) { if (key === 'prototype') { observe(); throw 7; } return Reflect.get(target, key); } }); try { Reflect.construct(C, [0], T); } catch {} try { Reflect.construct(C, ['payload'], T); } catch {} 0;",
+    ] {
+        let mut vm = Vm::default();
+        vm.use_bounded_host_microtask_checkpoints().unwrap();
+        let counter = vm.displaced_execution_bytes.clone();
+        let observed = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let recorded = observed.clone();
+        let callback_counter = counter.clone();
+        vm.install_host_function("observe", 0, move |_args: &[HostValue]| {
+            recorded.borrow_mut().push(callback_counter.get());
+            Ok(HostValue::Undefined)
+        })
+        .unwrap();
+
+        let code = crate::compile(&crate::parse(source).unwrap()).unwrap();
+        assert_eq!(vm.execute_script(&code), Ok(Value::Number(0.0)));
+        let observed = observed.borrow();
+        assert_eq!(observed.len(), 2, "{source}");
+        // `Reflect.construct` receives its arguments in a managed array, which
+        // the heap (not the native scheduling charge) accounts for.
+        let native_argument_bytes = if source.contains("Reflect.construct") { 0 } else { 14 };
+        assert_eq!(observed[1], observed[0] + native_argument_bytes, "{source}: {observed:?}");
+        assert_eq!(counter.get(), 0, "{source}");
+        let persistent = vm.global_binding_storage_bytes();
+        assert!(persistent > 0);
+        assert_eq!(vm.displaced_execution_control_bytes.get(), 0);
+        drop(observed);
+        assert_rerun_leaves_the_account_unchanged(&mut vm, &code, source);
+    }
+}
+
+#[cfg_attr(test, test)]
+fn proxy_forwarding_transfers_argument_charges_without_duplicate_owners() {
+    let mut vm = Vm::default();
+    vm.use_bounded_host_microtask_checkpoints().unwrap();
+    let counter = vm.displaced_execution_bytes.clone();
+    let observed = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let recorded = observed.clone();
+    let callback_counter = counter.clone();
+    vm.install_host_function("observe", 1, move |_args: &[HostValue]| {
+        recorded.borrow_mut().push(callback_counter.get());
+        Ok(HostValue::Undefined)
+    })
+    .unwrap();
+
+    let source = "observe('payload'); var P = new Proxy(observe, {}); P('payload'); new Proxy(P, {})('payload'); var Q = new Proxy(observe, { get apply() { observe(); return undefined; } }); Q('payload'); new Proxy(observe, { apply(target, receiver, args) { return Reflect.apply(target, receiver, args); } })('payload'); var T = new Proxy(observe, { get apply() { observe(); throw 7; } }); try { T('payload'); } catch {} 0;";
+    let code = crate::compile(&crate::parse(source).unwrap()).unwrap();
+    assert_eq!(vm.execute_script(&code), Ok(Value::Number(0.0)));
+    // The sixth call receives its arguments through `Reflect.apply` in a
+    // managed array, so its native charge was transferred to the heap rather
+    // than duplicated.
+    assert_eq!(*observed.borrow(), vec![14, 14, 14, 14, 14, 0, 14]);
+    assert_eq!(counter.get(), 0);
+    let persistent = vm.global_binding_storage_bytes();
+    assert!(persistent > 0);
+    assert_eq!(vm.displaced_execution_control_bytes.get(), 0);
+    assert_rerun_leaves_the_account_unchanged(&mut vm, &code, source);
+}
+
+#[cfg_attr(test, test)]
+fn tail_eval_retains_its_source_argument_charges() {
+    let mut vm = Vm::default();
+    vm.use_bounded_host_microtask_checkpoints().unwrap();
+    let counter = vm.displaced_execution_bytes.clone();
+    let observed = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let recorded = observed.clone();
+    let callback_counter = counter.clone();
+    vm.install_host_function("observe", 0, move |_args: &[HostValue]| {
+        recorded.borrow_mut().push(callback_counter.get());
+        Ok(HostValue::Undefined)
+    })
+    .unwrap();
+
+    let source =
+        "eval('observe();0;'); function f() { 'use strict'; return eval('observe();0;'); } f(); 0;";
+    let code = crate::compile(&crate::parse(source).unwrap()).unwrap();
+    assert_eq!(vm.execute_script(&code), Ok(Value::Number(0.0)));
+    // The strict tail caller also retains its 20-byte directive completion.
+    assert_eq!(*observed.borrow(), vec![24, 44]);
+    assert_eq!(counter.get(), 0);
+    let persistent = vm.global_binding_storage_bytes();
+    assert!(persistent > 0);
+    assert_eq!(vm.displaced_execution_control_bytes.get(), 0);
+    assert_rerun_leaves_the_account_unchanged(&mut vm, &code, source);
+}
+
+#[cfg_attr(test, test)]
+fn parameter_initialization_transfers_argument_charges_to_the_vm() {
+    for kind in ["function", "function*", "async function", "async function*"] {
+        let mut vm = Vm::default();
+        vm.use_bounded_host_microtask_checkpoints().unwrap();
+        let counter = vm.displaced_execution_bytes.clone();
+        let observed = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let recorded = observed.clone();
+        let callback_counter = counter.clone();
+        vm.install_host_function("observe", 0, move |_args: &[HostValue]| {
+            recorded.borrow_mut().push(callback_counter.get());
+            Ok(HostValue::Undefined)
+        })
+        .unwrap();
+
+        let source = format!("{kind} f(value, checked = observe()) {{}} f('payload'); 0;");
+        let code = crate::compile(&crate::parse(&source).unwrap()).unwrap();
+        assert_eq!(vm.execute_script(&code), Ok(Value::Number(0.0)));
+        assert_eq!(*observed.borrow(), vec![0], "{kind}");
+        assert_eq!(counter.get(), 0, "{kind}");
+    }
+}
+
 impl crate::Vm {
     /// Runs retained VM contracts in unit and coverage builds.
     #[doc(hidden)]
     pub fn verify_retained_vm_contracts() {
+        constructor_entry_retains_argument_charges_during_user_callbacks();
+        proxy_forwarding_transfers_argument_charges_without_duplicate_owners();
+        tail_eval_retains_its_source_argument_charges();
+        parameter_initialization_transfers_argument_charges_to_the_vm();
         calls_materialize_their_own_errors_while_a_native_acts_for_another_realm();
         internal_array_append_propagates_length_overflow_and_preserves_prior_writes();
         collection_and_array_helpers_reject_foreign_heap_handles();
@@ -1643,3 +1816,6 @@ impl crate::Vm {
         temporal_duration_receiver_rejects_invalid_internal_values();
     }
 }
+
+#[path = "independent_boundary_contracts.rs"]
+mod independent_boundary_contracts;

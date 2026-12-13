@@ -67,6 +67,52 @@ Let a BlueIce page opt in to TypeScript source without a build-time `.js` artifa
 
 ## Standalone implementation and first BlueJS integration status
 
+**Host-profile integration correction (2026-10-14):** The merged browser
+branch restores complete-overload-set interface heritage checks, nested
+function direct lowering (including class method, try and while bodies),
+keyword-named dot members such as iterator `.return()`, and the 64-level
+named-function parser limit. Eight strict verdict/error-code controls were
+recorded with TypeScript 5.9.3, with nine further weak inherited option-record
+controls. Prototype-only host constructors are rejected, and inheritance
+lookup exhaustion reports a resource error. Existing native closure, drag
+constructor, event and iterator tests verify execution. See the
+[M0a evidence record](../phase-13-bluejs-engine/BROWSER_INTEGRATION_MILESTONES.md#milestone-record).
+Earlier subset summaries below retain their historical boundaries.
+
+**Checked host-boundary correction (2026-10-15):**
+M1n on the browser-integration branch retains ambient callable value queries
+across declaration modules and lexical shadowing, validates missing property
+prefixes/indexed calls, and carries resolved query types into inferred
+declarations. Compiler fingerprints include `value-boundaries-v1`; the owner
+declaration graph remains closed and File DOM v13/v14 artifacts stay immutable.
+Public compiler/profile and real Core/child refusal controls pass, along with
+all 164 compiler/bridge targets, related host/MCP acceptance, workspace
+build/Clippy/formatting and the full pinned Test262 comparison against M1m.
+Final evidence is recorded in the
+[M1n record](../phase-13-bluejs-engine/BROWSER_INTEGRATION_MILESTONES.md#milestone-record)
+and [checker contract](../phase-13-bluejs-engine/HOST_TYPING_BOUNDARIES.md).
+
+**Typed page errors (M1o, 2026-10-15):** The owner selects the new
+File DOM v15 artifact with `ErrorEvent`, `reportError`, `onerror` and global
+EventTarget methods. Older declarations retain their bytes and reject these
+names. Public checked profile controls, real mixed-language Core/MCP acceptance,
+all 24 related Rust targets, formatting and workspace Clippy/build pass. The
+complete pinned Test262 inventory matches M1n; evidence is recorded in the
+[milestone record](../phase-13-bluejs-engine/BROWSER_INTEGRATION_MILESTONES.md#milestone-record).
+Original error source mapping stays open; see the
+[error contract](../phase-13-bluejs-engine/HOST_ERROR_REPORTING.md).
+
+**Typed page rejections (M1p, 2026-10-15):** File DOM v16 extends
+the immutable v15 inventory with three rejection globals and checked listener
+overloads. Event construction retains an opaque object and arbitrary reason;
+readonly fields, wrong handlers and old-profile absence retain refusal controls.
+The mixed-language MCP fixture uses a declared `Blob.text()` Promise and a
+named typed callback; the owner still refuses undeclared standard-library
+value globals such as `Promise`. All 37 related Rust targets, real Core/MCP,
+formatting and workspace/all-target Clippy/build pass. The complete pinned
+Test262 inventory matches M1o; final evidence is recorded in the
+[milestone record](../phase-13-bluejs-engine/BROWSER_INTEGRATION_MILESTONES.md#milestone-record).
+
 The direct bridge lowers parenthesized `new Identifier(args)` expressions with normal or spread arguments. Member constructors and omitted parentheses remain excluded.
 
 The direct bridge lowers `delete` only for ordinary dot or bracket property references (without optional chaining). Identifier and non-reference operands remain outside the v1 subset.

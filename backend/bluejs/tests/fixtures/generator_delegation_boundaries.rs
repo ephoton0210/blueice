@@ -13,18 +13,18 @@ fn interpreter_exit(kind: u8, promise: ObjectId) -> InterpreterExit {
         1 => InterpreterExit::Yield {
             value: Value::Number(42.0),
             pc: 7,
-            iterators: Vec::new(),
-            handlers: Vec::new(),
+            iterators: Vec::new().into(),
+            handlers: Vec::new().into(),
         },
         2 => InterpreterExit::Suspend {
             pc: 7,
-            iterators: Vec::new(),
-            handlers: Vec::new(),
+            iterators: Vec::new().into(),
+            handlers: Vec::new().into(),
         },
         _ => InterpreterExit::Await {
             promise,
             pc: 7,
-            handlers: Vec::new(),
+            handlers: Vec::new().into(),
         },
     }
 }
@@ -102,11 +102,18 @@ fn async_request_turns_separate_awaited_operands_and_reject_resumption_after_com
         let mut control = vm.heap.async_generator_control(generator).unwrap().unwrap();
         control.status = AsyncGeneratorStatus::Completed;
         control.next_request_id = 2;
-        control.requests.push_back(AsyncGeneratorRequest {
-            id: 1,
-            target,
-            completion,
-        });
+        control
+            .push_request(AsyncGeneratorRequest {
+                value_storage: None,
+                scheduling: crate::vm::HeapReactionLease::unowned(),
+                id: 1,
+                target,
+                completion,
+                origin: crate::heap::AsyncGeneratorOrigin::unowned(
+                    crate::diagnostics::ThrowOrigin::default(),
+                ),
+            })
+            .unwrap();
         vm.heap
             .set_async_generator_control(generator, control)
             .unwrap();
@@ -334,6 +341,7 @@ fn async_scheduler_helpers_reject_foreign_heap_handles_before_queue_changes() {
         vm.replace_async_generator_request(
             foreign,
             AsyncGeneratorCompletion::Next(Value::Undefined),
+            None,
         ),
         vm.finish_async_delegation(foreign, Value::Undefined),
     ] {
@@ -371,6 +379,7 @@ fn request_replacement_checks_the_brand_and_requires_a_queue_head() {
             vm.replace_async_generator_request(
                 generator,
                 crate::heap::AsyncGeneratorCompletion::ResumeThrow(Value::Number(7.0)),
+                None,
             ),
             Err(error)
         );

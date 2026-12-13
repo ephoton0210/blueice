@@ -37,6 +37,8 @@ REGEX_POOL_FIXTURE = re.compile(
     r'pub\s+use\s+pool_boundary_contracts::verify_regex_pool_boundary_contracts\s*;')
 PUBLIC_TEST_PATTERN = r"(?:#\[[^\n]*\]\s*)*#\[test\]\s*(?:#\[[^\n]*\]\s*)*fn\s+(\w+)\s*"
 ISOLATED_FIXTURES = {
+    "backend/bluejs/tests/fixtures/independent_boundary_contracts.rs":
+        ("vm::tests::independent_boundary_contracts::", "verify_independent_boundary_contracts"),
     "backend/bluejs/tests/fixtures/common_boundary_contracts.rs":
         ("vm::classification::boundary_contracts::", "verify_common_boundary_contracts"),
     "backend/bluejs/tests/fixtures/payload_accounting_contracts.rs":
@@ -199,7 +201,9 @@ def partition_plan(manager, files=None, base=None):
         if not path.is_file() or not anchor:
             unknown.append(name)
             continue
-        after = path.read_text()
+        # Compare the same exact UTF-8 bytes retained in the frozen anchor.
+        # Universal-newline reads would make unchanged CRLF bodies differ.
+        after = path.read_bytes().decode("utf-8")
         symbols = changed_symbols(frozen.get(name, ""), after)
         body_only = outside_functions(frozen.get(name, "")) == outside_functions(after)
         opcodes = changed_opcodes(frozen.get(name, ""), after) if name.endswith("/interpreter.rs") else []

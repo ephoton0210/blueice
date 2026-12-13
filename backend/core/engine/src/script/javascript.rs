@@ -170,6 +170,33 @@ pub enum BlueTsPageExecutionReport {
 /// executor may both implement it, but a session selects at most one owner for
 /// a page at a time.
 pub trait PageJavaScriptExecutor {
+    /// Reads bounded copied diagnostics; never resumes page execution.
+    fn drain_console(
+        &mut self,
+        _tabs: &TabManager,
+        _tab: TabId,
+    ) -> io::Result<blueice_ipc::console::ConsoleMessages> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Page console is unavailable",
+        ))
+    }
+    /// Earliest runnable page task, in Core's monotonic clock. A child
+    /// supplies a relative delay rather than sharing its clock epoch.
+    fn next_task_wake(&self) -> Option<std::time::Instant> {
+        None
+    }
+
+    /// A distinct frame-scheduled script entry, called before the session's
+    /// dirty layout/paint publication. It does not drain ordinary task sources.
+    fn run_render_opportunities_serving_script(
+        &mut self,
+        _tabs: &mut TabManager,
+        _script_requests: Option<&ScriptRequestReceiver>,
+    ) -> io::Result<()> {
+        Ok(())
+    }
+
     /// Synchronizes current tab/document state and records bounded source-free
     /// execution results.
     fn synchronize_and_execute(&mut self, tabs: &TabManager) -> io::Result<()>;
@@ -197,6 +224,48 @@ pub trait PageJavaScriptExecutor {
         _script_requests: Option<&ScriptRequestReceiver>,
     ) -> io::Result<Option<bool>> {
         Ok(None)
+    }
+
+    fn dispatch_file_selection_serving_script(
+        &mut self,
+        _tabs: &mut TabManager,
+        _tab_id: TabId,
+        _node_id: u64,
+        _event: blueice_ipc::page_host::PageHostFileSelectionEvent,
+        _script_requests: Option<&ScriptRequestReceiver>,
+    ) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn dispatch_drag_serving_script(
+        &mut self,
+        _tabs: &mut TabManager,
+        _tab_id: TabId,
+        _node_id: u64,
+        _event: blueice_ipc::page_host::PageHostDragEvent,
+        _script_requests: Option<&ScriptRequestReceiver>,
+    ) -> io::Result<Option<blueice_ipc::page_host::PageHostDragOutcome>> {
+        Ok(None)
+    }
+
+    fn flush_drag_tasks_serving_script(
+        &mut self,
+        _tabs: &mut TabManager,
+        _tab_id: TabId,
+        _script_requests: Option<&ScriptRequestReceiver>,
+    ) -> io::Result<()> {
+        Ok(())
+    }
+
+    /// Runs a bounded browser turn after all document scripts or after a
+    /// native event/default sequence. Implementations keep their own realms.
+    fn flush_browser_tasks_serving_script(
+        &mut self,
+        _tabs: &mut TabManager,
+        _tab_id: TabId,
+        _script_requests: Option<&ScriptRequestReceiver>,
+    ) -> io::Result<()> {
+        Ok(())
     }
 
     /// Drains one tab's reports without exposing or consuming another tab's

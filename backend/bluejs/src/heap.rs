@@ -26,6 +26,7 @@
 //! an allocator guarantee or a whole-process memory limit.
 
 use crate::native::NativeFunction;
+use crate::vm::{HeapNativeBudget, HeapReactionLease, SharedBytecode};
 use crate::{Bytecode, JsString, JsSymbol, ObjectId, PropertyDescriptor, PropertyName, Value};
 use num_bigint::BigInt;
 use std::collections::hash_map::DefaultHasher;
@@ -44,13 +45,45 @@ mod capabilities;
 pub(crate) use capabilities::ObjectCapabilities;
 mod collection_iteration;
 pub(crate) use collection_iteration::CollectionEntry;
+mod async_generator_storage;
+mod collector;
 mod core;
 mod debugger;
 mod exotic;
 mod lifecycle;
+pub(crate) use collector::CollectorMarks;
+use collector::{CollectorWorkspace, ProtectedRoots};
+mod managed_bytes;
+pub(crate) use managed_bytes::DocumentHeapBudget;
+use managed_bytes::ManagedBytes;
+mod realm_roots;
+pub(crate) use realm_roots::RealmRoot;
 mod object_storage;
+mod root_table;
+use root_table::RootTable;
+#[cfg(test)]
+#[path = "../tests/fixtures/event_target_registration_gc.rs"]
+mod event_registration_gc_tests;
+mod finalization_storage;
+#[cfg(any(test, coverage))]
+#[path = "../tests/fixtures/namespace_payload_storage.rs"]
+mod namespace_payload_storage_tests;
 #[cfg(test)]
 mod tests;
+mod web_abort;
+mod web_drag_drop;
+mod web_event_target;
+mod web_file_api;
+mod web_file_reader;
+mod web_streams;
+mod web_url;
+pub(crate) use web_abort::{AbortData, AbortHook};
+pub(crate) use web_drag_drop::{DragEventState, DragItem, DragItemData, DragStore, DragStoreMode};
+pub(crate) use web_event_target::{WebListener, WebTargetData};
+pub(crate) use web_file_reader::{FileReadKind, FileReaderState, PreparedFileReaderUpdate};
+pub(crate) use web_streams::{
+    PullInto, StreamData, StreamRead, StreamReader, StreamTee, WebStreamState,
+};
 
 /// A persistent root registration, independent of other registrations
 /// of the same object. Release it with [`Heap::unroot`]. Copying or
@@ -64,7 +97,8 @@ pub struct RootId {
 /// Collector tuning for the managed object store. Byte accounting
 /// charges object records, property records, both stored copies of
 /// each key, and string value payloads (two bytes per UTF-16 code unit).
-/// Hash-table/vector spare capacity,
+/// Namespace export lists and their UTF-16 names use retained capacity.
+/// Other hash-table/vector spare capacity,
 /// allocator overhead, GC/root bookkeeping, and Rust-caller-owned
 /// values are outside this budget; it is explicitly not an RSS limit.
 #[derive(Debug, Clone, Copy)]
@@ -105,8 +139,17 @@ pub enum HeapError {
     ImmutableArrayBuffer,
     UninitializedModuleExport,
     ReadOnlyProperty,
-    HeapLimitExceeded { limit: usize },
+    HeapLimitExceeded {
+        limit: usize,
+    },
+    CollectorStorageLimit,
+    RootStorageLimit,
+    AsyncGeneratorStorageLimit,
+    CodeSourceStorageLimit,
     IdExhausted,
+    /// The heap was told not to collect during this operation and one was needed;
+    /// raised before the operation changed anything, so it can be run again.
+    CollectionDeferred,
 }
 
 impl fmt::Display for HeapError {
@@ -136,6 +179,17 @@ impl fmt::Display for HeapError {
                 write!(f, "BlueJS managed heap limit exceeded ({limit} bytes)")
             }
             Self::IdExhausted => write!(f, "BlueJS heap identity counter exhausted"),
+            Self::CollectionDeferred => write!(f, "a BlueJS collection was deferred"),
+            Self::RootStorageLimit => write!(f, "BlueJS root table native storage limit exceeded"),
+            Self::AsyncGeneratorStorageLimit => {
+                write!(f, "BlueJS async generator request storage limit exceeded")
+            }
+            Self::CodeSourceStorageLimit => {
+                write!(f, "BlueJS code source native storage limit exceeded")
+            }
+            Self::CollectorStorageLimit => {
+                write!(f, "BlueJS collector native storage limit exceeded")
+            }
         }
     }
 }
@@ -180,7 +234,8 @@ pub(crate) struct IteratorHelperState {
     pub executing: bool,
     pub kind: IteratorHelperKind,
 }
-pub(crate) type ClosureState = (Rc<Bytecode>, Vec<ObjectId>, Value, Option<ObjectId>);
+pub(crate) type ClosureEntryStorage<'a> = (&'a [ObjectId], &'a [Value], &'a Value);
+pub(crate) type ClosureState = (SharedBytecode, Vec<ObjectId>, Value, Option<ObjectId>);
 
 /// The class-declaration side of an ECMAScript private element.  These
 /// entries live on the declaring class's home object, never in ordinary
@@ -197,20 +252,12 @@ pub(crate) enum PrivateElement {
 
 impl PrivateElement {
     fn references(&self) -> impl Iterator<Item = ObjectId> + '_ {
-        match self {
-            Self::Field => Vec::new().into_iter(),
-            Self::Method(value) => value
-                .object_id()
-                .into_iter()
-                .collect::<Vec<_>>()
-                .into_iter(),
-            Self::Accessor { get, set } => get
-                .iter()
-                .chain(set.iter())
-                .filter_map(Value::object_id)
-                .collect::<Vec<_>>()
-                .into_iter(),
-        }
+        let (get, set) = match self {
+            Self::Field => (None, None),
+            Self::Method(value) => (Some(value), None),
+            Self::Accessor { get, set } => (get.as_ref(), set.as_ref()),
+        };
+        get.into_iter().chain(set).filter_map(Value::object_id)
     }
 }
 
@@ -241,9 +288,9 @@ impl ClosureMetadata {
 const CLOSURE_METADATA_BYTES: usize = size_of::<ClosureMetadata>();
 
 /// The interpreter handler state that must remain attached to a suspended
-/// generator frame.  It contains only bytecode and frame offsets, so keeping
-/// it with the heap-owned frame also keeps a `yield` in a catch or finally
-/// block independent of the VM's ambient execution context.
+/// generator frame. Keeping offsets and saved throw provenance with the
+/// heap-owned frame makes a `yield` in a catch or finally block independent
+/// of the VM's ambient execution context.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GeneratorHandlerState {
     Try,
@@ -262,6 +309,9 @@ pub(crate) struct GeneratorHandlerFrame {
     /// Index into `GeneratorState::Suspended::pending_completions` while a
     /// finally block is running an abrupt completion.
     pub(crate) pending: Option<usize>,
+    /// Captured at catch/finalizer entry; a disposal catch transfers its
+    /// origin to the enclosing finalizer's pending completion.
+    pub(crate) pending_origin: crate::diagnostics::ThrowOrigin,
 }
 
 /// A catchable completion displaced with a generator frame.  VM-only resource
@@ -281,16 +331,27 @@ pub(crate) enum GeneratorPendingCompletion {
 }
 
 impl GeneratorPendingCompletion {
+    #[cfg(any(test, coverage))]
     fn references(&self) -> Vec<ObjectId> {
+        let mut ids = Vec::new();
+        self.visit_references(&mut |id| ids.push(id));
+        ids
+    }
+    fn visit_references(&self, visit: &mut dyn FnMut(ObjectId)) {
         match self {
-            Self::Throw(value) | Self::Return(value) => value.object_id().into_iter().collect(),
-            Self::TailRecur(values) => values.iter().filter_map(Value::object_id).collect(),
+            Self::Throw(value) | Self::Return(value) => {
+                value.object_id().into_iter().for_each(&mut *visit)
+            }
+            Self::TailRecur(values) => values
+                .iter()
+                .filter_map(Value::object_id)
+                .for_each(&mut *visit),
             Self::ReferenceError(_)
             | Self::TypeError(_)
             | Self::RangeError(_)
             | Self::SyntaxError(_)
             | Self::Test262(_)
-            | Self::Jump { .. } => Vec::new(),
+            | Self::Jump { .. } => (),
         }
     }
 
@@ -301,9 +362,9 @@ impl GeneratorPendingCompletion {
             | Self::TypeError(message)
             | Self::RangeError(message)
             | Self::SyntaxError(message)
-            | Self::Test262(message) => message.len(),
+            | Self::Test262(message) => message.capacity(),
             Self::TailRecur(values) => {
-                values.len() * size_of::<Value>()
+                values.capacity() * size_of::<Value>()
                     + values.iter().map(Value::payload_bytes).sum::<usize>()
             }
             Self::Jump { .. } => 0,
@@ -331,13 +392,76 @@ pub(crate) struct GeneratorDelegate {
 
 /// A generator's suspended execution context. The VM moves this out while
 /// `.next()` runs, then restores it before any subsequent allocation.
-// The suspended frame is intentionally inline: it moves atomically between a
-// generator heap slot and the interpreter, and is already stored behind a
-// `Box<GeneratorState>` in `ObjectKind::Generator`.
+/// `async-dispose` hint on a DisposableResource Record.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DisposeHint {
+    Sync,
+    Async,
+}
+
+/// A single entry of a DisposeCapability Record's `[[DisposableResourceStack]]`.
+///
+/// `receiver` is the value `method` is called on; `argument`, when present,
+/// is passed as the sole call argument instead of being used as the
+/// receiver. This lets `DisposableStack.prototype.adopt`'s synthetic
+/// `() => onDispose(value)` closure (spec `CreateDisposableResource`'s
+/// captured Abstract Closure) collapse into an ordinary call description
+/// rather than needing its own heap-allocated closure object: `defer`/plain
+/// resources call `method` on `receiver` with no arguments, while `adopt`
+/// calls `method` on `undefined` with `argument` as the one parameter.
+pub(crate) struct DisposableResource {
+    pub(crate) receiver: Value,
+    pub(crate) argument: Option<Value>,
+    pub(crate) method: Option<Value>,
+    // Not yet read: `dispose_resources_sync` treats every resource
+    // uniformly (see its own doc comment for the one case, a method-less
+    // `async-dispose` resource, where the real algorithm's behavior
+    // depends on this field and this implementation's does not).
+    #[allow(dead_code)]
+    pub(crate) hint: DisposeHint,
+    /// An `async-dispose` resource whose method is the sync `@@dispose`
+    /// fallback: `Dispose` still awaits, but the method's result is
+    /// discarded rather than awaited (its promise may never settle).
+    pub(crate) sync_fallback: bool,
+}
+
+impl DisposableResource {
+    pub(crate) fn values(&self) -> impl Iterator<Item = &Value> + Clone {
+        std::iter::once(&self.receiver)
+            .chain(self.argument.iter())
+            .chain(self.method.iter())
+    }
+}
+
+/// A sloppy direct eval declaration installed in an ordinary function's
+/// VariableEnvironment. Unlike global bindings it is neither permanent nor
+/// property-backed: it lives for the frame, may be deleted, and closures keep
+/// its cell alive when they capture it.
+#[derive(Clone)]
+pub(crate) struct DynamicEvalBinding {
+    pub(crate) cell: ObjectId,
+    /// A direct eval can introduce a binding in the active function's
+    /// VariableEnvironment that shadows a statically captured binding from
+    /// an outer function. Track the exact captured cells, rather than only
+    /// the name: an eval-local block function can use the same name while
+    /// remaining an independent lexical binding.
+    pub(crate) shadowed_cells: Vec<ObjectId>,
+}
+
+pub(crate) struct GeneratorResumeLayout {
+    pub(crate) bytes: usize,
+    pub(crate) stack: usize,
+    pub(crate) completions: usize,
+    pub(crate) with_objects: usize,
+    pub(crate) callee: Option<ObjectId>,
+}
+
+// The suspended frame moves atomically between a generator heap slot and the
+// interpreter and is already boxed in ObjectKind::Generator.
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum GeneratorState {
     Start {
-        code: Rc<Bytecode>,
+        code: SharedBytecode,
         captures: Vec<ObjectId>,
         callee: Value,
         receiver: Value,
@@ -347,16 +471,18 @@ pub(crate) enum GeneratorState {
         with_objects: Vec<Value>,
     },
     Suspended {
-        code: Rc<Bytecode>,
+        code: SharedBytecode,
         pc: usize,
         stack: Vec<Value>,
         bindings: Vec<Option<Value>>,
-        cells: Vec<(usize, ObjectId)>,
+        cells: crate::slot_map::CellMap,
         this: Value,
         args: Vec<Value>,
         completion: Value,
         completion_empty: bool,
         active_scopes: Vec<u32>,
+        disposables: Vec<DisposableResource>,
+        dispose_marks: Vec<usize>,
         /// Open iterator records from a destructuring operation at the yield
         /// suspension point. They must survive GC and be closed by a later
         /// generator return/throw completion.
@@ -375,7 +501,7 @@ pub(crate) enum GeneratorState {
         /// Set only while a compiler-declared ordinary `yield*` loop is
         /// suspended at its public yield boundary.
         delegate: Option<GeneratorDelegate>,
-        dynamic_bindings: Vec<(String, ObjectId, Vec<ObjectId>)>,
+        dynamic_bindings: HashMap<String, DynamicEvalBinding>,
         home: Option<ObjectId>,
         callee: Value,
         /// The `with` objects in scope at the suspension point: the ones the
@@ -411,16 +537,19 @@ pub(crate) enum AsyncGeneratorCompletion {
 }
 
 impl AsyncGeneratorCompletion {
-    fn references(&self) -> impl Iterator<Item = ObjectId> + '_ {
+    pub(crate) fn value(&self) -> &Value {
         match self {
             Self::Next(value)
             | Self::Return(value)
             | Self::Throw(value)
             | Self::ReturnAwaited(value)
             | Self::ResumeReturn(value)
-            | Self::ResumeThrow(value) => value.object_id(),
+            | Self::ResumeThrow(value) => value,
         }
-        .into_iter()
+    }
+
+    fn references(&self) -> impl Iterator<Item = ObjectId> + '_ {
+        self.value().object_id().into_iter()
     }
 }
 
@@ -428,11 +557,21 @@ impl AsyncGeneratorCompletion {
 /// the Promise target here, rather than only in a suspended VM continuation,
 /// preserves FIFO ordering and gives the collector one owner for later
 /// queued arguments and capabilities.
-#[derive(Clone)]
 pub(crate) struct AsyncGeneratorRequest {
     pub(crate) id: u64,
     pub(crate) completion: AsyncGeneratorCompletion,
     pub(crate) target: ObjectId,
+    pub(crate) origin: Rc<AsyncGeneratorOrigin>,
+    pub(crate) scheduling: Rc<HeapReactionLease>,
+    // Destroy the independently owned primitive before returning its credit.
+    pub(crate) value_storage: Option<crate::vm::HeapNativeCharge>,
+}
+
+/// Shared provenance contains no heap edges and keeps its original account
+/// until the last request or independent provenance snapshot is destroyed.
+pub(crate) struct AsyncGeneratorOrigin {
+    value: crate::diagnostics::ThrowOrigin,
+    storage: std::cell::RefCell<Option<crate::vm::HeapNativeCharge>>,
 }
 
 /// States which prevent `AsyncGeneratorResumeNext` from running a second
@@ -447,11 +586,12 @@ pub(crate) enum AsyncGeneratorStatus {
     Completed,
 }
 
-#[derive(Clone)]
 pub(crate) struct AsyncGeneratorControl {
     pub(crate) status: AsyncGeneratorStatus,
     pub(crate) requests: VecDeque<AsyncGeneratorRequest>,
     pub(crate) next_request_id: u64,
+    pub(crate) owner: Option<HeapNativeBudget>,
+    pub(crate) storage: Option<crate::vm::HeapNativeCharge>,
 }
 
 impl Default for AsyncGeneratorControl {
@@ -460,76 +600,169 @@ impl Default for AsyncGeneratorControl {
             status: AsyncGeneratorStatus::SuspendedStart,
             requests: VecDeque::new(),
             next_request_id: 0,
+            owner: None,
+            storage: None,
         }
     }
 }
 
 impl AsyncGeneratorControl {
     fn managed_bytes(&self) -> usize {
-        self.requests.len() * size_of::<AsyncGeneratorRequest>()
-            + self
-                .requests
-                .iter()
-                .map(|request| match &request.completion {
-                    AsyncGeneratorCompletion::Next(value)
-                    | AsyncGeneratorCompletion::Return(value)
-                    | AsyncGeneratorCompletion::Throw(value)
-                    | AsyncGeneratorCompletion::ReturnAwaited(value)
-                    | AsyncGeneratorCompletion::ResumeReturn(value)
-                    | AsyncGeneratorCompletion::ResumeThrow(value) => value.payload_bytes(),
-                })
-                .sum::<usize>()
+        (if self.storage.is_none() {
+            self.requests.len() * size_of::<AsyncGeneratorRequest>()
+        } else {
+            0
+        }) + self
+            .requests
+            .iter()
+            .map(|request| request.origin.unowned_bytes() + request.unowned_value_bytes())
+            .sum::<usize>()
     }
 
+    #[cfg(test)]
     fn references(&self) -> Vec<ObjectId> {
-        self.requests
-            .iter()
-            .flat_map(|request| {
-                std::iter::once(request.target).chain(request.completion.references())
-            })
-            .collect()
+        let mut ids = Vec::new();
+        self.visit_references(&mut |id| ids.push(id));
+        ids
+    }
+    fn visit_references(&self, visit: &mut dyn FnMut(ObjectId)) {
+        for request in &self.requests {
+            visit(request.target);
+            request.completion.references().for_each(&mut *visit);
+        }
     }
 }
 
 impl GeneratorState {
-    fn managed_bytes(&self) -> usize {
-        let reference_bytes = self.references().len() * size_of::<ObjectId>();
+    pub(crate) fn owned_buffer_bytes(&self) -> usize {
+        self.managed_bytes().saturating_sub(size_of::<Self>())
+    }
+
+    pub(crate) fn table_bytes(&self) -> usize {
         match self {
             Self::Suspended {
+                cells,
+                dynamic_bindings,
+                ..
+            } => {
+                let cells = cells
+                    .capacity()
+                    .saturating_mul(size_of::<(usize, ObjectId)>());
+                let dynamic = dynamic_bindings
+                    .capacity()
+                    .saturating_mul(size_of::<(String, DynamicEvalBinding)>());
+                dynamic_bindings.iter().fold(
+                    cells.saturating_add(dynamic),
+                    |bytes, (name, binding)| {
+                        bytes.saturating_add(name.capacity()).saturating_add(
+                            binding
+                                .shadowed_cells
+                                .capacity()
+                                .saturating_mul(size_of::<ObjectId>()),
+                        )
+                    },
+                )
+            }
+            _ => 0,
+        }
+    }
+
+    fn managed_bytes(&self) -> usize {
+        fn slots<T>(values: &Vec<T>) -> usize {
+            values.capacity().saturating_mul(size_of::<T>())
+        }
+        fn values(values: &[Value]) -> usize {
+            values.iter().map(Value::payload_bytes).sum()
+        }
+        let buffers = match self {
+            Self::Start {
+                captures,
+                callee,
+                receiver,
+                args,
+                with_objects,
+                ..
+            } => slots(captures)
+                .saturating_add(slots(args))
+                .saturating_add(slots(with_objects))
+                .saturating_add(values(args))
+                .saturating_add(values(with_objects))
+                .saturating_add(callee.payload_bytes())
+                .saturating_add(receiver.payload_bytes()),
+            Self::Suspended {
+                stack,
+                bindings,
+                this,
+                args,
+                completion,
+                active_scopes,
+                iterators,
                 handlers,
                 pending_completions,
                 completion_saves,
                 async_delegate,
                 delegate,
+                callee,
+                with_objects,
+                disposables,
+                dispose_marks,
                 ..
             } => {
-                reference_bytes
-                    + handlers.len() * size_of::<GeneratorHandlerFrame>()
-                    + pending_completions.len() * size_of::<GeneratorPendingCompletion>()
-                    + pending_completions
-                        .iter()
-                        .map(GeneratorPendingCompletion::managed_bytes)
-                        .sum::<usize>()
-                    + completion_saves.len() * size_of::<(Value, bool)>()
-                    + completion_saves
-                        .iter()
-                        .map(|(value, _)| value.payload_bytes())
-                        .sum::<usize>()
-                    + async_delegate.as_ref().map_or(0, |delegate| {
-                        size_of::<AsyncGeneratorDelegate>() + delegate.record.payload_bytes()
-                    })
-                    + delegate.as_ref().map_or(0, |delegate| {
-                        size_of::<GeneratorDelegate>() + delegate.record.payload_bytes()
-                    })
+                let mut bytes = slots(stack)
+                    .saturating_add(slots(bindings))
+                    .saturating_add(self.table_bytes())
+                    .saturating_add(slots(args))
+                    .saturating_add(slots(active_scopes))
+                    .saturating_add(slots(iterators))
+                    .saturating_add(slots(handlers))
+                    .saturating_add(slots(pending_completions))
+                    .saturating_add(slots(completion_saves))
+                    .saturating_add(slots(with_objects))
+                    .saturating_add(slots(disposables))
+                    .saturating_add(slots(dispose_marks))
+                    .saturating_add(values(stack))
+                    .saturating_add(values(args))
+                    .saturating_add(values(iterators))
+                    .saturating_add(values(with_objects))
+                    .saturating_add(this.payload_bytes())
+                    .saturating_add(callee.payload_bytes())
+                    .saturating_add(completion.payload_bytes());
+                for value in bindings
+                    .iter()
+                    .flatten()
+                    .chain(completion_saves.iter().map(|(value, _)| value))
+                    .chain(disposables.iter().flat_map(DisposableResource::values))
+                {
+                    bytes = bytes.saturating_add(value.payload_bytes());
+                }
+                for handler in handlers {
+                    bytes = bytes.saturating_add(handler.pending_origin.payload_bytes());
+                }
+                for completion in pending_completions {
+                    bytes = bytes.saturating_add(completion.managed_bytes());
+                }
+                for value in async_delegate
+                    .iter()
+                    .map(|delegate| &delegate.record)
+                    .chain(delegate.iter().map(|delegate| &delegate.record))
+                {
+                    bytes = bytes.saturating_add(value.payload_bytes());
+                }
+                bytes
             }
-            Self::Start { args, .. } => {
-                reference_bytes + args.iter().map(Value::payload_bytes).sum::<usize>()
-            }
-            Self::Done | Self::Running => reference_bytes,
-        }
+            Self::Done | Self::Running => 0,
+        };
+        // Every variant occupies the same generator state box. Heap edges
+        // describe reachability; the owned containers describe allocation.
+        size_of::<Self>().saturating_add(buffers)
     }
 
     fn references(&self) -> Vec<ObjectId> {
+        let mut ids = Vec::new();
+        self.visit_references(&mut |id| ids.push(id));
+        ids
+    }
+    fn visit_references(&self, visit: &mut dyn FnMut(ObjectId)) {
         match self {
             Self::Start {
                 captures,
@@ -547,8 +780,9 @@ impl GeneratorState {
                 .chain(args.iter().filter_map(Value::object_id))
                 .chain(*home)
                 .chain(with_objects.iter().filter_map(Value::object_id))
-                .collect(),
+                .for_each(&mut *visit),
             Self::Suspended {
+                disposables,
                 stack,
                 bindings,
                 cells,
@@ -566,7 +800,7 @@ impl GeneratorState {
                 with_objects,
                 ..
             } => {
-                let mut references = stack
+                stack
                     .iter()
                     .chain(with_objects.iter())
                     .chain(bindings.iter().flatten())
@@ -574,27 +808,32 @@ impl GeneratorState {
                     .chain(args.iter())
                     .chain(std::iter::once(completion))
                     .chain(iterators.iter())
+                    .chain(disposables.iter().flat_map(DisposableResource::values))
                     .chain(completion_saves.iter().map(|(value, _)| value))
                     .chain(async_delegate.iter().map(|delegate| &delegate.record))
                     .chain(delegate.iter().map(|delegate| &delegate.record))
                     .filter_map(Value::object_id)
-                    .chain(cells.iter().map(|(_, id)| *id))
-                    .chain(dynamic_bindings.iter().flat_map(|(_, id, shadowed_cells)| {
-                        std::iter::once(*id).chain(shadowed_cells.iter().copied())
+                    .chain(cells.values().copied())
+                    .chain(dynamic_bindings.values().flat_map(|binding| {
+                        std::iter::once(binding.cell).chain(binding.shadowed_cells.iter().copied())
                     }))
                     .chain(*home)
                     .chain(callee.object_id())
-                    .collect::<Vec<_>>();
-                references.extend(
-                    pending_completions
-                        .iter()
-                        .flat_map(GeneratorPendingCompletion::references),
-                );
-                references
+                    .for_each(&mut *visit);
+                for completion in pending_completions {
+                    completion.visit_references(&mut *visit);
+                }
             }
-            Self::Done | Self::Running => Vec::new(),
+            Self::Done | Self::Running => (),
         }
     }
+}
+
+#[derive(Clone)]
+pub(crate) struct WebBlobData {
+    pub bytes: Vec<u8>,
+    pub media_type: JsString,
+    pub file: Option<(JsString, i64)>,
 }
 
 #[derive(Clone)]
@@ -776,13 +1015,13 @@ impl OrderedCollection {
         self.entries[index].take()
     }
 
-    fn references(&self) -> Vec<ObjectId> {
+    fn visit_references(&self, visit: &mut dyn FnMut(ObjectId)) {
         self.entries
             .iter()
             .flatten()
             .flat_map(|(key, value)| [key.object_id(), value.object_id()])
             .flatten()
-            .collect()
+            .for_each(visit)
     }
 }
 
@@ -875,6 +1114,30 @@ enum ObjectKind {
         /// whose bytes nothing may write after that allocation.
         immutable: bool,
     },
+    WebAbortController(ObjectId),
+    WebAbortSignal(Box<AbortData>),
+    WebUrl(Box<url::Url>),
+    WebBlob(WebBlobData),
+    WebFileList(Vec<ObjectId>),
+    WebDOMException {
+        name: JsString,
+        message: JsString,
+    },
+    // Optional browser payloads must not enlarge every ordinary JS object.
+    WebDataTransfer(Box<DragStore>),
+    WebDragItems(ObjectId),
+    WebDragFiles(ObjectId),
+    WebDragItem {
+        store: ObjectId,
+        id: u64,
+    },
+    WebDragEvent(Box<DragEventState>),
+    WebEventTarget(Box<WebTargetData>),
+    WebFileReader(Box<FileReaderState>),
+    WebStream(Box<WebStreamState>),
+    HostSelectionEvent {
+        current_target: Option<ObjectId>,
+    },
     DataView {
         buffer: ObjectId,
         byte_offset: usize,
@@ -906,14 +1169,14 @@ enum ObjectKind {
         initial_name: String,
     },
     Closure {
-        code: Rc<Bytecode>,
+        code: SharedBytecode,
         captures: Vec<ObjectId>,
         this: Value,
     },
     Generator {
         state: Box<GeneratorState>,
         state_bytes: usize,
-        async_control: Option<AsyncGeneratorControl>,
+        async_control: Option<Box<AsyncGeneratorControl>>,
         async_control_bytes: usize,
     },
     BoundFunction(BoundFunction),
@@ -1041,6 +1304,19 @@ impl SharedBuffer {
         let bytes = self.bytes.lock().expect("SharedArrayBuffer lock poisoned");
         let end = offset.checked_add(length)?;
         (end <= bytes.len()).then(|| bytes[offset..end].to_vec())
+    }
+
+    /// Fill storage admitted by the caller without allocating a second copy.
+    pub(crate) fn read_into(&self, offset: usize, output: &mut [u8]) -> bool {
+        let bytes = self.bytes.lock().expect("SharedArrayBuffer lock poisoned");
+        let Some(end) = offset.checked_add(output.len()) else {
+            return false;
+        };
+        let Some(source) = bytes.get(offset..end) else {
+            return false;
+        };
+        output.copy_from_slice(source);
+        true
     }
 
     pub(crate) fn write(&self, offset: usize, values: &[u8]) -> bool {
@@ -1252,9 +1528,9 @@ struct Object {
     /// Host-defined Annex B slot. It changes only the abstract operations
     /// explicitly named by ECMAScript's IsHTMLDDA compatibility semantics.
     is_html_dda: bool,
-    properties: HashMap<PropertyName, Value>,
+    properties: crate::prop_map::PropMap<Value>,
     order: Vec<PropertyName>,
-    attributes: HashMap<PropertyName, PropertyDescriptor>,
+    attributes: crate::prop_map::PropMap<PropertyDescriptor>,
     /// Lazily allocated private internal slots. Ordinary objects pay no
     /// fixed-size cost for private-element support.
     private: Option<Box<PrivateData>>,
@@ -1279,7 +1555,7 @@ impl Object {
         self.properties.get(key).cloned()
     }
 
-    fn references(&self) -> impl Iterator<Item = ObjectId> + '_ {
+    fn visit_references(&self, visit: &mut dyn FnMut(ObjectId)) {
         self.prototype
             .into_iter()
             .chain(self.properties.values().filter_map(Value::object_id))
@@ -1303,77 +1579,8 @@ impl Object {
                             .flat_map(PrivateElement::references),
                     )
             }))
-            .chain(match &self.kind {
-                ObjectKind::Closure { captures, this, .. } => captures
-                    .iter()
-                    .copied()
-                    .chain(this.object_id())
-                    .collect::<Vec<_>>(),
-                ObjectKind::Generator {
-                    state,
-                    async_control,
-                    ..
-                } => state
-                    .references()
-                    .into_iter()
-                    .chain(
-                        async_control
-                            .iter()
-                            .flat_map(AsyncGeneratorControl::references),
-                    )
-                    .collect(),
-                ObjectKind::BoundFunction(bound) => std::iter::once(bound.target)
-                    .chain(bound.this.object_id())
-                    .chain(bound.args.iter().filter_map(Value::object_id))
-                    .collect(),
-                ObjectKind::NativeFunction { function, .. } => function.references(),
-                ObjectKind::Collator { compare, .. } => compare.iter().copied().collect(),
-                ObjectKind::NumberFormat { format, .. } => format.iter().copied().collect(),
-                ObjectKind::DateTimeFormat { format, .. } => format.iter().copied().collect(),
-                ObjectKind::DisplayNames(_) => Vec::new(),
-                ObjectKind::DurationFormat(_) => Vec::new(),
-                ObjectKind::ListFormat(_) => Vec::new(),
-                ObjectKind::PluralRules(_) => Vec::new(),
-                ObjectKind::RelativeTimeFormat(_) => Vec::new(),
-                ObjectKind::Segmenter(_)
-                | ObjectKind::Segments(_)
-                | ObjectKind::SegmentIterator { .. } => Vec::new(),
-                ObjectKind::RegExpIterator { matcher, .. } => vec![*matcher],
-                ObjectKind::ArrayIterator { object, .. } => vec![*object],
-                ObjectKind::CollectionIterator { collection, .. } => {
-                    collection.iter().copied().collect()
-                }
-                ObjectKind::IteratorWrapper { iterator, next } => {
-                    std::iter::once(*iterator).chain(next.object_id()).collect()
-                }
-                ObjectKind::IteratorHelper {
-                    record, callback, ..
-                } => std::iter::once(*record)
-                    .chain(callback.object_id())
-                    .collect(),
-                ObjectKind::DataView { buffer, .. } | ObjectKind::TypedArray { buffer, .. } => {
-                    vec![*buffer]
-                }
-                ObjectKind::Map { entries } | ObjectKind::Set { entries } => entries.references(),
-                ObjectKind::Proxy {
-                    target, handler, ..
-                } => target.iter().chain(handler.iter()).copied().collect(),
-                ObjectKind::Arguments { parameter_map } => {
-                    parameter_map.values().copied().collect()
-                }
-                ObjectKind::FinalizationRegistry {
-                    cleanup_callback,
-                    cells,
-                } => cleanup_callback
-                    .object_id()
-                    .into_iter()
-                    .chain(cells.iter().filter_map(|cell| cell.holdings.object_id()))
-                    .collect(),
-                ObjectKind::ModuleNamespace { exports } => {
-                    exports.iter().map(|(_, cell)| *cell).collect()
-                }
-                _ => Vec::new(),
-            })
+            .for_each(&mut *visit);
+        visit_kind_references(&self.kind, visit);
     }
 }
 
@@ -1440,13 +1647,12 @@ fn weak_collection_entry_bytes(key: &WeakCollectionKey, value: &Value) -> usize 
         .saturating_add(value.payload_bytes())
 }
 
-fn finalization_cell_bytes(
+fn finalization_cell_payload_bytes(
     target: &WeakCollectionKey,
     holdings: &Value,
     unregister_token: &Option<WeakCollectionKey>,
 ) -> usize {
-    size_of::<FinalizationCell>()
-        .saturating_add(weak_collection_key_bytes(target))
+    weak_collection_key_bytes(target)
         .saturating_add(holdings.payload_bytes())
         .saturating_add(
             unregister_token
@@ -1508,98 +1714,139 @@ fn normalize_collection_key(key: Value) -> Value {
     }
 }
 
+fn visit_kind_references(kind: &ObjectKind, visit: &mut dyn FnMut(ObjectId)) {
+    match kind {
+        ObjectKind::Closure { captures, this, .. } => captures
+            .iter()
+            .copied()
+            .chain(this.object_id())
+            .for_each(visit),
+        ObjectKind::Generator {
+            state,
+            async_control,
+            ..
+        } => {
+            state.visit_references(&mut *visit);
+            if let Some(control) = async_control {
+                control.visit_references(&mut *visit);
+            }
+        }
+        ObjectKind::BoundFunction(bound) => std::iter::once(bound.target)
+            .chain(bound.this.object_id())
+            .chain(bound.args.iter().filter_map(Value::object_id))
+            .for_each(visit),
+        ObjectKind::NativeFunction { function, .. } => function.visit_references(visit),
+        ObjectKind::WebAbortController(signal) => visit(*signal),
+        ObjectKind::WebAbortSignal(state) => state.visit_references(visit),
+        ObjectKind::WebFileList(files) => files.iter().copied().for_each(visit),
+        ObjectKind::WebDataTransfer(state) => state.visit_references(visit),
+        ObjectKind::WebDragItems(store)
+        | ObjectKind::WebDragFiles(store)
+        | ObjectKind::WebDragItem { store, .. } => visit(*store),
+        ObjectKind::WebDragEvent(state) => state.visit_references(visit),
+        ObjectKind::WebEventTarget(state) => state.visit_references(visit),
+        ObjectKind::WebFileReader(state) => state.visit_references(visit),
+        ObjectKind::WebStream(state) => state.visit_references(visit),
+        ObjectKind::HostSelectionEvent { current_target } => {
+            current_target.iter().copied().for_each(visit)
+        }
+        ObjectKind::Collator { compare, .. } => compare.iter().copied().for_each(visit),
+        ObjectKind::NumberFormat { format, .. } | ObjectKind::DateTimeFormat { format, .. } => {
+            format.iter().copied().for_each(visit)
+        }
+        ObjectKind::RegExpIterator { matcher, .. } => visit(*matcher),
+        ObjectKind::ArrayIterator { object, .. } => visit(*object),
+        ObjectKind::CollectionIterator { collection, .. } => {
+            collection.iter().copied().for_each(visit)
+        }
+        ObjectKind::IteratorWrapper { iterator, next } => std::iter::once(*iterator)
+            .chain(next.object_id())
+            .for_each(visit),
+        ObjectKind::IteratorHelper {
+            record, callback, ..
+        } => std::iter::once(*record)
+            .chain(callback.object_id())
+            .for_each(visit),
+        ObjectKind::DataView { buffer, .. } | ObjectKind::TypedArray { buffer, .. } => {
+            visit(*buffer)
+        }
+        ObjectKind::Map { entries } | ObjectKind::Set { entries } => {
+            entries.visit_references(visit)
+        }
+        ObjectKind::Proxy {
+            target, handler, ..
+        } => target.iter().chain(handler.iter()).copied().for_each(visit),
+        ObjectKind::Arguments { parameter_map } => parameter_map.values().copied().for_each(visit),
+        ObjectKind::FinalizationRegistry {
+            cleanup_callback,
+            cells,
+        } => cleanup_callback
+            .object_id()
+            .into_iter()
+            .chain(cells.iter().filter_map(|cell| cell.holdings.object_id()))
+            .for_each(visit),
+        ObjectKind::ModuleNamespace { exports } => {
+            exports.iter().map(|(_, cell)| *cell).for_each(visit)
+        }
+        _ => {}
+    }
+}
+
+#[cfg(any(test, coverage))]
 fn allocation_references(kind: &ObjectKind, prototype: Option<ObjectId>) -> Vec<ObjectId> {
-    prototype
-        .into_iter()
-        .chain(match kind {
-            ObjectKind::Closure { captures, this, .. } => captures
-                .iter()
-                .copied()
-                .chain(this.object_id())
-                .collect::<Vec<_>>(),
-            ObjectKind::Generator {
-                state,
-                async_control,
-                ..
-            } => state
-                .references()
-                .into_iter()
-                .chain(
-                    async_control
-                        .iter()
-                        .flat_map(AsyncGeneratorControl::references),
-                )
-                .collect(),
-            ObjectKind::BoundFunction(bound) => std::iter::once(bound.target)
-                .chain(bound.this.object_id())
-                .chain(bound.args.iter().filter_map(Value::object_id))
-                .collect(),
-            ObjectKind::NativeFunction { function, .. } => function.references(),
-            ObjectKind::Collator { compare, .. } => compare.iter().copied().collect(),
-            ObjectKind::NumberFormat { format, .. } => format.iter().copied().collect(),
-            ObjectKind::DateTimeFormat { format, .. } => format.iter().copied().collect(),
-            ObjectKind::DisplayNames(_) => Vec::new(),
-            ObjectKind::DurationFormat(_) => Vec::new(),
-            ObjectKind::ListFormat(_) => Vec::new(),
-            ObjectKind::PluralRules(_) => Vec::new(),
-            ObjectKind::RelativeTimeFormat(_) => Vec::new(),
-            ObjectKind::Segmenter(_)
-            | ObjectKind::Segments(_)
-            | ObjectKind::SegmentIterator { .. } => Vec::new(),
-            ObjectKind::RegExpIterator { matcher, .. } => vec![*matcher],
-            ObjectKind::ArrayIterator { object, .. } => vec![*object],
-            ObjectKind::CollectionIterator { collection, .. } => {
-                collection.iter().copied().collect()
-            }
-            ObjectKind::IteratorWrapper { iterator, next } => {
-                std::iter::once(*iterator).chain(next.object_id()).collect()
-            }
-            ObjectKind::IteratorHelper {
-                record, callback, ..
-            } => std::iter::once(*record)
-                .chain(callback.object_id())
-                .collect(),
-            ObjectKind::DataView { buffer, .. } | ObjectKind::TypedArray { buffer, .. } => {
-                vec![*buffer]
-            }
-            ObjectKind::Map { entries } | ObjectKind::Set { entries } => entries.references(),
-            ObjectKind::Proxy {
-                target, handler, ..
-            } => target.iter().chain(handler.iter()).copied().collect(),
-            ObjectKind::Arguments { parameter_map } => parameter_map.values().copied().collect(),
-            ObjectKind::FinalizationRegistry {
-                cleanup_callback,
-                cells,
-            } => cleanup_callback
-                .object_id()
-                .into_iter()
-                .chain(cells.iter().filter_map(|cell| cell.holdings.object_id()))
-                .collect(),
-            ObjectKind::ModuleNamespace { exports } => {
-                exports.iter().map(|(_, cell)| *cell).collect()
-            }
-            _ => Vec::new(),
-        })
-        .collect()
+    let mut ids = Vec::new();
+    prototype.into_iter().for_each(|id| ids.push(id));
+    visit_kind_references(kind, &mut |id| ids.push(id));
+    ids
+}
+
+/// Admitted VM roots and conditional side-table edges for one heap operation.
+#[derive(Default)]
+pub(crate) struct GcTraceBatch {
+    pub(crate) roots: Vec<ObjectId>,
+    pub(crate) edges: Vec<(ObjectId, ObjectId)>,
+}
+
+impl GcTraceBatch {
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.roots
+            .capacity()
+            .saturating_mul(std::mem::size_of::<ObjectId>())
+            .saturating_add(
+                self.edges
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<(ObjectId, ObjectId)>()),
+            )
+    }
 }
 
 /// An ordinary-object and sparse-array heap. It owns storage, property writes
 /// (including the generational write barrier), and explicit roots.
 /// No mutable reference to an object's backing map escapes this type.
 pub struct Heap {
+    // First cleared cell in each ready registry. This is an index, not a
+    // strong edge: dead registries are removed by collection.
+    pending_finalization: finalization_storage::FinalizationIndex,
     identity: u64,
     next_object: u64,
     next_root: u64,
     config: HeapConfig,
-    objects: HashMap<ObjectId, Object>,
-    closure_metadata: HashMap<ObjectId, ClosureMetadata>,
+    objects: crate::prop_map::ObjectMap<Object>,
+    closure_metadata: crate::prop_map::ObjectMap<ClosureMetadata>,
     nursery: Vec<ObjectId>,
-    remembered: HashSet<ObjectId>,
-    roots: HashMap<RootId, ObjectId>,
-    /// Batches of temporary roots, innermost last. A VM safepoint registers
-    /// everything it holds as one batch instead of one `roots` entry each.
-    scoped_roots: Vec<Vec<ObjectId>>,
-    managed_bytes: usize,
+    remembered: crate::prop_map::ObjectSet,
+    roots: RootTable,
+    realm_pins: realm_roots::RealmPins,
+    /// Heap operations run no JS and cannot reenter the VM. One admitted
+    /// safepoint batch supplies roots and conditional VM side-table edges.
+    scoped_trace: Option<GcTraceBatch>,
+    collector: CollectorWorkspace,
+    host_code_cache: Option<Rc<std::cell::RefCell<crate::vm::HostCodeCache>>>,
+    collection_error: Option<HeapError>,
+    /// While set, an operation that would collect fails with
+    /// [`HeapError::CollectionDeferred`] instead, before changing anything.
+    collection_deferred: bool,
+    managed_bytes: ManagedBytes,
     next_major_bytes: usize,
     /// First refused request in a test allocation sweep, after normal GC.
     #[cfg(any(test, coverage))]
@@ -1651,4 +1898,15 @@ fn attribute_bytes(key: &PropertyName, descriptor: &PropertyDescriptor) -> usize
             .chain(descriptor.set.iter())
             .map(Value::payload_bytes)
             .sum::<usize>()
+}
+
+pub(crate) fn namespace_export_bytes(exports: &Vec<(JsString, ObjectId)>) -> usize {
+    exports.iter().fold(
+        exports
+            .capacity()
+            .saturating_mul(size_of::<(JsString, ObjectId)>()),
+        |bytes, (name, _)| {
+            bytes.saturating_add(name.owned_heap_payload_bytes().unwrap_or(usize::MAX))
+        },
+    )
 }

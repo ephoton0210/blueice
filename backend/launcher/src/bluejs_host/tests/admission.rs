@@ -4,6 +4,459 @@
 
 use super::*;
 
+fn debugger_source_messages(script: PageHostScript) -> blueice_ipc::console::ConsoleMessages {
+    debugger_source_batch(vec![script])
+}
+
+fn debugger_source_batch(scripts: Vec<PageHostScript>) -> blueice_ipc::console::ConsoleMessages {
+    let mut host = BlueJsChildHost::default();
+    let reply = host.handle_request(PageHostRequest::SynchronizeDocument {
+        document: debugger_document(1, scripts),
+    });
+    assert!(
+        matches!(reply, PageHostReply::Synchronized { ref reports, .. } if reports.is_empty()),
+        "{reply:?}"
+    );
+    host.runtime
+        .configure_realm_bindings(7, |bindings| {
+            bindings.install_web_file_api()?;
+            bindings.install_window_aliases()?;
+            bindings.install_host_console()?;
+            bindings.install_host_error_reporting()?;
+            bindings.install_host_rejection_tracking()
+        })
+        .unwrap();
+    let reply = host.handle_request(PageHostRequest::AdvanceDebuggerExecution {
+        tab_id: 7,
+        document_generation: 1,
+    });
+    assert!(
+        matches!(reply, PageHostReply::DebuggerExecutionAdvanced { .. }),
+        "{reply:?}"
+    );
+    host.runtime.run_task_turn(7, 0, 64).unwrap();
+    let PageHostReply::ConsoleMessages { messages, .. } =
+        host.handle_request(PageHostRequest::DrainConsole {
+            tab_id: 7,
+            document_generation: 1,
+        })
+    else {
+        panic!("console drain must succeed")
+    };
+    messages
+}
+
+#[test]
+fn implicit_protocol_sources_survive_deferred_execution_in_each_language() {
+    for language in [
+        PageHostScriptLanguage::JavaScript,
+        PageHostScriptLanguage::BlueTs,
+        PageHostScriptLanguage::BlueTsEmitted,
+    ] {
+        for (kind, prefix) in [
+            (PageHostScriptKind::Classic, ""),
+            (PageHostScriptKind::Module, "export const marker=0;"),
+            (PageHostScriptKind::Module, "export const marker=0;await 0;"),
+        ] {
+            for (typed,javascript) in [
+                ("const Base: any=0;const C=class extends\n Base {};","var Base=0;var C=class extends\n Base {};"),
+                ("const input: any=null;const result: any=[...\n input];","var input=null;var result=[...\n input];"),
+                ("const SymbolFactory: any=Symbol;const input: any=SymbolFactory();const result: any=`prefix:${\n input}`;","var input=Symbol();var result=`prefix:${\n input}`;"),
+                ("const Factory: any=(globalThis as any).Proxy;class Handler {ownKeys(): any {return 0;}}const input: {value: any}=new Factory({value:1},new Handler());const result: any={...\n input};","var input=new Proxy({},{ownKeys(){return 0;}});var result={...\n input};"),
+            ] {
+                let body=if language==PageHostScriptLanguage::JavaScript {javascript} else {typed};
+                let source=format!("{prefix}{body}");
+                let module="blueice://page/protocol.ts";
+                let messages=debugger_source_messages(PageHostScript {ordinal:0,language,kind,graph:graph(module,vec![PageHostSource::new(module,&source)])});
+                assert_eq!(messages.records.len(),1,"{language:?}, {kind:?}, {source}: {messages:?}");
+                let location=messages.records[0].source.as_ref().unwrap_or_else(||panic!("{language:?}, {kind:?}, {source}: {messages:?}"));
+                assert_eq!((location.filename.as_str(),location.line,location.column),(module,2,2),"{language:?}, {kind:?}, {source}");
+            }
+        }
+    }
+}
+
+#[test]
+fn admitted_loop_protocol_sources_survive_deferred_execution() {
+    for language in [
+        PageHostScriptLanguage::JavaScript,
+        PageHostScriptLanguage::BlueTsEmitted,
+    ] {
+        for (kind, prefix) in [
+            (PageHostScriptKind::Classic, ""),
+            (PageHostScriptKind::Module, "export const marker=0;"),
+            (PageHostScriptKind::Module, "export const marker=0;await 0;"),
+        ] {
+            for (typed,javascript) in [
+                ("const input: any=null;for(const value of\n input){}","var input=null;for(var value of\n input){}"),
+                ("const Factory: any=(globalThis as any).Proxy;const record: any=Factory.revocable({},{});const input: any=record.proxy;record.revoke();for(const key in\n input){}","var record=Proxy.revocable({},{}),input=record.proxy;record.revoke();for(var key in\n input){}"),
+                ("const input: any=null;async function fail(): Promise<void> {for await(const value of\n input){}}fail();","var input=null;async function fail(){for await(var value of\n input){}}fail();"),
+            ] {
+                let source=format!("{prefix}{}",if language==PageHostScriptLanguage::JavaScript {javascript} else {typed});
+                let id="blueice://page/loop-protocol.ts";
+                let messages=debugger_source_messages(PageHostScript {ordinal:0,language,kind,graph:graph(id,vec![PageHostSource::new(id,&source)])});
+                assert_eq!(messages.records.len(),1,"{language:?}/{kind:?}: {messages:?}; {source}");
+                let actual=messages.records[0].source.as_ref().map(|p|(p.filename.as_str(),p.line,p.column));
+                assert_eq!(actual,Some((id,2,2)),"{language:?}/{kind:?}: {messages:?}; {source}");
+            }
+        }
+    }
+}
+
+#[test]
+fn top_level_module_loop_protocol_sources_survive_deferred_execution() {
+    for (language, prefix) in [
+        (PageHostScriptLanguage::JavaScript, "await 0;"),
+        (
+            PageHostScriptLanguage::JavaScript,
+            "export const marker=0;await 0;",
+        ),
+        (
+            PageHostScriptLanguage::BlueTsEmitted,
+            "export const marker=0;await 0;",
+        ),
+    ] {
+        let input = if language == PageHostScriptLanguage::JavaScript {
+            "var input=null;for await(var value of\n input){}"
+        } else {
+            "const input: any=null;for await(const value of\n input){}"
+        };
+        let source = format!("{prefix}{input}");
+        let id = "blueice://page/module-loop.ts";
+        let messages = debugger_source_messages(PageHostScript {
+            ordinal: 0,
+            language,
+            kind: PageHostScriptKind::Module,
+            graph: graph(id, vec![PageHostSource::new(id, &source)]),
+        });
+        assert_eq!(
+            messages.records.len(),
+            1,
+            "{language:?}: {messages:?}; {source}"
+        );
+        let actual = messages.records[0]
+            .source
+            .as_ref()
+            .map(|p| (p.filename.as_str(), p.line, p.column));
+        assert_eq!(
+            actual,
+            Some((id, 2, 2)),
+            "{language:?}: {messages:?}; {source}"
+        );
+    }
+}
+
+#[test]
+fn computed_key_conversion_sources_survive_deferred_execution_in_each_language() {
+    for language in [
+        PageHostScriptLanguage::JavaScript,
+        PageHostScriptLanguage::BlueTs,
+        PageHostScriptLanguage::BlueTsEmitted,
+    ] {
+        for (kind, prefix) in [
+            (PageHostScriptKind::Classic, ""),
+            (PageHostScriptKind::Module, "export const marker=0;"),
+            (PageHostScriptKind::Module, "export const marker=0;await 0;"),
+        ] {
+            for object in [true, false] {
+                let source = if language == PageHostScriptLanguage::JavaScript {
+                    let body = if object {
+                        "var result={[\n key]:1};"
+                    } else {
+                        "class C {[\n key](){}}"
+                    };
+                    format!("{prefix}class Key {{toString(){{return {{}};}}valueOf(){{return {{}};}}}}var key=new Key();{body}")
+                } else {
+                    let body = if object {
+                        "const result: any={[\n key]:1};"
+                    } else {
+                        "class C {[\n key](): void {}}"
+                    };
+                    format!("{prefix}class Key {{toString(): any {{return {{}};}}valueOf(): any {{return {{}};}}}}const key: any=new Key();{body}")
+                };
+                let module = "blueice://page/key.ts";
+                let messages = debugger_source_messages(PageHostScript {
+                    ordinal: 0,
+                    language,
+                    kind,
+                    graph: graph(module, vec![PageHostSource::new(module, &source)]),
+                });
+                assert_eq!(
+                    messages.records.len(),
+                    1,
+                    "{language:?}, {kind:?}, {source}: {messages:?}"
+                );
+                let location = messages.records[0]
+                    .source
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{language:?}, {kind:?}, {source}: {messages:?}"));
+                assert_eq!(
+                    (location.filename.as_str(), location.line, location.column),
+                    (module, 2, 2),
+                    "{language:?}, {kind:?}, {source}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn direct_bluets_diagnostics_survive_deferred_debugger_execution() {
+    for source in [
+        "function fail(): void {\n throw 'direct';\n}fail();",
+        "class C {get value(): number {\n throw 'direct';\n}}new C().value;",
+        "async function fail(): Promise<void> {await 0;\n throw 'direct';\n}fail();",
+        "const absent: any=null;const value: any=1 + (\n absent.field);",
+        "function read(value: any): void {}const absent: any=null;read(\n absent.field);",
+        "const absent: any=null;const value: any={[\n absent.field]:1};",
+        "const absent: any=null;const value: any=`value:${\n absent.field}`;",
+        "const C=class {get value(): number {\n throw 'class-expression';}};new C().value;",
+        "const absent: any=null;class C {[\n absent.field]: any=0;}",
+        "const bad: any=0;\n@bad class C {}",
+        "const Native: any=WeakMap;\n@Native class C {}",
+        "namespace N {export function fail(): void {\n throw 'namespace';}}N.fail();",
+        "const absent: any=null;const\n {value}: any=absent;",
+        "const absent: any=null;const {value=1+(\n absent.field)}: any={};",
+        "const absent: any=null;enum E {A=(\n absent.field)}",
+        "class Handler {get apply(): any {try{throw 'caught';}catch(error){}return 0;}}const Factory: any=(globalThis as any).Proxy;const dec: any=new Factory(WeakMap,new Handler());\n@dec class C {}",
+    ] {
+        let messages = debugger_source_batch(vec![classic(0, ";"), blue_ts_classic(1, source)]);
+        assert_eq!(messages.records.len(), 1, "{source}: {messages:?}");
+        let location = messages.records[0]
+            .source
+            .as_ref()
+            .expect("direct debugger source");
+        assert_eq!(
+            (location.filename.as_str(), location.line, location.column),
+            ("blueice://page/inline-1.ts", 2, 2)
+        );
+    }
+}
+
+#[test]
+fn emitted_bluets_diagnostics_use_original_source_after_debugger_execution() {
+    for (source, line, column) in [
+        ("function fail(): void {\n throw 'emitted-source';\n}\nfail();", 2, 2),
+        ("class C {get value(): number {\n throw 'emitted-source';\n}}new C().value;", 2, 2),
+        ("const face: string='😀';\r\nfunction fail(): void {\r\n throw 'emitted-source';\r\n}fail();", 3, 2),
+        ("async function fail(): Promise<void> {await 0;\n throw 'emitted-source';\n}fail();", 2, 2),
+        ("const face: string='😀'; function fail(): void {throw 'emitted-source';}fail();", 1, 49),
+    ] {
+        let messages = debugger_source_messages(blue_ts_emitted_classic(0, source));
+        assert_eq!(messages.records.len(), 1, "{source}: {messages:?}");
+        let record = serde_json::to_value(&messages.records[0]).unwrap();
+        assert_eq!(record["source"], serde_json::json!({"filename":"blueice://page/inline-0.ts","line":line,"column":column}), "{source}: {record}");
+    }
+    for newline in ["\r", "\r\n", "\u{2028}", "\u{2029}"] {
+        let source=format!("const face: string='😀';{newline}function fail(): void {{{newline} throw 'emitted-source';{newline}}}fail();");
+        let messages = debugger_source_messages(blue_ts_emitted_classic(0, &source));
+        assert_eq!(messages.records.len(), 1, "{source}: {messages:?}");
+        let location = messages.records[0]
+            .source
+            .as_ref()
+            .expect("original newline coordinates");
+        assert_eq!(
+            (location.line, location.column),
+            (3, 2),
+            "{source}: {messages:?}"
+        );
+    }
+}
+
+#[test]
+fn ready_module_parent_failures_keep_one_original_debugger_diagnostic() {
+    for language in [
+        PageHostScriptLanguage::JavaScript,
+        PageHostScriptLanguage::BlueTs,
+        PageHostScriptLanguage::BlueTsEmitted,
+    ] {
+        let entry = "blueice://page/entry.ts";
+        let dependency = "blueice://page/dependency.ts";
+        let source = if language == PageHostScriptLanguage::JavaScript {
+            "await 0;export default function(){const\n {value}=null;}"
+        } else {
+            "await 0;export default function(){const\n {value}: any=null;}"
+        };
+        let mut source_graph = graph(
+            entry,
+            vec![
+                PageHostSource::new(entry, "import fail from './dependency.ts';fail();"),
+                PageHostSource::new(dependency, source),
+            ],
+        );
+        source_graph.resolutions.push(PageHostStaticResolution {
+            from_module: entry.into(),
+            specifier: "./dependency.ts".into(),
+            canonical_target: dependency.into(),
+        });
+        let messages = debugger_source_messages(PageHostScript {
+            ordinal: 0,
+            language,
+            kind: PageHostScriptKind::Module,
+            graph: source_graph,
+        });
+        assert_eq!(messages.records.len(), 1, "{language:?}: {messages:?}");
+        let location = messages.records[0]
+            .source
+            .as_ref()
+            .unwrap_or_else(|| panic!("{language:?}: {messages:?}"));
+        assert_eq!(
+            (location.filename.as_str(), location.line, location.column),
+            (dependency, 2, 2),
+            "{language:?}"
+        );
+    }
+}
+
+#[test]
+fn javascript_and_emitted_module_dependencies_keep_original_debugger_diagnostics() {
+    for language in [
+        PageHostScriptLanguage::JavaScript,
+        PageHostScriptLanguage::BlueTsEmitted,
+    ] {
+        for awaited in [false, true] {
+            let entry = "blueice://page/entry.ts";
+            let dependency = "blueice://page/dependency.ts";
+            let source = if awaited {
+                "export const face='😀';\r\nawait 0;\r\nfunction fail(){\r\n throw 'dependency-source';\r\n}fail();"
+            } else {
+                "export const face='😀';\r\nfunction fail(){\r\n throw 'dependency-source';\r\n}fail();"
+            };
+            let mut source_graph = graph(
+                entry,
+                vec![
+                    PageHostSource::new(entry, "import './dependency.ts';"),
+                    PageHostSource::new(dependency, source),
+                ],
+            );
+            source_graph.resolutions.push(PageHostStaticResolution {
+                from_module: entry.into(),
+                specifier: "./dependency.ts".into(),
+                canonical_target: dependency.into(),
+            });
+            let messages = debugger_source_messages(PageHostScript {
+                ordinal: 0,
+                language,
+                kind: PageHostScriptKind::Module,
+                graph: source_graph,
+            });
+            assert_eq!(
+                messages.records.len(),
+                1,
+                "{language:?}, await={awaited}: {messages:?}"
+            );
+            for record in messages.records {
+                let location = record
+                    .source
+                    .expect("dependency and parent failures preserve the throwing module");
+                assert_eq!(
+                    (location.filename.as_str(), location.line, location.column),
+                    (dependency, if awaited { 4 } else { 3 }, 2)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn javascript_debugger_classic_keeps_its_own_source_and_dynamic_origins_unknown() {
+    for (source, expected) in [
+        ("function fail(){\n throw 'source';\n}fail();", Some((2, 2))),
+        ("Function(\"throw 'dynamic'\")();", None),
+        ("eval(\"throw 'dynamic'\");", None),
+    ] {
+        let messages = debugger_source_messages(classic(0, source));
+        assert_eq!(messages.records.len(), 1, "{source}: {messages:?}");
+        let location = messages.records[0].source.as_ref();
+        assert_eq!(
+            location.map(|s| (s.line, s.column)),
+            expected,
+            "{source}: {messages:?}"
+        );
+        if let Some(location) = location {
+            assert_eq!(location.filename, "blueice://page/inline-0.js");
+        }
+    }
+}
+
+#[test]
+fn emitted_diagnostic_admission_rolls_back_substituted_originals_and_byte_limits() {
+    for corruption in [
+        "source-name",
+        "source-text",
+        "certificate",
+        "unbound",
+        "stream",
+        "budget",
+    ] {
+        let entry = "blueice://page/z.ts";
+        let dependency = "blueice://page/a.ts";
+        let mut original = graph(
+            entry,
+            vec![
+                PageHostSource::new(
+                    entry,
+                    "import {value} from './a.ts';export const answer: number=value+1;",
+                ),
+                PageHostSource::new(dependency, "export const value: number=41;"),
+            ],
+        );
+        original.resolutions.push(PageHostStaticResolution {
+            from_module: entry.into(),
+            specifier: "./a.ts".into(),
+            canonical_target: dependency.into(),
+        });
+        let (generated, programs, mut maps) =
+            prepare_bluets_emitted_module_graph(original, PageDomProfile::Snapshot, false).unwrap();
+        let mut config = BlueJsPageRuntimeConfig::default();
+        let bound = maps.get_mut(entry).unwrap();
+        match corruption {
+            "source-name" => bound.map.sources[0].push('x'),
+            "source-text" => bound.map.sources_content[0].push(' '),
+            "certificate" => bound.original.as_mut().unwrap().source_hash.push('x'),
+            "unbound" => bound.original = None,
+            "stream" => bound.map.mappings.push_str(";!"),
+            "budget" => {
+                config.max_bytecode_bytes_per_realm = programs
+                    .values()
+                    .map(|program| program.compile().unwrap().bytes().len())
+                    .sum()
+            }
+            _ => unreachable!(),
+        }
+        let mut host = BlueJsChildHost::with_runtime_config(config).unwrap();
+        assert!(matches!(
+            host.handle_request(PageHostRequest::SynchronizeDocument {
+                document: debugger_document(1, vec![])
+            }),
+            PageHostReply::Synchronized { .. }
+        ));
+        let origin = host.documents[&7].origin.clone();
+        let before = host.runtime.realm_stats(7).unwrap().bytecode_bytes;
+        assert!(
+            attach_emitted_module_graph(
+                &mut host.runtime,
+                7,
+                &origin,
+                &generated,
+                &programs,
+                &maps
+            )
+            .is_err(),
+            "{corruption}"
+        );
+        assert!(
+            host.runtime.program_handles(7).unwrap().is_empty(),
+            "{corruption}"
+        );
+        assert_eq!(
+            host.runtime.realm_stats(7).unwrap().bytecode_bytes,
+            before,
+            "{corruption}"
+        );
+    }
+}
+
 #[test]
 fn emitted_map_admission_rejects_an_invalid_complete_stream() {
     let generated = PageHostSource::new("blueice://page/generated.js", "const value = 1;");
@@ -1557,6 +2010,7 @@ fn frozen_primitive_and_standard_decorator_modules_execute_with_page_console() {
             )]),
             blueice_bluets::CompilerOptions {
                 source_map: true,
+                diagnostic_source_map: true,
                 inline_sources: true,
                 ..Default::default()
             },
@@ -1686,6 +2140,7 @@ fn frozen_legacy_and_es5_classic_sources_keep_exact_artifacts_with_owner_console
                 experimental_decorators: decorators,
                 emit_decorator_metadata: metadata,
                 source_map: true,
+                diagnostic_source_map: true,
                 inline_sources: true,
                 ..Default::default()
             },
@@ -2123,7 +2578,9 @@ fn child_installs_only_fixed_core_snapshot_callbacks_for_javascript() {
                     concat!(
                         "if (blueiceDocumentText() !== 'private document snapshot') throw 'text';",
                         "if (blueiceDocumentOrigin() !== 'https://example.test') throw 'origin';",
-                        "if (typeof document !== 'undefined' || typeof fetch !== 'undefined' || typeof blueiceTestHasElementById !== 'undefined' || typeof blueiceTestGetElementById !== 'undefined') throw 'ambient';"
+                        "if (typeof document !== 'undefined' || typeof fetch !== 'undefined' || typeof blueiceTestHasElementById !== 'undefined' || typeof blueiceTestGetElementById !== 'undefined') throw 'ambient';",
+                        "if (typeof setTimeout !== 'undefined' || typeof setInterval !== 'undefined' || typeof clearTimeout !== 'undefined' || typeof clearInterval !== 'undefined' || typeof queueMicrotask !== 'undefined') throw 'timer ambient';",
+                        "if (typeof requestAnimationFrame !== 'undefined' || typeof cancelAnimationFrame !== 'undefined') throw 'frame ambient';"
                     ),
                 ),
                 classic(1, "blueiceDocumentText(1);"),

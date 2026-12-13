@@ -33,6 +33,7 @@ pub(crate) fn fingerprint(project: &Project, options: &CompilerOptions) -> Strin
     add(crate::checker::OVERLOAD_CHAINS_VERSION);
     add(crate::checker::RETURN_CONTEXT_VERSION);
     add(crate::checker::ERASED_TYPE_REGIONS_VERSION);
+    add(crate::checker::VALUE_BOUNDARIES_VERSION);
     add(crate::standard_library::VERSION);
     add(&crate::standard_library::identity_with_components(
         options.target,
@@ -165,6 +166,9 @@ pub(crate) fn fingerprint(project: &Project, options: &CompilerOptions) -> Strin
     add(&options.limits.parser.max_type_depth.to_string());
     add(&options.limits.max_type_expansions.to_string());
     add(&options.limits.max_source_map_segments.to_string());
+    if options.diagnostic_source_map {
+        add("diagnostic-source-map-copied-tokens-v1");
+    }
     add(if options.source_map {
         "source-map"
     } else {

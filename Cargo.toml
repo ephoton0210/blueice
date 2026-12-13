@@ -1,23 +1,31 @@
 [workspace]
 resolver = "2"
 members = [
+    "backend/ai-assistant",
     "backend/ai-gatekeeper",
+    "backend/assistant-settings",
     "backend/bluejs",
     "backend/ecma402",
     "backend/bluets",
     "backend/bluets-bluejs",
+    "backend/core/avif",
     "backend/core/dom",
     "backend/core/html",
     "backend/core/css",
     "backend/core/layout",
     "backend/core/font",
+    "backend/core/gl",
+    "backend/core/glsl",
+    "backend/core/image",
     "backend/core/paint",
     "backend/core/raster",
     "backend/core/engine",
+    "backend/downloads",
     "backend/extension",
     "backend/frontend-reference",
     "backend/i18n",
     "backend/launcher",
+    "backend/loopback-model",
     "backend/mcp-server",
     "backend/ipc",
     "backend/net",
@@ -57,6 +65,52 @@ opt-level = 3
 opt-level = 3
 
 [profile.test.package."*"]
+opt-level = 3
+
+# The render pipeline runs on every scroll, resize and script-driven change of
+# a live page, so an unoptimised build made a single scroll of a long page cost
+# seconds (measured: 100 ms per scroll of a 1,500-item page after culling, from
+# 15 s before). Keep these crates optimised in development and test builds too,
+# with debug information, so the browser is usable from a debug build.
+[profile.dev.package.blueice-dom]
+opt-level = 3
+[profile.dev.package.blueice-html]
+opt-level = 3
+[profile.dev.package.blueice-css]
+opt-level = 3
+[profile.dev.package.blueice-layout]
+opt-level = 3
+[profile.dev.package.blueice-paint]
+opt-level = 3
+[profile.dev.package.blueice-raster]
+opt-level = 3
+[profile.dev.package.blueice-font]
+opt-level = 3
+[profile.dev.package.blueice-engine]
+opt-level = 3
+[profile.dev.package.blueice-avif]
+opt-level = 3
+[profile.dev.package.blueice-image]
+opt-level = 3
+[profile.test.package.blueice-dom]
+opt-level = 3
+[profile.test.package.blueice-html]
+opt-level = 3
+[profile.test.package.blueice-css]
+opt-level = 3
+[profile.test.package.blueice-layout]
+opt-level = 3
+[profile.test.package.blueice-paint]
+opt-level = 3
+[profile.test.package.blueice-raster]
+opt-level = 3
+[profile.test.package.blueice-font]
+opt-level = 3
+[profile.test.package.blueice-engine]
+opt-level = 3
+[profile.test.package.blueice-avif]
+opt-level = 3
+[profile.test.package.blueice-image]
 opt-level = 3
 
 [profile.dev.package.regress]

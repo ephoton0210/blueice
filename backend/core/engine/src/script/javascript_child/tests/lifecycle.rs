@@ -4,6 +4,416 @@
 
 use super::*;
 
+struct FailedBrowserTaskChild {
+    synchronized: usize,
+    flushed: usize,
+    closed: Vec<(u64, u64)>,
+    mismatch: bool,
+    delay: Option<u64>,
+    payload_bytes: u64,
+}
+
+struct AnimationFrameChild {
+    base: FailedBrowserTaskChild,
+    pending: bool,
+    rendered: usize,
+    invalid_reply: Option<&'static str>,
+}
+
+impl AnimationFrameChild {
+    fn new() -> Self {
+        Self {
+            base: FailedBrowserTaskChild {
+                synchronized: 0,
+                flushed: 0,
+                closed: vec![],
+                mismatch: false,
+                delay: None,
+                payload_bytes: 0,
+            },
+            pending: true,
+            rendered: 0,
+            invalid_reply: None,
+        }
+    }
+}
+
+impl PageHostClient for AnimationFrameChild {
+    fn browser_tasks_available(&self) -> bool {
+        true
+    }
+    fn animation_frames_available(&self) -> bool {
+        true
+    }
+    fn synchronize_document(&mut self, document: PageHostDocument) -> io::Result<PageHostReply> {
+        self.base.synchronize_document(document)
+    }
+    fn realm_stats(&mut self, tab: u64, generation: u64) -> io::Result<PageHostReply> {
+        self.base.realm_stats(tab, generation)
+    }
+    fn close_realm(&mut self, tab: u64, generation: u64) -> io::Result<PageHostReply> {
+        self.base.close_realm(tab, generation)
+    }
+    fn flush_drag_tasks_with_script_pump(
+        &mut self,
+        tab: u64,
+        generation: u64,
+        pump: &mut dyn FnMut() -> io::Result<()>,
+    ) -> io::Result<PageHostReply> {
+        let mut reply = self
+            .base
+            .flush_drag_tasks_with_script_pump(tab, generation, pump)?;
+        if let PageHostReply::DragTasksFlushed {
+            animation_frame_pending,
+            ..
+        } = &mut reply
+        {
+            *animation_frame_pending = self.pending;
+        }
+        Ok(reply)
+    }
+    fn run_animation_frame_with_script_pump(
+        &mut self,
+        tab: u64,
+        generation: u64,
+        _: &mut dyn FnMut() -> io::Result<()>,
+    ) -> io::Result<PageHostReply> {
+        self.rendered += 1;
+        Ok(PageHostReply::AnimationFrameRendered {
+            tab_id: tab + u64::from(self.invalid_reply == Some("tab")),
+            document_generation: generation + u64::from(self.invalid_reply == Some("generation")),
+            next_wake_in_ms: (self.invalid_reply == Some("delay")).then_some(u64::MAX),
+            animation_frame_pending: self.pending,
+            scheduling_payload_bytes: if self.invalid_reply == Some("scheduling") {
+                page_host::PAGE_HOST_SCHEDULING_PAYLOAD_MAX_BYTES + 1
+            } else {
+                self.base.payload_bytes
+            },
+        })
+    }
+}
+
+#[test]
+fn core_frame_cadence_uses_a_separate_entry_and_task_polling_cannot_postpone_it() {
+    let (mut tabs, tab) = loaded_tabs("<p>frames</p>", "https://example.test/frames");
+    let (_sender, receiver) = crate::script::script_request_channel();
+    let mut executor = OutOfProcessJavaScriptPageExecutor::new(AnimationFrameChild::new());
+    executor
+        .synchronize_and_execute_serving_script(&mut tabs, &receiver)
+        .unwrap();
+    let first = executor.next_task_wake().unwrap();
+    executor
+        .synchronize_and_execute_serving_script(&mut tabs, &receiver)
+        .unwrap();
+    assert_eq!(executor.next_task_wake(), Some(first));
+    assert_eq!(
+        executor.child.rendered, 0,
+        "task entry never invokes frame callbacks"
+    );
+    // Pin the owned deadline to avoid relying on wall-clock preemption.
+    executor
+        .animation_frame_wakes
+        .insert(tab, Instant::now() + Duration::from_secs(60));
+    executor
+        .run_render_opportunities_serving_script(&mut tabs, Some(&receiver))
+        .unwrap();
+    assert_eq!(executor.child.rendered, 0);
+    executor.animation_frame_wakes.insert(tab, Instant::now());
+    executor
+        .run_render_opportunities_serving_script(&mut tabs, Some(&receiver))
+        .unwrap();
+    assert_eq!(executor.child.rendered, 1);
+    let next = executor.next_task_wake().unwrap();
+    assert!(next > first);
+    executor.child.pending = false;
+    executor
+        .synchronize_and_execute_serving_script(&mut tabs, &receiver)
+        .unwrap();
+    assert!(executor.next_task_wake().is_none());
+}
+
+#[test]
+fn malformed_frame_replies_revoke_only_the_realm_without_replaying_scripts() {
+    for invalid in ["tab", "generation", "delay", "scheduling"] {
+        let (mut tabs, tab) = loaded_tabs(
+            "<script>let once = 1;</script>",
+            "https://example.test/frame",
+        );
+        let (_sender, receiver) = crate::script::script_request_channel();
+        let mut child = AnimationFrameChild::new();
+        child.invalid_reply = Some(invalid);
+        let mut executor = OutOfProcessJavaScriptPageExecutor::new(child);
+        executor
+            .synchronize_and_execute_serving_script(&mut tabs, &receiver)
+            .unwrap();
+        executor.animation_frame_wakes.insert(tab, Instant::now());
+        executor
+            .run_render_opportunities_serving_script(&mut tabs, Some(&receiver))
+            .unwrap();
+        assert_eq!(executor.child.base.closed, [(tab.as_u64(), 1)]);
+        assert!(executor.next_task_wake().is_none());
+        assert!(executor.realm_stats.is_empty());
+        executor
+            .synchronize_and_execute_serving_script(&mut tabs, &receiver)
+            .unwrap();
+        assert_eq!(executor.child.base.synchronized, 1);
+        assert_eq!(executor.child.rendered, 1);
+    }
+}
+
+#[test]
+fn task_and_frame_replies_refresh_only_the_initiating_tabs_scheduling_charge() {
+    let (mut tabs, first) = loaded_tabs("<p>first</p>", "https://example.test/first");
+    let second = tabs.open_tab();
+    tabs.get_mut(second)
+        .unwrap()
+        .load_html_str("<p>second</p>", Some("https://example.test/second".into()));
+    let (_sender, receiver) = crate::script::script_request_channel();
+    let mut child = AnimationFrameChild::new();
+    child.base.payload_bytes = 4096;
+    let mut executor = OutOfProcessJavaScriptPageExecutor::new(child);
+    executor
+        .synchronize_and_execute_serving_script(&mut tabs, &receiver)
+        .unwrap();
+    assert_eq!(
+        executor.retained_page_cache_payload_bytes(first, 1),
+        Some(4096)
+    );
+    assert_eq!(
+        executor.retained_page_cache_payload_bytes(second, 1),
+        Some(4096)
+    );
+    executor.child.base.payload_bytes = 8192;
+    executor
+        .flush_drag_tasks_serving_script(&mut tabs, first, Some(&receiver))
+        .unwrap();
+    assert_eq!(
+        executor.retained_page_cache_payload_bytes(first, 1),
+        Some(8192)
+    );
+    assert_eq!(
+        executor.retained_page_cache_payload_bytes(second, 1),
+        Some(4096)
+    );
+    executor.child.base.payload_bytes = 0;
+    executor.animation_frame_wakes.insert(first, Instant::now());
+    executor
+        .animation_frame_wakes
+        .insert(second, Instant::now() + Duration::from_secs(60));
+    executor
+        .run_render_opportunities_serving_script(&mut tabs, Some(&receiver))
+        .unwrap();
+    assert_eq!(
+        executor.retained_page_cache_payload_bytes(first, 1),
+        Some(0)
+    );
+    assert_eq!(
+        executor.retained_page_cache_payload_bytes(second, 1),
+        Some(4096)
+    );
+}
+
+#[test]
+fn an_oversized_task_payload_revokes_the_realm_without_replaying_scripts() {
+    let (mut tabs, tab) = loaded_tabs(
+        "<script>let once = 1;</script>",
+        "https://example.test/payload",
+    );
+    let (_sender, receiver) = crate::script::script_request_channel();
+    let mut child = AnimationFrameChild::new();
+    child.base.payload_bytes = page_host::PAGE_HOST_SCHEDULING_PAYLOAD_MAX_BYTES + 1;
+    let mut executor = OutOfProcessJavaScriptPageExecutor::new(child);
+    executor
+        .synchronize_and_execute_serving_script(&mut tabs, &receiver)
+        .unwrap();
+    assert_eq!(executor.child.base.closed, [(tab.as_u64(), 1)]);
+    assert_eq!(executor.retained_page_cache_payload_bytes(tab, 1), Some(0));
+    assert!(executor.realm_stats(tab).is_none());
+    assert!(executor.next_task_wake().is_none());
+    executor
+        .synchronize_and_execute_serving_script(&mut tabs, &receiver)
+        .unwrap();
+    assert_eq!(executor.child.base.synchronized, 1);
+}
+
+#[test]
+fn closing_and_replacing_a_document_remove_its_frame_wake_without_touching_another_tab() {
+    let (mut tabs, tab) = loaded_tabs("<p>first</p>", "https://example.test/first");
+    let other = tabs.open_tab();
+    tabs.get_mut(other)
+        .unwrap()
+        .load_html_str("<p>other</p>", Some("https://example.test/other".into()));
+    let (_sender, receiver) = crate::script::script_request_channel();
+    let mut executor = OutOfProcessJavaScriptPageExecutor::new(AnimationFrameChild::new());
+    executor
+        .synchronize_and_execute_serving_script(&mut tabs, &receiver)
+        .unwrap();
+    let other_wake = executor.animation_frame_wakes[&other];
+    executor.close_page(tab);
+    assert!(!executor.animation_frame_wakes.contains_key(&tab));
+    assert_eq!(executor.animation_frame_wakes[&other], other_wake);
+    tabs.get_mut(other).unwrap().load_html_str(
+        "<p>replacement</p>",
+        Some("https://example.test/replacement".into()),
+    );
+    let identity = live_page_identity(tabs.get(other).unwrap()).unwrap();
+    executor
+        .prepare_document(other, tabs.get(other).unwrap(), &identity)
+        .unwrap();
+    assert!(executor.next_task_wake().is_none());
+}
+
+impl PageHostClient for FailedBrowserTaskChild {
+    fn browser_tasks_available(&self) -> bool {
+        true
+    }
+    fn synchronize_document(&mut self, document: PageHostDocument) -> io::Result<PageHostReply> {
+        self.synchronized += 1;
+        Ok(PageHostReply::Synchronized {
+            tab_id: document.tab_id,
+            document_generation: document.document_generation,
+            already_current: false,
+            reports: vec![],
+        })
+    }
+    fn realm_stats(&mut self, tab_id: u64, document_generation: u64) -> io::Result<PageHostReply> {
+        Ok(PageHostReply::RealmStats(PageHostRealmStats {
+            tab_id,
+            document_generation,
+            program_count: 1,
+            bytecode_bytes: 0,
+            heap_bytes: 0,
+            static_metadata_bytes: 0,
+            deferred_payload_bytes: 0,
+            scheduling_payload_bytes: 0,
+        }))
+    }
+    fn flush_drag_tasks_with_script_pump(
+        &mut self,
+        tab_id: u64,
+        document_generation: u64,
+        _: &mut dyn FnMut() -> io::Result<()>,
+    ) -> io::Result<PageHostReply> {
+        self.flushed += 1;
+        Ok(PageHostReply::DragTasksFlushed {
+            tab_id: tab_id + u64::from(self.mismatch),
+            document_generation,
+            next_wake_in_ms: self.delay,
+            animation_frame_pending: false,
+            scheduling_payload_bytes: self.payload_bytes,
+        })
+    }
+    fn close_realm(&mut self, tab_id: u64, document_generation: u64) -> io::Result<PageHostReply> {
+        self.closed.push((tab_id, document_generation));
+        Ok(PageHostReply::RealmClosed {
+            tab_id,
+            document_generation,
+        })
+    }
+}
+
+#[test]
+fn child_browser_task_failure_keeps_core_alive_without_replaying_document_scripts() {
+    let (mut tabs, tab_id) = loaded_tabs(
+        "<script>let once = 1;</script>",
+        "https://example.test/tasks",
+    );
+    let (_sender, receiver) = crate::script::script_request_channel();
+    let mut executor = OutOfProcessJavaScriptPageExecutor::new(FailedBrowserTaskChild {
+        synchronized: 0,
+        flushed: 0,
+        closed: vec![],
+        mismatch: true,
+        delay: Some(0),
+        payload_bytes: 0,
+    });
+    executor
+        .synchronize_and_execute_serving_script(&mut tabs, &receiver)
+        .unwrap();
+    executor
+        .synchronize_and_execute_serving_script(&mut tabs, &receiver)
+        .unwrap();
+    assert_eq!(executor.child.synchronized, 1);
+    assert_eq!(executor.child.flushed, 1);
+    assert_eq!(executor.child.closed, vec![(tab_id.as_u64(), 1)]);
+    assert!(executor.realm_stats.is_empty());
+    assert!(executor.next_task_wake().is_none());
+    assert!(!executor.debugger_has_live_realm(tab_id, 1));
+}
+
+#[test]
+fn child_timer_wakes_follow_exact_document_lifetimes_and_clear_replies() {
+    let (mut tabs, tab) = loaded_tabs("<p>timers</p>", "https://example.test/timers");
+    let other = tabs.open_tab();
+    tabs.get_mut(other)
+        .unwrap()
+        .load_html_str("<p>other</p>", Some("https://example.test/other".into()));
+    let (_sender, receiver) = crate::script::script_request_channel();
+    let mut executor = OutOfProcessJavaScriptPageExecutor::new(FailedBrowserTaskChild {
+        synchronized: 0,
+        flushed: 0,
+        closed: vec![],
+        mismatch: false,
+        delay: Some(5),
+        payload_bytes: 0,
+    });
+    let before = Instant::now();
+    executor
+        .synchronize_and_execute_serving_script(&mut tabs, &receiver)
+        .unwrap();
+    let wake = executor.next_task_wake().unwrap();
+    assert!(wake >= before + Duration::from_millis(5));
+    assert!(wake <= Instant::now() + Duration::from_millis(5));
+    assert_eq!(executor.timer_wakes.len(), 2);
+    executor.close_page(tab);
+    assert!(!executor.timer_wakes.contains_key(&tab));
+    assert!(executor.timer_wakes.contains_key(&other));
+    tabs.get_mut(other).unwrap().load_html_str(
+        "<p>replacement</p>",
+        Some("https://example.test/replacement".into()),
+    );
+    let identity = live_page_identity(tabs.get(other).unwrap()).unwrap();
+    executor
+        .prepare_document(other, tabs.get(other).unwrap(), &identity)
+        .unwrap();
+    assert!(executor.next_task_wake().is_none());
+    executor.child.delay = None;
+    executor
+        .synchronize_and_execute_serving_script(&mut tabs, &receiver)
+        .unwrap();
+    assert!(executor.next_task_wake().is_none());
+    executor.child.delay = Some(0);
+    executor
+        .synchronize_and_execute_serving_script(&mut tabs, &receiver)
+        .unwrap();
+    assert!(executor.next_task_wake().unwrap() <= Instant::now());
+    tabs.close_tab(other);
+    executor
+        .synchronize_and_execute_serving_script(&mut tabs, &receiver)
+        .unwrap();
+    assert!(!executor.timer_wakes.contains_key(&other));
+}
+
+#[test]
+fn a_child_cannot_supply_an_unbounded_timer_wake() {
+    let (mut tabs, tab) = loaded_tabs("<p>timer</p>", "https://example.test/timer");
+    let (_sender, receiver) = crate::script::script_request_channel();
+    let mut executor = OutOfProcessJavaScriptPageExecutor::new(FailedBrowserTaskChild {
+        synchronized: 0,
+        flushed: 0,
+        closed: vec![],
+        mismatch: false,
+        delay: Some(u64::MAX),
+        payload_bytes: 0,
+    });
+    executor
+        .synchronize_and_execute_serving_script(&mut tabs, &receiver)
+        .unwrap();
+    assert!(executor.next_task_wake().is_none());
+    assert_eq!(executor.child.closed, [(tab.as_u64(), 1)]);
+    assert!(!executor.debugger_has_live_realm(tab, 1));
+}
+
 /// A hostile authenticated child still cannot acknowledge a different
 /// realm and make core treat the requested document as eligible for any
 /// debugger lifecycle record.
@@ -88,6 +498,7 @@ impl PageHostClient for MismatchedDebuggerChild {
             heap_bytes: 0,
             static_metadata_bytes: 0,
             deferred_payload_bytes: 0,
+            scheduling_payload_bytes: 0,
         }))
     }
 
@@ -180,6 +591,7 @@ impl PageHostClient for MalformedBreakpointChild {
             heap_bytes: 0,
             static_metadata_bytes: 0,
             deferred_payload_bytes: 0,
+            scheduling_payload_bytes: 0,
         }))
     }
 

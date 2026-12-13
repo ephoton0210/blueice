@@ -476,6 +476,7 @@ fn every_flag_is_parsed() {
             out_of_process_bluejs_emitted_blue_ts_classic_page_console_ambient: false,
             out_of_process_bluejs_emitted_blue_ts_module: false,
             out_of_process_bluejs_emitted_blue_ts_module_page_console_ambient: false,
+            ..Args::default()
         }
     );
 }

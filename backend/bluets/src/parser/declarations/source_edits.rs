@@ -92,6 +92,11 @@ impl Parser {
                     {
                         let type_arguments =
                             self.parse_call_type_arguments(generic_open + 1, close);
+                        self.generic_call_type_argument_spans.push(SourceSpan::new(
+                            &self.id,
+                            self.tokens[generic_open].start,
+                            self.tokens[close].end,
+                        ));
                         self.edits.push(TextEdit {
                             start: self.tokens[generic_open].start,
                             end: self.tokens[close].end,

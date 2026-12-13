@@ -290,6 +290,21 @@ impl Context<'_> {
                 }
             }
             Type::Named { name, arguments } => {
+                if let Some(value) = self.value_query_types.get(name).cloned() {
+                    if !self.rendering_queries.insert(name.clone()) {
+                        if let Some(query) = self.public_value_query(name) {
+                            return Ok(format!("typeof {query}"));
+                        }
+                        return Err(Diagnostic::error(
+                            DiagnosticCode::TypeMismatch,
+                            span.clone(),
+                            "TS4023: recursive private value query cannot be named in an exported declaration",
+                        ));
+                    }
+                    let rendered = self.render(&value, indent, span);
+                    self.rendering_queries.remove(name);
+                    return rendered;
+                }
                 if let Some((owner, spelling)) = name
                     .strip_prefix("\0import:")
                     .and_then(|name| name.split_once('\0'))

@@ -13,11 +13,7 @@ use super::*;
 impl Vm {
     pub(super) fn unbox_string(&self, value: &Value) -> Result<Value, RuntimeError> {
         if let Value::Object(id) = value {
-            if let Some(string) = self
-                .heap
-                .boxed_string(*id)
-                .expect("a value handed to a String operation is a live object")
-            {
+            if let Some(string) = self.heap.boxed_string(*id)? {
                 return Ok(Value::String(string.clone()));
             }
         }
@@ -99,7 +95,7 @@ impl Vm {
         // Even a zero limit converts the separator first (§22.1.3.23).
         let search = self.coerce_string(separator)?;
         let prototype = self.array_prototype;
-        let array = self.with_roots(|heap| heap.alloc_array(0, Some(prototype)))?;
+        let array = self.with_roots_lazy(|heap| heap.alloc_array(0, Some(prototype)))?;
         self.stack.push(Value::Object(array)); // Root the growing result through every store.
         let mut count = 0u32;
         let units = string.as_code_units();
@@ -121,7 +117,7 @@ impl Vm {
                 units.len()
             };
             let value = Value::String(JsString::from_code_units(units[start..end].to_vec()));
-            self.with_roots(|heap| heap.set(array, count.to_string(), value))?;
+            self.with_roots_lazy(|heap| heap.set(array, count.to_string(), value.clone()))?;
             count += 1;
             if end == units.len() {
                 break;
@@ -162,9 +158,7 @@ impl Vm {
         let string = self.string_receiver(receiver)?;
         let search = self.coerce_string(native::argument(args, 0))?;
         let replace = native::argument(args, 1);
-        let callable = self
-            .is_callable(replace)
-            .expect("an argument value is a live value");
+        let callable = self.is_callable(replace)?;
         let template = if callable {
             JsString::default()
         } else {

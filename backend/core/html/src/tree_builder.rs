@@ -40,7 +40,7 @@
 use crate::tokenizer::{ContentModel, Token, Tokenizer};
 use blueice_dom::{Document, NodeData, NodeId};
 
-const VOID_ELEMENTS: &[&str] = &["br", "hr", "img", "input", "link", "meta", "col"];
+const VOID_ELEMENTS: &[&str] = &["br", "hr", "img", "input", "link", "meta", "col", "base"];
 const RCDATA_ELEMENTS: &[&str] = &["textarea", "title"];
 const FORMATTING_ELEMENTS: &[&str] = &["a", "b", "i", "em", "strong", "u", "small", "code"];
 const HEADING_ELEMENTS: &[&str] = &["h1", "h2", "h3", "h4", "h5", "h6"];
@@ -260,7 +260,44 @@ pub fn parse(input: &str) -> Document {
 pub fn parse_continuing_from(input: &str, next_id: u64) -> Document {
     let mut tb = TreeBuilder::new(input, next_id);
     tb.run();
+    tb.document.set_quirks_mode(tb.quirks_mode);
+    attach_declarative_shadow_roots(&mut tb.document);
     tb.document
+}
+
+/// Declarative shadow DOM: a `<template shadowrootmode=open|closed>` (or the older
+/// `shadowroot=` spelling) that is the child of an element becomes that element's shadow root,
+/// holding the template's content. Server-rendered web components (Lit SSR) arrive this way.
+fn attach_declarative_shadow_roots(doc: &mut Document) {
+    let mut found: Vec<(NodeId, NodeId)> = Vec::new();
+    let mut stack = vec![doc.root()];
+    while let Some(node) = stack.pop() {
+        if let (NodeData::Element { tag_name, attributes }, Some(host)) = (doc.data(node), doc.parent(node)) {
+            if tag_name == "template"
+                && attributes.iter().any(|(k, v)| {
+                    (k == "shadowrootmode" || k == "shadowroot") && matches!(v.as_str(), "open" | "closed")
+                })
+                && matches!(doc.data(host), NodeData::Element { .. })
+                && !found.iter().any(|(h, _)| *h == host)
+            {
+                found.push((host, node));
+            }
+        }
+        stack.extend(doc.children(node));
+    }
+    for (host, template) in found {
+        let root = doc.create_node(NodeData::Element {
+            tag_name: "#fragment".to_string(),
+            attributes: Vec::new(),
+        });
+        let kids: Vec<NodeId> = doc.children(template).collect();
+        for kid in kids {
+            doc.detach(kid);
+            doc.append_child(root, kid);
+        }
+        doc.remove_subtree(template);
+        doc.attach_shadow(host, root);
+    }
 }
 
 impl TreeBuilder {
@@ -310,6 +347,20 @@ impl TreeBuilder {
         // character token later.
         if !matches!(token, Token::Character(_)) {
             self.strip_leading_newline = false;
+        }
+        // Lit's markers (`<!--lit-part-->`, `<?lit$1$>`) are real comment nodes to the scripts
+        // that hydrate server-rendered components; every other comment is dropped.
+        if matches!(token, Token::Comment) && matches!(self.mode, Mode::InBody | Mode::AfterBody | Mode::AfterAfterBody) {
+            let text = self.tokenizer.last_comment();
+            if (text.starts_with("lit") || text.starts_with("/lit") || text.starts_with("?lit"))
+                && !self.current_node_needs_foster()
+            {
+                let id = self.document.create_node(NodeData::Element {
+                    tag_name: "#comment".to_string(),
+                    attributes: vec![("data".to_string(), text.to_string())],
+                });
+                self.insert_node(id);
+            }
         }
         let result = self.dispatch(token);
         self.just_saw_dropped_comment_or_doctype = is_comment_or_doctype;
@@ -397,6 +448,32 @@ impl TreeBuilder {
             self.document.insert_before(parent, id, reference);
         } else {
             self.document.append_child(self.current_node(), id);
+        }
+    }
+
+    /// Whether the current node sits inside an `<svg>` (foreign content).
+    fn in_svg(&self) -> bool {
+        self.open_elements.iter().any(|&id| {
+            matches!(self.document.data(id), NodeData::Element { tag_name, .. } if tag_name == "svg")
+        })
+    }
+
+    /// An element of foreign (SVG) content: names and attributes regain the
+    /// camel case the tokenizer lowercased, and a self-closing tag really
+    /// closes -- elements here are never void, so without this `<path/>` would
+    /// swallow its siblings.
+    fn insert_svg_element(&mut self, name: &str, attrs: Vec<(String, String)>, self_closing: bool) {
+        let attrs = attrs
+            .into_iter()
+            .map(|(k, v)| (svg_attribute_name(&k).to_string(), v))
+            .collect();
+        let id = self.document.create_node(NodeData::Element {
+            tag_name: svg_element_name(name).to_string(),
+            attributes: attrs,
+        });
+        self.insert_node(id);
+        if !self_closing {
+            self.open_elements.push(id);
         }
     }
 
@@ -1186,7 +1263,9 @@ impl TreeBuilder {
         match &token {
             Token::Doctype | Token::Comment => StepResult::Done,
             Token::StartTag { name, .. } if name == "html" => self.step_in_body(token),
-            Token::StartTag { name, attrs, .. } if matches!(name.as_str(), "meta" | "link") => {
+            Token::StartTag { name, attrs, .. }
+                if matches!(name.as_str(), "meta" | "link" | "base") =>
+            {
                 self.insert_element(name, attrs.clone());
                 StepResult::Done
             }
@@ -1238,7 +1317,7 @@ impl TreeBuilder {
             Token::StartTag { name, .. }
                 if matches!(
                     name.as_str(),
-                    "meta" | "link" | "title" | "style" | "script"
+                    "meta" | "link" | "base" | "title" | "style" | "script"
                 ) =>
             {
                 // Spec: these still belong in `<head>` even after `</head>`
@@ -1311,6 +1390,14 @@ impl TreeBuilder {
                 self.reconstruct_active_formatting_elements();
                 let s = self.consume_leading_newline_strip(s);
                 self.insert_text(&s);
+                StepResult::Done
+            }
+            Token::StartTag {
+                name,
+                attrs,
+                self_closing,
+            } if name == "svg" || self.in_svg() => {
+                self.insert_svg_element(&name, attrs, self_closing);
                 StepResult::Done
             }
             Token::StartTag { name, attrs, .. } => self.start_tag_in_body(&name, attrs),
@@ -2138,3 +2225,161 @@ impl TreeBuilder {
 #[cfg(test)]
 #[path = "tree_builder/tests.rs"]
 mod tests;
+
+/// SVG element names that are camel case (the tokenizer lowercases them).
+fn svg_element_name(lower: &str) -> &str {
+    match lower {
+        "altglyph" => "altGlyph",
+        "altglyphdef" => "altGlyphDef",
+        "altglyphitem" => "altGlyphItem",
+        "animatecolor" => "animateColor",
+        "animatemotion" => "animateMotion",
+        "animatetransform" => "animateTransform",
+        "clippath" => "clipPath",
+        "feblend" => "feBlend",
+        "fecolormatrix" => "feColorMatrix",
+        "fecomponenttransfer" => "feComponentTransfer",
+        "fecomposite" => "feComposite",
+        "feconvolvematrix" => "feConvolveMatrix",
+        "fediffuselighting" => "feDiffuseLighting",
+        "fedisplacementmap" => "feDisplacementMap",
+        "fedistantlight" => "feDistantLight",
+        "fedropshadow" => "feDropShadow",
+        "feflood" => "feFlood",
+        "fefunca" => "feFuncA",
+        "fefuncb" => "feFuncB",
+        "fefuncg" => "feFuncG",
+        "fefuncr" => "feFuncR",
+        "fegaussianblur" => "feGaussianBlur",
+        "feimage" => "feImage",
+        "femerge" => "feMerge",
+        "femergenode" => "feMergeNode",
+        "femorphology" => "feMorphology",
+        "feoffset" => "feOffset",
+        "fepointlight" => "fePointLight",
+        "fespecularlighting" => "feSpecularLighting",
+        "fespotlight" => "feSpotLight",
+        "fetile" => "feTile",
+        "feturbulence" => "feTurbulence",
+        "foreignobject" => "foreignObject",
+        "glyphref" => "glyphRef",
+        "lineargradient" => "linearGradient",
+        "radialgradient" => "radialGradient",
+        "textpath" => "textPath",
+        other => other,
+    }
+}
+
+/// SVG attribute names that are camel case (the tokenizer lowercases them).
+fn svg_attribute_name(lower: &str) -> &str {
+    match lower {
+        "attributename" => "attributeName",
+        "attributetype" => "attributeType",
+        "basefrequency" => "baseFrequency",
+        "baseprofile" => "baseProfile",
+        "calcmode" => "calcMode",
+        "clippathunits" => "clipPathUnits",
+        "diffuseconstant" => "diffuseConstant",
+        "edgemode" => "edgeMode",
+        "filterunits" => "filterUnits",
+        "glyphref" => "glyphRef",
+        "gradienttransform" => "gradientTransform",
+        "gradientunits" => "gradientUnits",
+        "kernelmatrix" => "kernelMatrix",
+        "kernelunitlength" => "kernelUnitLength",
+        "keypoints" => "keyPoints",
+        "keysplines" => "keySplines",
+        "keytimes" => "keyTimes",
+        "lengthadjust" => "lengthAdjust",
+        "limitingconeangle" => "limitingConeAngle",
+        "markerheight" => "markerHeight",
+        "markerunits" => "markerUnits",
+        "markerwidth" => "markerWidth",
+        "maskcontentunits" => "maskContentUnits",
+        "maskunits" => "maskUnits",
+        "numoctaves" => "numOctaves",
+        "pathlength" => "pathLength",
+        "patterncontentunits" => "patternContentUnits",
+        "patterntransform" => "patternTransform",
+        "patternunits" => "patternUnits",
+        "pointsatx" => "pointsAtX",
+        "pointsaty" => "pointsAtY",
+        "pointsatz" => "pointsAtZ",
+        "preservealpha" => "preserveAlpha",
+        "preserveaspectratio" => "preserveAspectRatio",
+        "primitiveunits" => "primitiveUnits",
+        "refx" => "refX",
+        "refy" => "refY",
+        "repeatcount" => "repeatCount",
+        "repeatdur" => "repeatDur",
+        "specularconstant" => "specularConstant",
+        "specularexponent" => "specularExponent",
+        "spreadmethod" => "spreadMethod",
+        "startoffset" => "startOffset",
+        "stddeviation" => "stdDeviation",
+        "stitchtiles" => "stitchTiles",
+        "surfacescale" => "surfaceScale",
+        "systemlanguage" => "systemLanguage",
+        "tablevalues" => "tableValues",
+        "targetx" => "targetX",
+        "targety" => "targetY",
+        "textlength" => "textLength",
+        "viewbox" => "viewBox",
+        "viewtarget" => "viewTarget",
+        "xchannelselector" => "xChannelSelector",
+        "ychannelselector" => "yChannelSelector",
+        "zoomandpan" => "zoomAndPan",
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod declarative_shadow_tests {
+    use super::*;
+
+    #[test]
+    fn lit_marker_comments_are_kept_as_comment_nodes_and_other_comments_are_not() {
+        let doc = parse("<body><div><!--lit-part abc--><b>x</b><!--/lit-part--><!-- plain --></div></body>");
+        let div = doc
+            .children(doc.root())
+            .flat_map(|n| doc.children(n).collect::<Vec<_>>())
+            .flat_map(|n| doc.children(n).collect::<Vec<_>>())
+            .next()
+            .expect("div");
+        let kinds: Vec<String> = doc
+            .children(div)
+            .map(|n| match doc.data(n) {
+                NodeData::Element { tag_name, attributes } if tag_name == "#comment" => {
+                    format!("#comment:{}", attributes[0].1)
+                }
+                NodeData::Element { tag_name, .. } => tag_name.clone(),
+                _ => "?".into(),
+            })
+            .collect();
+        assert_eq!(kinds, vec!["#comment:lit-part abc", "b", "#comment:/lit-part"]);
+    }
+
+    #[test]
+    fn a_template_with_shadowrootmode_becomes_the_hosts_shadow_root() {
+        let doc = parse(
+            "<body><my-el><template shadowrootmode=open><style>:host{display:contents}</style><slot></slot></template><b>light</b></my-el><template><i>inert</i></template></body>",
+        );
+        let host = doc
+            .children(doc.root())
+            .flat_map(|n| doc.children(n).collect::<Vec<_>>())
+            .flat_map(|n| doc.children(n).collect::<Vec<_>>())
+            .find(|n| matches!(doc.data(*n), NodeData::Element { tag_name, .. } if tag_name == "my-el"))
+            .expect("host");
+        let root = doc.shadow_root(host).expect("a shadow root");
+        let tags: Vec<String> = doc
+            .children(root)
+            .filter_map(|n| match doc.data(n) {
+                NodeData::Element { tag_name, .. } => Some(tag_name.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tags, vec!["style", "slot"]);
+        let light: Vec<NodeId> = doc.children(host).collect();
+        assert_eq!(light.len(), 1, "the template itself is gone, the light child stays");
+    }
+}

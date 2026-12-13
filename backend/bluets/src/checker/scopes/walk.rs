@@ -146,7 +146,13 @@ impl ScopeModel<'_> {
                                 })
                         }) {
                             if let Some(value) = self.scopes[scope].values.get_mut(&binding.local) {
-                                if !matches!(value.declared_type, Type::Function { .. }) {
+                                if !matches!(
+                                    value.declared_type,
+                                    Type::Function { .. }
+                                        | Type::GenericFunction { .. }
+                                        | Type::Intersection(_)
+                                        | Type::CallableRecord { .. }
+                                ) {
                                     value.declared_type = Type::Function {
                                         parameters: function.parameters.clone(),
                                         result: Box::new(value.declared_type.clone()),

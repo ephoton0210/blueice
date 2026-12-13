@@ -7,6 +7,8 @@
 use super::*;
 
 mod calls;
+mod origins;
+mod templates;
 mod writes;
 
 pub(super) struct ExpressionLowerer<'a> {
@@ -14,6 +16,7 @@ pub(super) struct ExpressionLowerer<'a> {
     pub(super) module_ast: Option<&'a Module>,
     pub(super) tokens: &'a [Token],
     pub(super) index: usize,
+    origins: Option<origins::OriginCapture>,
 }
 
 impl<'a> ExpressionLowerer<'a> {
@@ -23,6 +26,7 @@ impl<'a> ExpressionLowerer<'a> {
             module_ast: None,
             tokens,
             index: 0,
+            origins: None,
         }
     }
 
@@ -32,12 +36,20 @@ impl<'a> ExpressionLowerer<'a> {
             module_ast: Some(module),
             tokens,
             index: 0,
+            origins: None,
         }
     }
 
-    pub(super) fn parse(mut self) -> Result<bluejs::Expr, BridgeError> {
+    pub(super) fn parse(self) -> Result<bluejs::Expr, BridgeError> {
+        self.parse_impl().map(|(expression, _)| expression)
+    }
+
+    fn parse_impl(mut self) -> Result<(bluejs::Expr, Option<origins::OriginCapture>), BridgeError> {
         if let Some(module) = self.module_ast {
-            let spans = module.erased_assertion_spans().collect::<Vec<_>>();
+            let spans = module
+                .erased_assertion_spans()
+                .chain(module.erased_call_type_argument_spans())
+                .collect::<Vec<_>>();
             let erased = |token: &Token| {
                 spans
                     .iter()
@@ -50,7 +62,9 @@ impl<'a> ExpressionLowerer<'a> {
                     .filter(|token| !erased(token))
                     .cloned()
                     .collect::<Vec<_>>();
-                return ExpressionLowerer::for_module(module, &tokens).parse();
+                let mut parser = ExpressionLowerer::for_module(module, &tokens);
+                parser.origins = self.origins;
+                return parser.parse_impl();
             }
         }
         let expression = self.parse_sequence()?;
@@ -60,10 +74,28 @@ impl<'a> ExpressionLowerer<'a> {
                 format!("unsupported expression token `{}`", token.text),
             ));
         }
+        Ok((expression, self.origins))
+    }
+
+    pub(super) fn parse_embedded_expression(
+        &mut self,
+        tokens: &[Token],
+    ) -> Result<bluejs::Expr, BridgeError> {
+        let mut parser = ExpressionLowerer::new(self.module, tokens);
+        parser.origins = self.origins.take();
+        let (expression, origins) = parser.parse_impl()?;
+        self.origins = origins;
         Ok(expression)
     }
 
     pub(super) fn parse_sequence(&mut self) -> Result<bluejs::Expr, BridgeError> {
+        let scope = self.origin_scope();
+        let result = self.parse_sequence_inner()?;
+        self.capture_origin(scope, &result, false)?;
+        Ok(result)
+    }
+
+    pub(super) fn parse_sequence_inner(&mut self) -> Result<bluejs::Expr, BridgeError> {
         let first = self.parse_assignment()?;
         if self
             .tokens
@@ -85,6 +117,13 @@ impl<'a> ExpressionLowerer<'a> {
     }
 
     pub(super) fn parse_conditional(&mut self) -> Result<bluejs::Expr, BridgeError> {
+        let scope = self.origin_scope();
+        let result = self.parse_conditional_inner()?;
+        self.capture_origin(scope, &result, false)?;
+        Ok(result)
+    }
+
+    pub(super) fn parse_conditional_inner(&mut self) -> Result<bluejs::Expr, BridgeError> {
         let test = self.parse_nullish()?;
         if self
             .tokens
@@ -116,6 +155,14 @@ impl<'a> ExpressionLowerer<'a> {
     }
 
     pub(super) fn parse_nullish(&mut self) -> Result<bluejs::Expr, BridgeError> {
+        let scope = self.origin_scope();
+        let result = self.parse_nullish_inner()?;
+        self.capture_origin(scope, &result, false)?;
+        Ok(result)
+    }
+
+    pub(super) fn parse_nullish_inner(&mut self) -> Result<bluejs::Expr, BridgeError> {
+        let scope = self.origin_scope();
         let (mut expression, logical) = self.parse_logical_or()?;
         while self
             .tokens
@@ -146,11 +193,20 @@ impl<'a> ExpressionLowerer<'a> {
                 left: Box::new(expression),
                 right: Box::new(right),
             };
+            self.capture_origin(scope, &expression, false)?;
         }
         Ok(expression)
     }
 
     pub(super) fn parse_logical_or(&mut self) -> Result<(bluejs::Expr, bool), BridgeError> {
+        let scope = self.origin_scope();
+        let result = self.parse_logical_or_inner()?;
+        self.capture_origin(scope, &result.0, false)?;
+        Ok(result)
+    }
+
+    pub(super) fn parse_logical_or_inner(&mut self) -> Result<(bluejs::Expr, bool), BridgeError> {
+        let scope = self.origin_scope();
         let (mut expression, mut logical) = self.parse_logical_and()?;
         while self
             .tokens
@@ -163,12 +219,21 @@ impl<'a> ExpressionLowerer<'a> {
                 left: Box::new(expression),
                 right: Box::new(self.parse_logical_and()?.0),
             };
+            self.capture_origin(scope, &expression, false)?;
             logical = true;
         }
         Ok((expression, logical))
     }
 
     pub(super) fn parse_logical_and(&mut self) -> Result<(bluejs::Expr, bool), BridgeError> {
+        let scope = self.origin_scope();
+        let result = self.parse_logical_and_inner()?;
+        self.capture_origin(scope, &result.0, false)?;
+        Ok(result)
+    }
+
+    pub(super) fn parse_logical_and_inner(&mut self) -> Result<(bluejs::Expr, bool), BridgeError> {
+        let scope = self.origin_scope();
         let mut expression = self.parse_bitwise_or()?;
         let mut logical = false;
         while self
@@ -182,12 +247,21 @@ impl<'a> ExpressionLowerer<'a> {
                 left: Box::new(expression),
                 right: Box::new(self.parse_bitwise_or()?),
             };
+            self.capture_origin(scope, &expression, false)?;
             logical = true;
         }
         Ok((expression, logical))
     }
 
     pub(super) fn parse_equality(&mut self) -> Result<bluejs::Expr, BridgeError> {
+        let scope = self.origin_scope();
+        let result = self.parse_equality_inner()?;
+        self.capture_origin(scope, &result, false)?;
+        Ok(result)
+    }
+
+    pub(super) fn parse_equality_inner(&mut self) -> Result<bluejs::Expr, BridgeError> {
+        let scope = self.origin_scope();
         let mut expression = self.parse_relational()?;
         while let Some(token) = self.tokens.get(self.index) {
             let op = match token.text.as_str() {
@@ -203,11 +277,20 @@ impl<'a> ExpressionLowerer<'a> {
                 left: Box::new(expression),
                 right: Box::new(self.parse_relational()?),
             };
+            self.capture_origin(scope, &expression, false)?;
         }
         Ok(expression)
     }
 
     pub(super) fn parse_bitwise_or(&mut self) -> Result<bluejs::Expr, BridgeError> {
+        let scope = self.origin_scope();
+        let result = self.parse_bitwise_or_inner()?;
+        self.capture_origin(scope, &result, false)?;
+        Ok(result)
+    }
+
+    pub(super) fn parse_bitwise_or_inner(&mut self) -> Result<bluejs::Expr, BridgeError> {
+        let scope = self.origin_scope();
         let mut expression = self.parse_bitwise_xor()?;
         while self
             .tokens
@@ -220,11 +303,20 @@ impl<'a> ExpressionLowerer<'a> {
                 left: Box::new(expression),
                 right: Box::new(self.parse_bitwise_xor()?),
             };
+            self.capture_origin(scope, &expression, false)?;
         }
         Ok(expression)
     }
 
     pub(super) fn parse_bitwise_xor(&mut self) -> Result<bluejs::Expr, BridgeError> {
+        let scope = self.origin_scope();
+        let result = self.parse_bitwise_xor_inner()?;
+        self.capture_origin(scope, &result, false)?;
+        Ok(result)
+    }
+
+    pub(super) fn parse_bitwise_xor_inner(&mut self) -> Result<bluejs::Expr, BridgeError> {
+        let scope = self.origin_scope();
         let mut expression = self.parse_bitwise_and()?;
         while self
             .tokens
@@ -237,11 +329,20 @@ impl<'a> ExpressionLowerer<'a> {
                 left: Box::new(expression),
                 right: Box::new(self.parse_bitwise_and()?),
             };
+            self.capture_origin(scope, &expression, false)?;
         }
         Ok(expression)
     }
 
     pub(super) fn parse_bitwise_and(&mut self) -> Result<bluejs::Expr, BridgeError> {
+        let scope = self.origin_scope();
+        let result = self.parse_bitwise_and_inner()?;
+        self.capture_origin(scope, &result, false)?;
+        Ok(result)
+    }
+
+    pub(super) fn parse_bitwise_and_inner(&mut self) -> Result<bluejs::Expr, BridgeError> {
+        let scope = self.origin_scope();
         let mut expression = self.parse_equality()?;
         while self
             .tokens
@@ -254,11 +355,20 @@ impl<'a> ExpressionLowerer<'a> {
                 left: Box::new(expression),
                 right: Box::new(self.parse_equality()?),
             };
+            self.capture_origin(scope, &expression, false)?;
         }
         Ok(expression)
     }
 
     pub(super) fn parse_relational(&mut self) -> Result<bluejs::Expr, BridgeError> {
+        let scope = self.origin_scope();
+        let result = self.parse_relational_inner()?;
+        self.capture_origin(scope, &result, false)?;
+        Ok(result)
+    }
+
+    pub(super) fn parse_relational_inner(&mut self) -> Result<bluejs::Expr, BridgeError> {
+        let scope = self.origin_scope();
         // `#name in object` is a distinct relational form: a private name
         // cannot otherwise begin an expression. BlueJS keeps the name without
         // its `#`.
@@ -281,6 +391,7 @@ impl<'a> ExpressionLowerer<'a> {
         } else {
             self.parse_shift()?
         };
+        self.capture_origin(scope, &expression, false)?;
         while let Some(token) = self.tokens.get(self.index) {
             if self.shift_operator_at(self.index).is_some() {
                 break;
@@ -300,11 +411,20 @@ impl<'a> ExpressionLowerer<'a> {
                 left: Box::new(expression),
                 right: Box::new(self.parse_shift()?),
             };
+            self.capture_origin(scope, &expression, false)?;
         }
         Ok(expression)
     }
 
     pub(super) fn parse_shift(&mut self) -> Result<bluejs::Expr, BridgeError> {
+        let scope = self.origin_scope();
+        let result = self.parse_shift_inner()?;
+        self.capture_origin(scope, &result, false)?;
+        Ok(result)
+    }
+
+    pub(super) fn parse_shift_inner(&mut self) -> Result<bluejs::Expr, BridgeError> {
+        let scope = self.origin_scope();
         let mut expression = self.parse_additive()?;
         while let Some((op, width)) = self.shift_operator_at(self.index) {
             self.index += width;
@@ -313,11 +433,20 @@ impl<'a> ExpressionLowerer<'a> {
                 left: Box::new(expression),
                 right: Box::new(self.parse_additive()?),
             };
+            self.capture_origin(scope, &expression, false)?;
         }
         Ok(expression)
     }
 
     pub(super) fn parse_additive(&mut self) -> Result<bluejs::Expr, BridgeError> {
+        let scope = self.origin_scope();
+        let result = self.parse_additive_inner()?;
+        self.capture_origin(scope, &result, false)?;
+        Ok(result)
+    }
+
+    pub(super) fn parse_additive_inner(&mut self) -> Result<bluejs::Expr, BridgeError> {
+        let scope = self.origin_scope();
         let mut expression = self.parse_multiplicative()?;
         while let Some(token) = self.tokens.get(self.index) {
             let op = match token.text.as_str() {
@@ -331,11 +460,20 @@ impl<'a> ExpressionLowerer<'a> {
                 left: Box::new(expression),
                 right: Box::new(self.parse_multiplicative()?),
             };
+            self.capture_origin(scope, &expression, false)?;
         }
         Ok(expression)
     }
 
     pub(super) fn parse_multiplicative(&mut self) -> Result<bluejs::Expr, BridgeError> {
+        let scope = self.origin_scope();
+        let result = self.parse_multiplicative_inner()?;
+        self.capture_origin(scope, &result, false)?;
+        Ok(result)
+    }
+
+    pub(super) fn parse_multiplicative_inner(&mut self) -> Result<bluejs::Expr, BridgeError> {
+        let scope = self.origin_scope();
         let mut expression = self.parse_exponentiation()?;
         while let Some(token) = self.tokens.get(self.index) {
             let op = match token.text.as_str() {
@@ -350,11 +488,19 @@ impl<'a> ExpressionLowerer<'a> {
                 left: Box::new(expression),
                 right: Box::new(self.parse_exponentiation()?),
             };
+            self.capture_origin(scope, &expression, false)?;
         }
         Ok(expression)
     }
 
     pub(super) fn parse_exponentiation(&mut self) -> Result<bluejs::Expr, BridgeError> {
+        let scope = self.origin_scope();
+        let result = self.parse_exponentiation_inner()?;
+        self.capture_origin(scope, &result, false)?;
+        Ok(result)
+    }
+
+    pub(super) fn parse_exponentiation_inner(&mut self) -> Result<bluejs::Expr, BridgeError> {
         let unary_base = self.starts_unary_expression();
         let expression = if unary_base {
             self.parse_unary()?
@@ -397,6 +543,13 @@ impl<'a> ExpressionLowerer<'a> {
     }
 
     pub(super) fn parse_unary(&mut self) -> Result<bluejs::Expr, BridgeError> {
+        let scope = self.origin_scope();
+        let result = self.parse_unary_inner()?;
+        self.capture_origin(scope, &result, false)?;
+        Ok(result)
+    }
+
+    pub(super) fn parse_unary_inner(&mut self) -> Result<bluejs::Expr, BridgeError> {
         // `await operand`: valid in an async function and at a module's top level,
         // which BlueTS has already established before the bridge sees the token.
         if self
@@ -443,11 +596,25 @@ impl<'a> ExpressionLowerer<'a> {
     }
 
     pub(super) fn parse_primary(&mut self) -> Result<bluejs::Expr, BridgeError> {
+        let scope = self.origin_scope();
+        let result = self.parse_primary_inner()?;
+        self.capture_origin(scope, &result, false)?;
+        Ok(result)
+    }
+
+    pub(super) fn parse_primary_inner(&mut self) -> Result<bluejs::Expr, BridgeError> {
         let expression = self.parse_atom()?;
         self.parse_suffixes(expression)
     }
 
     pub(super) fn parse_atom(&mut self) -> Result<bluejs::Expr, BridgeError> {
+        let scope = self.origin_scope();
+        let result = self.parse_atom_inner()?;
+        self.capture_origin(scope, &result, matches!(result, bluejs::Expr::Class(_)))?;
+        Ok(result)
+    }
+
+    pub(super) fn parse_atom_inner(&mut self) -> Result<bluejs::Expr, BridgeError> {
         let Some(token) = self.tokens.get(self.index) else {
             return Err(unsupported(
                 SourceSpan::new(self.module, 0, 0),
@@ -482,7 +649,7 @@ impl<'a> ExpressionLowerer<'a> {
                 .map(bluejs::Expr::Number)
                 .map_err(|_| unsupported(self.token_span(token), "unsupported numeric literal")),
             TokenKind::String => lower_string(self.module, token),
-            TokenKind::Template => lower_template(self.module, token),
+            TokenKind::Template => self.lower_template(token),
             TokenKind::JsxElement => self.lower_jsx_element(token),
             TokenKind::Identifier => Ok(bluejs::Expr::Identifier(token.text.clone())),
             TokenKind::Keyword => match token.text.as_str() {
@@ -669,7 +836,13 @@ impl<'a> ExpressionLowerer<'a> {
                     self.index += 1;
                     (self.parse_assignment()?, false)
                 } else if matches!(colon.text.as_str(), "," | "}") && shorthand_name.is_some() {
-                    (bluejs::Expr::Identifier(shorthand_name.unwrap()), true)
+                    let value = bluejs::Expr::Identifier(shorthand_name.unwrap());
+                    let scope = self.origins.as_ref().map(|capture| origins::OriginScope {
+                        base: capture.roots.len(),
+                        start: token.start,
+                    });
+                    self.capture_origin(scope, &value, false)?;
+                    (value, true)
                 } else {
                     return Err(unsupported(
                         self.token_span(colon),
@@ -782,131 +955,6 @@ pub(super) fn decode_string_escapes(
         });
     }
     Ok(output)
-}
-
-pub(super) fn lower_template(module: &str, token: &Token) -> Result<bluejs::Expr, BridgeError> {
-    let body = token
-        .text
-        .strip_prefix('`')
-        .and_then(|text| text.strip_suffix('`'))
-        .ok_or_else(|| unsupported(token_span(module, token), "invalid template token"))?;
-    let mut quasis = Vec::new();
-    let mut expressions = Vec::new();
-    let mut remainder = body;
-    let mut remainder_offset = 1usize;
-    while let Some(start) = template_substitution_start(remainder) {
-        quasis.push(decode_string_escapes(module, token, &remainder[..start])?.into());
-        let expression_start = start + 2;
-        let Some(end) = template_substitution_end(&remainder[expression_start..]) else {
-            return Err(unsupported(
-                token_span(module, token),
-                "unterminated template substitution",
-            ));
-        };
-        let expression = &remainder[expression_start..expression_start + end];
-        expressions.push(lower_template_substitution(
-            module,
-            token,
-            expression,
-            remainder_offset + expression_start,
-        )?);
-        remainder_offset += expression_start + end + 1;
-        remainder = &remainder[expression_start + end + 1..];
-    }
-    quasis.push(decode_string_escapes(module, token, remainder)?.into());
-    Ok(bluejs::Expr::Template {
-        quasis,
-        expressions,
-    })
-}
-
-pub(super) fn template_substitution_start(text: &str) -> Option<usize> {
-    let bytes = text.as_bytes();
-    let mut index = 0usize;
-    while index + 1 < bytes.len() {
-        if bytes[index] == b'\\' {
-            index += 2;
-        } else if bytes[index] == b'$' && bytes[index + 1] == b'{' {
-            return Some(index);
-        } else {
-            index += 1;
-        }
-    }
-    None
-}
-
-pub(super) fn template_substitution_end(text: &str) -> Option<usize> {
-    let bytes = text.as_bytes();
-    let mut index = 0usize;
-    let mut depth = 1usize;
-    let mut quote = None;
-    while index < bytes.len() {
-        if let Some(delimiter) = quote {
-            if bytes[index] == b'\\' {
-                index += 2;
-                continue;
-            }
-            if bytes[index] == delimiter {
-                quote = None;
-            }
-            index += 1;
-            continue;
-        }
-        match bytes[index] {
-            b'\'' | b'"' => quote = Some(bytes[index]),
-            b'{' => depth += 1,
-            b'}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(index);
-                }
-            }
-            _ => {}
-        }
-        index += 1;
-    }
-    None
-}
-
-pub(super) fn lower_template_substitution(
-    module: &str,
-    template: &Token,
-    source: &str,
-    source_offset: usize,
-) -> Result<bluejs::Expr, BridgeError> {
-    if source.is_empty() {
-        return Err(unsupported(
-            token_span(module, template),
-            "empty template substitutions are not expressions",
-        ));
-    }
-    let mut tokens = lex(module, source).map_err(|_| {
-        unsupported(
-            token_span(module, template),
-            "invalid expression in a template substitution",
-        )
-    })?;
-    let eof = tokens
-        .pop()
-        .expect("BlueTS lexer always terminates with EOF");
-    debug_assert_eq!(eof.kind, TokenKind::Eof);
-    if tokens.is_empty() {
-        return Err(unsupported(
-            token_span(module, template),
-            "empty template substitutions are not expressions",
-        ));
-    }
-    for token in &mut tokens {
-        token.start += template.start + source_offset;
-        token.end += template.start + source_offset;
-    }
-    if let Some(optional) = tokens.iter().find(|token| token.is("?.")) {
-        return Err(unsupported(
-            token_span(module, optional),
-            "unsupported expression token `?.` in a template substitution",
-        ));
-    }
-    ExpressionLowerer::new(module, &tokens).parse()
 }
 
 pub(super) fn token_span(module: &str, token: &Token) -> SourceSpan {
