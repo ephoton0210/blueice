@@ -19,6 +19,10 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 url = "2"
 zeroize = "1"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Build the D-Bus transport used by keyring on Linux without system headers.
+dbus = { version = "0.9", features = ["vendored"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"
 
