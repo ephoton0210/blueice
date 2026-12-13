@@ -41,6 +41,8 @@ pub(super) fn install_document_snapshot_bindings(
     document_generation: u64,
     snapshot: &PageHostDocumentSnapshot,
     script_dom_capability: Option<ScriptDomCapability>,
+    file_dom_client: Option<Rc<RefCell<ScriptDomClient>>>,
+    timer_epoch: Instant,
 ) -> Result<Option<HostObjectFamily>, BlueJsPageRuntimeError> {
     let page_dom_profile = script_dom_capability
         .as_ref()
@@ -50,12 +52,14 @@ pub(super) fn install_document_snapshot_bindings(
         PageDomProfile::Text => PageHostDocumentTypingsV1::generate_dom_text(),
         PageDomProfile::Mutation => PageHostDocumentTypingsV1::generate_dom_mutation(),
         PageDomProfile::Event => PageHostDocumentTypingsV1::generate_dom_event(),
+        PageDomProfile::File => PageHostDocumentTypingsV1::generate_dom_rejections(),
     };
     let expected_bindings = match page_dom_profile {
         PageDomProfile::Snapshot => page_host_document_runtime_bindings_v1().to_vec(),
         PageDomProfile::Text => page_host_dom_text_runtime_bindings_v1().to_vec(),
         PageDomProfile::Mutation => page_host_dom_mutation_runtime_bindings_v1().to_vec(),
         PageDomProfile::Event => page_host_dom_event_runtime_bindings_v1().to_vec(),
+        PageDomProfile::File => page_host_dom_rejections_runtime_bindings_v16().to_vec(),
     };
     artifact
         .verify_runtime_bindings(&expected_bindings)
@@ -163,10 +167,35 @@ pub(super) fn install_document_snapshot_bindings(
                 tab_id,
                 document_generation,
             };
-            let client = Rc::new(RefCell::new(ScriptDomClient::new(capability)));
-            let document = bindings.install_global_object("document")?;
+            let client = if page_dom_profile == PageDomProfile::File {
+                file_dom_client.clone().ok_or_else(|| {
+                    RuntimeError::TypeError("Owner file DOM channel unavailable".into())
+                })?
+            } else {
+                Rc::new(RefCell::new(ScriptDomClient::new(capability)))
+            };
             let family = bindings.create_host_object_family()?;
+            let element_ids = Rc::new(RefCell::new(std::collections::HashSet::new()));
+            let image_elements = Rc::clone(&element_ids);
+            bindings.install_host_element_validator(family, move |key| {
+                key.matches_owner(tab_id, document_generation)
+                    && image_elements.borrow().contains(&key.object())
+            })?;
+            let document = if page_dom_profile == PageDomProfile::File {
+                let root = client
+                    .borrow_mut()
+                    .get_document(target)
+                    .map_err(|_| RuntimeError::TypeError("Live document unavailable".into()))?;
+                bindings.install_global_family_object(
+                    "document",
+                    family,
+                    HostObjectKey::new(tab_id, document_generation, root),
+                )?
+            } else {
+                bindings.install_global_object("document")?
+            };
             let lookup_client = Rc::clone(&client);
+            let lookup_elements = Rc::clone(&element_ids);
             bindings.install_host_object_factory_method(
                 document,
                 "getElementById",
@@ -174,13 +203,21 @@ pub(super) fn install_document_snapshot_bindings(
                 family,
                 move |arguments: &[HostValue]| {
                     let id = dom_lookup_id(arguments, "document.getElementById")?;
-                    lookup_client
+                    let result = lookup_client
                         .borrow_mut()
                         .get_element_by_id(target, id)
                         .map(|node| {
                             node.map(|node| HostObjectKey::new(tab_id, document_generation, node))
                         })
-                        .map_err(|_| HostFunctionError::new("child DOM lookup unavailable"))
+                        .map_err(|_| HostFunctionError::new("child DOM lookup unavailable"))?;
+                    if let Some(key) = result {
+                        let mut elements = lookup_elements.borrow_mut();
+                        if elements.len() >= 4096 && !elements.contains(&key.object()) {
+                            return Err(HostFunctionError::new("DOM element inventory limit"));
+                        }
+                        elements.insert(key.object());
+                    }
+                    Ok(result)
                 },
             )?;
             let read_client = Rc::clone(&client);
@@ -222,9 +259,10 @@ pub(super) fn install_document_snapshot_bindings(
             )?;
             if matches!(
                 page_dom_profile,
-                PageDomProfile::Mutation | PageDomProfile::Event
+                PageDomProfile::Mutation | PageDomProfile::Event | PageDomProfile::File
             ) {
                 let element_client = Rc::clone(&client);
+                let created_elements = Rc::clone(&element_ids);
                 bindings.install_host_object_factory_method(
                     document,
                     "createElement",
@@ -232,13 +270,20 @@ pub(super) fn install_document_snapshot_bindings(
                     family,
                     move |arguments: &[HostValue]| {
                         let tag_name = dom_string_argument(arguments, "document.createElement")?;
-                        element_client
+                        if created_elements.borrow().len() >= 4096 {
+                            return Err(HostFunctionError::new("DOM element inventory limit"));
+                        }
+                        let result = element_client
                             .borrow_mut()
                             .create_element(target, tag_name)
                             .map(|node| Some(HostObjectKey::new(tab_id, document_generation, node)))
                             .map_err(|_| {
                                 HostFunctionError::new("child DOM element creation unavailable")
-                            })
+                            })?;
+                        if let Some(key) = result {
+                            created_elements.borrow_mut().insert(key.object());
+                        }
+                        Ok(result)
                     },
                 )?;
                 let text_client = Rc::clone(&client);
@@ -258,6 +303,7 @@ pub(super) fn install_document_snapshot_bindings(
                             })
                     },
                 )?;
+                let file_client = Rc::clone(&client);
                 bindings.install_host_object_pair_method(
                     family,
                     "appendChild",
@@ -278,11 +324,151 @@ pub(super) fn install_document_snapshot_bindings(
                 )?;
                 installed_bindings
                     .extend_from_slice(&page_host_dom_mutation_runtime_bindings_v1()[2..]);
-                if page_dom_profile == PageDomProfile::Event {
-                    bindings.install_host_click_event_methods(family)?;
+                if matches!(
+                    page_dom_profile,
+                    PageDomProfile::Event | PageDomProfile::File
+                ) {
+                    if page_dom_profile == PageDomProfile::File {
+                        bindings.install_host_file_selection_event_methods(family)?;
+                        let path_client = Rc::clone(&file_client);
+                        bindings.install_host_node_event_methods(
+                            family,
+                            move |key: HostObjectKey| {
+                                if !key.matches_owner(tab_id, document_generation) {
+                                    return Err(HostFunctionError::new(
+                                        "Node belongs to another document",
+                                    ));
+                                }
+                                path_client
+                                    .borrow_mut()
+                                    .event_path(target, key.object())
+                                    .map(|nodes| {
+                                        nodes
+                                            .into_iter()
+                                            .map(|node| {
+                                                HostObjectKey::new(
+                                                    tab_id,
+                                                    document_generation,
+                                                    node,
+                                                )
+                                            })
+                                            .collect()
+                                    })
+                                    .map_err(|_| {
+                                        HostFunctionError::new("Live node ancestry unavailable")
+                                    })
+                            },
+                        )?;
+                    } else {
+                        bindings.install_host_click_event_methods(family)?;
+                    }
                     *installed_click_event_family.borrow_mut() = Some(family);
                     let event_bindings = page_host_dom_event_runtime_bindings_v1();
                     installed_bindings.extend([event_bindings[6], event_bindings[8]]);
+                }
+                if page_dom_profile == PageDomProfile::File {
+                    let value_reader = Rc::clone(&file_client);
+                    let value_writer = Rc::clone(&file_client);
+                    let form_client = Rc::clone(&file_client);
+                    bindings.install_host_object_urls(object_urls::CoreObjectUrls {
+                        client: Rc::clone(&file_client),
+                        target,
+                    })?;
+                    bindings.install_host_object_accessor(
+                        family,
+                        "value",
+                        move |key: HostObjectKey, args: &[HostValue]| {
+                            require_no_arguments(args, "file value")?;
+                            if !key.matches_owner(tab_id, document_generation) {
+                                return Err(HostFunctionError::new("Stale file input"));
+                            }
+                            value_reader
+                                .borrow_mut()
+                                .file_value(target, key.object())
+                                .map_err(|_| HostFunctionError::new("File value unavailable"))
+                        },
+                        move |key: HostObjectKey, args: &[HostValue]| {
+                            if !key.matches_owner(tab_id, document_generation)
+                                || !matches!(args,[HostValue::String(value)] if value.is_empty())
+                            {
+                                return Err(HostFunctionError::new(
+                                    "A file input may only be cleared with an empty value",
+                                ));
+                            }
+                            value_writer
+                                .borrow_mut()
+                                .file_action(target, key.object(), false)
+                                .map_err(|_| HostFunctionError::new("File clear unavailable"))?;
+                            Ok(HostValue::Undefined)
+                        },
+                    )?;
+                    bindings.install_host_object_method(
+                        family,
+                        "reset",
+                        0,
+                        move |key: HostObjectKey, args: &[HostValue]| {
+                            require_no_arguments(args, "form reset")?;
+                            if !key.matches_owner(tab_id, document_generation) {
+                                return Err(HostFunctionError::new("Stale form"));
+                            }
+                            form_client
+                                .borrow_mut()
+                                .file_action(target, key.object(), true)
+                                .map_err(|_| HostFunctionError::new("Form reset unavailable"))?;
+                            Ok(HostValue::Undefined)
+                        },
+                    )?;
+                    bindings.install_host_file_input_reader(
+                        family,
+                        move |key: HostObjectKey, revision: Option<u64>| {
+                            if !key.matches_owner(tab_id, document_generation) {
+                                return Err(HostFunctionError::new(
+                                    "Selected files belong to another document",
+                                ));
+                            }
+                            file_client
+                                .borrow_mut()
+                                .get_input_files(target, key.object(), revision)
+                                .map_err(|_| HostFunctionError::new("Selected files unavailable"))
+                        },
+                    )?;
+                    installed_bindings
+                        .extend_from_slice(&page_host_dom_file_runtime_bindings_v1()[10..]);
+                    installed_bindings
+                        .extend_from_slice(&page_host_dom_stream_runtime_bindings_v4()[16..]);
+                    installed_bindings
+                        .extend_from_slice(&page_host_dom_object_url_runtime_bindings_v5()[33..]);
+                    installed_bindings
+                        .extend_from_slice(&page_host_dom_abort_runtime_bindings_v6()[34..]);
+                    installed_bindings
+                        .extend_from_slice(&page_host_dom_custom_event_runtime_bindings_v7()[36..]);
+                    installed_bindings
+                        .extend_from_slice(&page_host_dom_node_event_runtime_bindings_v8()[37..]);
+                    installed_bindings
+                        .extend_from_slice(&page_host_dom_tee_runtime_bindings_v9()[38..]);
+                    installed_bindings
+                        .extend_from_slice(&page_host_dom_iteration_runtime_bindings_v10()[39..]);
+                    bindings.install_host_timers_with_clock(move || {
+                        u64::try_from(timer_epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
+                    })?;
+                    installed_bindings
+                        .extend_from_slice(&page_host_dom_timers_runtime_bindings_v11()[40..]);
+                    bindings.install_host_animation_frames()?;
+                    installed_bindings.extend_from_slice(
+                        &page_host_dom_animation_frame_runtime_bindings_v12()[45..],
+                    );
+                    bindings.install_window_aliases()?;
+                    bindings.install_host_console()?;
+                    bindings.install_host_error_reporting()?;
+                    bindings.install_host_rejection_tracking()?;
+                    installed_bindings
+                        .extend_from_slice(&page_host_dom_console_runtime_bindings_v14()[51..]);
+                    installed_bindings
+                        .extend_from_slice(&page_host_dom_errors_runtime_bindings_v15()[52..]);
+                    installed_bindings
+                        .extend_from_slice(&page_host_dom_rejections_runtime_bindings_v16()[58..]);
+                    installed_bindings
+                        .extend_from_slice(&page_host_dom_window_runtime_bindings_v13()[47..]);
                 }
             } else {
                 installed_bindings
