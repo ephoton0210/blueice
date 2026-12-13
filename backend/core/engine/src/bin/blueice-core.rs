@@ -31,7 +31,8 @@ use blueice_engine::{
         compiler_service_ipc_request_channel, CompilerServiceIpcRequestSender,
         CoreCompilerProjectCatalog,
     },
-    script, session, TabManager,
+    downloads_page::DownloadsSource,
+    script, session, HistorySnapshotMode, TabManager,
 };
 #[cfg(unix)]
 use std::io::{self, Read};
@@ -43,6 +44,8 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 #[cfg(unix)]
 use std::process::ExitCode;
+#[cfg(unix)]
+use std::sync::Arc;
 #[cfg(unix)]
 use std::thread;
 
@@ -61,6 +64,10 @@ struct Args {
     /// subprocess at its own fake/stub gatekeeper instead of the
     /// system-wide default path.
     gatekeeper_socket: Option<PathBuf>,
+    /// An explicit download-service endpoint, chiefly for launcher-owned sessions.
+    downloads_socket: Option<PathBuf>,
+    /// Retains local history snapshots instead of refetching earlier URLs.
+    history_snapshots: bool,
     /// Optional listener for the long-lived BlueJS script host. It is separate
     /// from the frontend protocol socket and can be injected by the launcher
     /// or an integration test; omitting it preserves the reference binary's
@@ -755,6 +762,7 @@ fn main() -> ExitCode {
     let gatekeeper_socket = args
         .gatekeeper_socket
         .unwrap_or_else(blueice_ipc::gatekeeper::default_gatekeeper_socket_path);
+    let downloads_socket = args.downloads_socket;
     let script_socket = args.script_socket.clone();
     let automation_socket = args.automation_socket;
     let script_session_token = args.script_session_token.clone();
@@ -1039,7 +1047,17 @@ fn main() -> ExitCode {
             thread::spawn(move || serve_automation_listener(listener, automation_factory));
         }
         let (mut stream, _) = listener.accept()?;
-        let mut tabs = TabManager::new(args.width, args.height);
+        let history_mode = if args.history_snapshots {
+            HistorySnapshotMode::Snapshot
+        } else {
+            HistorySnapshotMode::Reload
+        };
+        let mut tabs =
+            TabManager::new_with_history_snapshot_mode(args.width, args.height, history_mode);
+        tabs.set_downloads_source(Arc::new(match downloads_socket {
+            Some(socket) => DownloadsSource::at(socket),
+            None => DownloadsSource::new(),
+        }));
         let mut generation = 0u64;
         let mut automation_state = AutomationServiceState::default();
         let session_requests = session::CoreSessionRequests {

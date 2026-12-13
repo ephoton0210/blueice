@@ -5,6 +5,139 @@
 use super::*;
 
 #[test]
+fn private_page_host_mutates_and_repaints_before_link_navigation() {
+    use blueice_ipc::{ClientMessage, NodeAction, ServerMessage};
+
+    let core_socket = unique_socket_path("dom-core");
+    let script_socket = unique_socket_path("dom-script");
+    let frame_dir = std::env::temp_dir().join(format!("blueice-dom-frames-{}", std::process::id()));
+    let gatekeeper = clearing_gatekeeper("dom-gk");
+    let script_token = "0123456789abcdef".repeat(4);
+    let child_script_token = script_token.clone();
+    let child_script_socket = script_socket.clone();
+    let (host_socket, token, host) = spawn_configured_private_bluejs_host("dom", move |host, _| {
+        host.configure_script_dom_capability(
+            child_script_socket,
+            child_script_token,
+            false,
+            false,
+            false,
+            true,
+        )
+        .unwrap();
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let fixture = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0; 4096];
+        assert!(stream.read(&mut request).unwrap() > 0);
+        let body = r#"<a id="link" href="/must-not-navigate">activate</a><p id="status">before</p>
+            <script>
+                const status = document.getElementById('status');
+                const tag = document.createElement('span');
+                tag.appendChild(document.createTextNode('added by script'));
+                status.appendChild(tag);
+                document.getElementById('link').addEventListener('click', event => {
+                    status.textContent = 'default prevented';
+                    event.preventDefault();
+                });
+            </script>"#;
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len(),
+        )
+        .unwrap();
+    });
+
+    let mut core = Command::new(env!("CARGO_BIN_EXE_blueice-core"))
+        .args([
+            "--socket",
+            core_socket.to_str().unwrap(),
+            "--frame-dir",
+            frame_dir.to_str().unwrap(),
+            "--gatekeeper-socket",
+            gatekeeper.to_str().unwrap(),
+            "--script-socket",
+            script_socket.to_str().unwrap(),
+            "--script-session-token",
+            &script_token,
+            "--out-of-process-bluejs-socket",
+            host_socket.to_str().unwrap(),
+            "--out-of-process-bluejs-token",
+            &token,
+        ])
+        .spawn()
+        .unwrap();
+    let mut stream = connect_with_retry(&core_socket, Duration::from_secs(5)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    blueice_ipc::client_handshake(&mut stream).unwrap();
+    blueice_ipc::write_client_message(&mut stream, &ClientMessage::Navigate { url: url.clone() })
+        .unwrap();
+    assert_eq!(
+        blueice_ipc::read_server_message(&mut stream).unwrap(),
+        ServerMessage::Navigated { url }
+    );
+    let ServerMessage::FrameReady {
+        shm_path: initial, ..
+    } = blueice_ipc::read_server_message(&mut stream).unwrap()
+    else {
+        panic!("expected initial frame");
+    };
+    blueice_ipc::write_client_message(&mut stream, &ClientMessage::GetDom).unwrap();
+    let ServerMessage::Dom(dom) = blueice_ipc::read_server_message(&mut stream).unwrap() else {
+        panic!("expected the document after its script ran");
+    };
+    assert!(dom.contains("added by script"), "{dom}");
+
+    blueice_ipc::write_client_message(&mut stream, &ClientMessage::GetRepresentation).unwrap();
+    let ServerMessage::Representation(snapshot) =
+        blueice_ipc::read_server_message(&mut stream).unwrap()
+    else {
+        panic!("expected the link's representation");
+    };
+    let link = snapshot
+        .nodes
+        .iter()
+        .find(|node| node.name.as_deref() == Some("activate"))
+        .unwrap();
+    blueice_ipc::write_client_message(
+        &mut stream,
+        &ClientMessage::ActOn {
+            id: link.id,
+            action: NodeAction::Click,
+        },
+    )
+    .unwrap();
+    let ServerMessage::FrameReady {
+        shm_path: updated, ..
+    } = blueice_ipc::read_server_message(&mut stream).unwrap()
+    else {
+        panic!("expected the prevented click to paint instead of navigating");
+    };
+    assert_ne!(
+        std::fs::read(initial).unwrap(),
+        std::fs::read(updated).unwrap(),
+        "script mutation must change the published pixels",
+    );
+    blueice_ipc::write_client_message(&mut stream, &ClientMessage::GetDom).unwrap();
+    let ServerMessage::Dom(dom) = blueice_ipc::read_server_message(&mut stream).unwrap() else {
+        panic!("expected the same document after the click");
+    };
+    assert!(dom.contains("default prevented"), "{dom}");
+
+    blueice_ipc::write_client_message(&mut stream, &ClientMessage::Shutdown).unwrap();
+    assert!(core.wait().unwrap().success());
+    fixture.join().unwrap();
+    shutdown_private_bluejs_host(&host_socket, &token);
+    host.join().unwrap();
+    let _ = std::fs::remove_file(host_socket);
+}
+
+#[test]
 fn real_subprocess_executes_an_opted_in_inline_bluets_profile_and_reports_source_free_outcomes() {
     // This proves the process seam, rather than just the in-process runner:
     // parsed classic/module declarations travel through real HTTP navigation,

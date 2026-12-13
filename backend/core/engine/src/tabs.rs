@@ -16,9 +16,11 @@
 //! un-reversed). What changes is that `core` now owns a collection of
 //! them instead of exactly one.
 
+use crate::downloads_page::DownloadsSource;
 use crate::Page;
 pub use blueice_ipc::automation::BrowserContextId;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Stable identity for a tab, assigned once at [`TabManager::open_tab`]
 /// (or at [`TabManager::new`] for the initial tab) and never reused --
@@ -49,6 +51,139 @@ impl TabId {
     }
 }
 
+/// Stable identity for a tab group. Like [`TabId`], it is monotonic and never
+/// reused, so a delayed group command can never accidentally mutate a later,
+/// unrelated group that happened to occupy an old array slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct GroupId(u64);
+
+impl GroupId {
+    pub fn as_u64(self) -> u64 {
+        self.0
+    }
+
+    pub fn from_u64(id: u64) -> GroupId {
+        GroupId(id)
+    }
+}
+
+/// Core-owned, observer-independent tab-group state. Selection is
+/// intentionally absent: which member a particular frontend displays belongs
+/// to that frontend, while this shared organization belongs to the session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabGroup {
+    id: GroupId,
+    name: String,
+    color: String,
+    collapsed: bool,
+}
+
+impl TabGroup {
+    pub fn id(&self) -> GroupId {
+        self.id
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn color(&self) -> &str {
+        &self.color
+    }
+
+    pub fn collapsed(&self) -> bool {
+        self.collapsed
+    }
+}
+
+/// The behavior to use when a tab leaves a history entry. Reloading is the
+/// normal browser behavior: traversing the entry fetches its URL again, so the
+/// result can reflect a changed server. Snapshot retention is intentionally
+/// opt-in, for callers that value a locally renderable historical view over a
+/// fresh network document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HistorySnapshotMode {
+    /// Retain only the entry URL; Back/Forward fetches it again.
+    #[default]
+    Reload,
+    /// Retain the whole page as a displayable, no-network snapshot.
+    Snapshot,
+}
+
+/// A direction within one tab's session history. This is crate-visible rather
+/// than wire-visible: IPC deliberately keeps Back/Forward as separate unit
+/// variants, while the engine uses one type to share its commit logic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HistoryDirection {
+    Back,
+    Forward,
+}
+
+/// What a history entry needs before it can become the current page. Kept
+/// separate from [`HistoryEntry`] so callers never receive an owned `Page`
+/// until they have chosen the explicit snapshot restoration path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum HistoryDestination {
+    /// A retained page can be displayed without consulting the network.
+    Snapshot,
+    /// Fetch this URL again. `None` is the initial blank document.
+    Reload(Option<String>),
+}
+
+/// One item in a tab's history. A `Page` is only retained when snapshot mode
+/// was explicitly enabled; the default path stores just a URL and therefore
+/// cannot accidentally turn a history traversal into an offline cache.
+enum HistoryEntry {
+    Reload { url: Option<String> },
+    Snapshot(Box<Page>),
+}
+
+impl HistoryEntry {
+    fn from_page(page: Page, mode: HistorySnapshotMode) -> Self {
+        match mode {
+            HistorySnapshotMode::Reload => HistoryEntry::Reload {
+                url: page.url().map(str::to_string),
+            },
+            HistorySnapshotMode::Snapshot => HistoryEntry::Snapshot(Box::new(page)),
+        }
+    }
+
+    fn snapshot_mut(&mut self) -> Option<&mut Page> {
+        match self {
+            HistoryEntry::Reload { .. } => None,
+            HistoryEntry::Snapshot(page) => Some(page.as_mut()),
+        }
+    }
+
+    fn snapshot(&self) -> Option<&Page> {
+        match self {
+            HistoryEntry::Reload { .. } => None,
+            HistoryEntry::Snapshot(page) => Some(page.as_ref()),
+        }
+    }
+}
+
+struct Tab {
+    /// The document currently exposed by this tab. Prior and next entries are
+    /// URL records by default; a full `Page` is retained only under the
+    /// explicit [`HistorySnapshotMode::Snapshot`] policy.
+    page: Page,
+    back: Vec<HistoryEntry>,
+    forward: Vec<HistoryEntry>,
+    group_id: Option<GroupId>,
+}
+
+impl Tab {
+    fn new(page: Page) -> Self {
+        Self {
+            page,
+            back: Vec::new(),
+            forward: Vec::new(),
+            group_id: None,
+        }
+    }
+}
+
 /// `core`'s collection of [`Page`]s. Always has a [`TabManager::
 /// default_tab`] identity fixed at construction -- used when a
 /// `ClientMessage`'s envelope carries no explicit `tab_id`, reproducing
@@ -62,19 +197,25 @@ impl TabId {
 /// same as any other stale ID -- one consistent failure mode, not a
 /// special case.
 pub struct TabManager {
-    tabs: HashMap<TabId, Page>,
+    tabs: HashMap<TabId, Tab>,
     /// Insertion order, for a deterministic `ListTabs` reply --
     /// `HashMap` iteration order isn't stable, and a browser's tab list
     /// visibly ordered by creation is the whole point of a tab list.
     order: Vec<TabId>,
     next_tab_id: u64,
     default_tab: TabId,
+    groups: HashMap<GroupId, TabGroup>,
+    /// Creation order gives `ListTabGroups` stable, browser-like ordering.
+    group_order: Vec<GroupId>,
+    next_group_id: u64,
     /// The one physical window's current size -- every tab shares it
     /// (there is one `frontend` window regardless of tab count), so a
     /// newly [`TabManager::open_tab`]-ed tab starts at whatever the
     /// window's current size is, not a hardcoded default.
     viewport_width: f64,
     viewport_height: f64,
+    downloads: Option<Arc<DownloadsSource>>,
+    history_snapshot_mode: HistorySnapshotMode,
     /// `phase-17-automation-devtools-and-ajax/PLAN.md`'s "`TabManager`
     /// gains a `BrowserContextId -> TabId -> Page` ownership layer"
     /// decision: every tab belongs to exactly one context, in creation
@@ -103,10 +244,28 @@ impl TabManager {
     /// that never sends `OpenTab` sees identical behavior to before
     /// this phase existed.
     pub fn new(viewport_width: f64, viewport_height: f64) -> Self {
+        Self::new_with_history_snapshot_mode(
+            viewport_width,
+            viewport_height,
+            HistorySnapshotMode::Reload,
+        )
+    }
+
+    /// Creates a manager with explicitly selected history retention. The
+    /// ordinary constructor deliberately selects [`HistorySnapshotMode::Reload`]
+    /// so opening an old entry has normal URL-reload semantics.
+    pub fn new_with_history_snapshot_mode(
+        viewport_width: f64,
+        viewport_height: f64,
+        history_snapshot_mode: HistorySnapshotMode,
+    ) -> Self {
         let default_tab = TabId(1);
         let default_context = BrowserContextId(1);
         let mut tabs = HashMap::new();
-        tabs.insert(default_tab, Page::new(viewport_width, viewport_height));
+        tabs.insert(
+            default_tab,
+            Tab::new(Page::new(viewport_width, viewport_height)),
+        );
         let mut contexts = HashMap::new();
         contexts.insert(default_context, vec![default_tab]);
         let mut tab_context = HashMap::new();
@@ -116,8 +275,13 @@ impl TabManager {
             order: vec![default_tab],
             next_tab_id: 2,
             default_tab,
+            groups: HashMap::new(),
+            group_order: Vec::new(),
+            next_group_id: 1,
             viewport_width,
             viewport_height,
+            downloads: None,
+            history_snapshot_mode,
             contexts,
             tab_context,
             next_context_id: 2,
@@ -127,6 +291,10 @@ impl TabManager {
 
     pub fn default_tab(&self) -> TabId {
         self.default_tab
+    }
+
+    pub fn history_snapshot_mode(&self) -> HistorySnapshotMode {
+        self.history_snapshot_mode
     }
 
     pub fn default_context(&self) -> BrowserContextId {
@@ -154,12 +322,30 @@ impl TabManager {
         }
         let id = TabId(self.next_tab_id);
         self.next_tab_id += 1;
-        self.tabs
-            .insert(id, Page::new(self.viewport_width, self.viewport_height));
+        let mut page = Page::new(self.viewport_width, self.viewport_height);
+        page.set_downloads_source(self.downloads.clone());
+        self.tabs.insert(id, Tab::new(page));
         self.order.push(id);
         self.contexts.get_mut(&context).unwrap().push(id);
         self.tab_context.insert(id, context);
         Some(id)
+    }
+
+    /// Uses one shared source for current documents and retained snapshots.
+    pub fn set_downloads_source(&mut self, source: Arc<DownloadsSource>) {
+        for tab in self.tabs.values_mut() {
+            tab.page.set_downloads_source(Some(source.clone()));
+            for entry in tab.back.iter_mut().chain(tab.forward.iter_mut()) {
+                if let Some(page) = entry.snapshot_mut() {
+                    page.set_downloads_source(Some(source.clone()));
+                }
+            }
+        }
+        self.downloads = Some(source);
+    }
+
+    pub fn downloads_source(&self) -> Option<&Arc<DownloadsSource>> {
+        self.downloads.as_ref()
     }
 
     /// Creates a new, empty [`BrowserContextId`] -- per the plan's
@@ -224,11 +410,216 @@ impl TabManager {
     }
 
     pub fn get(&self, id: TabId) -> Option<&Page> {
-        self.tabs.get(&id)
+        self.tabs.get(&id).map(|tab| &tab.page)
     }
 
     pub fn get_mut(&mut self, id: TabId) -> Option<&mut Page> {
-        self.tabs.get_mut(&id)
+        self.tabs.get_mut(&id).map(|tab| &mut tab.page)
+    }
+
+    /// Whether this tab has a previous session-history entry. History belongs
+    /// to the tab, never to `TabManager` globally: one observer can move tab 2
+    /// back while tab 1 stays exactly where another observer left it.
+    pub fn can_go_back(&self, id: TabId) -> Option<bool> {
+        self.tabs.get(&id).map(|tab| !tab.back.is_empty())
+    }
+
+    /// Whether this tab has a next session-history entry.
+    pub fn can_go_forward(&self, id: TabId) -> Option<bool> {
+        self.tabs.get(&id).map(|tab| !tab.forward.is_empty())
+    }
+
+    /// Returns what a history traversal needs to do before committing. The
+    /// initial blank entry is rebuilt locally rather than fetched.
+    pub(crate) fn history_destination(
+        &self,
+        id: TabId,
+        direction: HistoryDirection,
+    ) -> Option<HistoryDestination> {
+        let tab = self.tabs.get(&id)?;
+        let entry = match direction {
+            HistoryDirection::Back => tab.back.last(),
+            HistoryDirection::Forward => tab.forward.last(),
+        }?;
+        match entry {
+            HistoryEntry::Reload { url } => Some(HistoryDestination::Reload(url.clone())),
+            HistoryEntry::Snapshot(_) => Some(HistoryDestination::Snapshot),
+        }
+    }
+
+    /// Restores the selected snapshot entry. The `false` result means this
+    /// entry is URL-only and must go through the normal navigation path.
+    pub(crate) fn restore_history_snapshot(
+        &mut self,
+        id: TabId,
+        direction: HistoryDirection,
+    ) -> bool {
+        let mode = self.history_snapshot_mode;
+        let Some(tab) = self.tabs.get_mut(&id) else {
+            return false;
+        };
+        let is_snapshot = match direction {
+            HistoryDirection::Back => tab.back.last(),
+            HistoryDirection::Forward => tab.forward.last(),
+        }
+        .is_some_and(|entry| matches!(entry, HistoryEntry::Snapshot(_)));
+        if !is_snapshot {
+            return false;
+        }
+        let target = match direction {
+            HistoryDirection::Back => tab.back.pop(),
+            HistoryDirection::Forward => tab.forward.pop(),
+        }
+        .expect("a checked history entry still exists");
+        let HistoryEntry::Snapshot(mut next) = target else {
+            unreachable!("the checked history entry is a snapshot");
+        };
+        next.continue_tab_generations_from(&tab.page);
+        let current = std::mem::replace(&mut tab.page, *next);
+        let departure = HistoryEntry::from_page(current, mode);
+        match direction {
+            HistoryDirection::Back => tab.forward.push(departure),
+            HistoryDirection::Forward => tab.back.push(departure),
+        }
+        true
+    }
+
+    /// Applies a trusted built-in navigation as a new session-history entry.
+    /// `false` means `url` was not one of BlueIce's built-in pages; callers
+    /// must then validate/gate an ordinary network navigation instead.
+    pub(crate) fn navigate_to_built_in(&mut self, id: TabId, url: &str) -> bool {
+        let mut next = self.new_history_page(id);
+        if !next.load_built_in(url) {
+            return false;
+        }
+        self.replace_current_as_new_navigation(id, next);
+        true
+    }
+
+    /// Commits an already-gated, already-fetched network document as a new
+    /// history entry. The clearance type keeps this path unavailable to
+    /// callers that have not passed the gatekeeper.
+    pub(crate) fn apply_fetched_navigation(
+        &mut self,
+        id: TabId,
+        clearance: crate::gatekeeper_client::GatekeeperClearance,
+        url: &str,
+        html: &str,
+    ) {
+        let mut next = self.new_history_page(id);
+        next.apply_fetched(clearance, url, html);
+        self.replace_current_as_new_navigation(id, next);
+    }
+
+    /// Rebuilds an addressed built-in history entry without creating a new
+    /// branch. `false` means the entry isn't built in and must be gated and
+    /// fetched like an ordinary URL.
+    pub(crate) fn navigate_history_to_built_in(
+        &mut self,
+        id: TabId,
+        direction: HistoryDirection,
+        url: &str,
+    ) -> bool {
+        let mut next = self.new_history_page(id);
+        if !next.load_built_in(url) {
+            return false;
+        }
+        self.replace_current_from_history(id, direction, next)
+    }
+
+    /// Restores the initial blank history entry. It is intentionally local:
+    /// an absent URL does not denote a network resource to fetch.
+    pub(crate) fn navigate_history_to_blank(
+        &mut self,
+        id: TabId,
+        direction: HistoryDirection,
+    ) -> bool {
+        let next = self.new_history_page(id);
+        self.replace_current_from_history(id, direction, next)
+    }
+
+    /// Commits a cleared, fetched document into the entry selected before the
+    /// asynchronous request started. Unlike [`Self::apply_fetched_navigation`]
+    /// this moves the history cursor and does not clear the opposite branch.
+    pub(crate) fn apply_fetched_history_navigation(
+        &mut self,
+        id: TabId,
+        direction: HistoryDirection,
+        clearance: crate::gatekeeper_client::GatekeeperClearance,
+        url: &str,
+        html: &str,
+    ) -> bool {
+        let mut next = self.new_history_page(id);
+        next.apply_fetched(clearance, url, html);
+        self.replace_current_from_history(id, direction, next)
+    }
+
+    /// Allocates a replacement page with the physical window's current size,
+    /// the same shared downloads source every live tab uses, and a node-ID
+    /// range beyond *all* retained entries of this one tab. `NodeId` remains
+    /// intentionally page-local across different tabs, but it must never be
+    /// reused between documents a single tab can restore from history.
+    fn new_history_page(&self, id: TabId) -> Page {
+        let tab = self
+            .tabs
+            .get(&id)
+            .expect("callers validate a tab before creating a history entry");
+        let next_node_id = std::iter::once(&tab.page)
+            .chain(tab.back.iter().filter_map(HistoryEntry::snapshot))
+            .chain(tab.forward.iter().filter_map(HistoryEntry::snapshot))
+            .map(Page::next_node_id)
+            .max()
+            .expect("a live tab always has a current page");
+        let mut page =
+            Page::new_continuing_from(self.viewport_width, self.viewport_height, next_node_id);
+        page.set_downloads_source(self.downloads.clone());
+        page
+    }
+
+    /// Replacing the current document is the one operation that creates a
+    /// new branch in a tab's history. Any forward entries are deliberately
+    /// discarded, just as a browser does after navigating from a page reached
+    /// via Back.
+    fn replace_current_as_new_navigation(&mut self, id: TabId, mut next: Page) {
+        let mode = self.history_snapshot_mode;
+        let tab = self
+            .tabs
+            .get_mut(&id)
+            .expect("callers validate a tab before committing navigation");
+        next.continue_tab_generations_from(&tab.page);
+        let previous = std::mem::replace(&mut tab.page, next);
+        tab.back.push(HistoryEntry::from_page(previous, mode));
+        tab.forward.clear();
+    }
+
+    /// Replaces the live page with an already-loaded history destination. The
+    /// target is removed from one stack and the departing page is appended to
+    /// the other, preserving the normal Back/Forward cursor shape.
+    fn replace_current_from_history(
+        &mut self,
+        id: TabId,
+        direction: HistoryDirection,
+        mut next: Page,
+    ) -> bool {
+        let mode = self.history_snapshot_mode;
+        let Some(tab) = self.tabs.get_mut(&id) else {
+            return false;
+        };
+        let target = match direction {
+            HistoryDirection::Back => tab.back.pop(),
+            HistoryDirection::Forward => tab.forward.pop(),
+        };
+        if target.is_none() {
+            return false;
+        }
+        next.continue_tab_generations_from(&tab.page);
+        let current = std::mem::replace(&mut tab.page, next);
+        let departure = HistoryEntry::from_page(current, mode);
+        match direction {
+            HistoryDirection::Back => tab.forward.push(departure),
+            HistoryDirection::Forward => tab.back.push(departure),
+        }
+        true
     }
 
     /// Every currently-open tab's ID, in creation order.
@@ -243,6 +634,103 @@ impl TabManager {
     pub fn set_window_size(&mut self, width: f64, height: f64) {
         self.viewport_width = width;
         self.viewport_height = height;
+    }
+
+    /// Reflows every live tab to the one physical frontend window's content
+    /// size. There is no active tab in core, so eagerly updating every page is
+    /// the only policy that keeps a newly selected background tab from showing
+    /// a stale viewport. The caller owns frame publication and can tag the
+    /// selected tab's response with its request id.
+    pub fn resize_all(&mut self, width: f64, height: f64) {
+        self.set_window_size(width, height);
+        for tab in self.tabs.values_mut() {
+            tab.page.resize(width, height);
+            // Snapshot entries are restored without a network round trip, so
+            // keep their retained layouts at the one physical window's current
+            // viewport too. URL-only entries have no retained page to resize.
+            for entry in tab.back.iter_mut().chain(tab.forward.iter_mut()) {
+                if let Some(page) = entry.snapshot_mut() {
+                    page.resize(width, height);
+                }
+            }
+        }
+    }
+
+    /// Creates a group in deterministic creation order. Validation of the
+    /// wire-facing name/color form lives in `session.rs`; this domain object
+    /// simply owns the resulting shared state.
+    pub fn create_group(&mut self, name: String, color: String) -> GroupId {
+        let id = GroupId(self.next_group_id);
+        self.next_group_id += 1;
+        self.groups.insert(
+            id,
+            TabGroup {
+                id,
+                name,
+                color,
+                collapsed: false,
+            },
+        );
+        self.group_order.push(id);
+        id
+    }
+
+    pub fn group(&self, id: GroupId) -> Option<&TabGroup> {
+        self.groups.get(&id)
+    }
+
+    pub fn groups(&self) -> impl Iterator<Item = &TabGroup> {
+        self.group_order.iter().filter_map(|id| self.groups.get(id))
+    }
+
+    pub fn tab_group(&self, tab_id: TabId) -> Option<GroupId> {
+        self.tabs.get(&tab_id).and_then(|tab| tab.group_id)
+    }
+
+    /// Assigns an existing tab to an existing group, or removes an existing
+    /// tab from its group. Callers validate both IDs first, keeping this small
+    /// domain API free of protocol-specific error wording.
+    pub fn set_tab_group(&mut self, tab_id: TabId, group_id: Option<GroupId>) {
+        self.tabs
+            .get_mut(&tab_id)
+            .expect("caller validates tab before assigning a group")
+            .group_id = group_id;
+    }
+
+    pub fn rename_group(&mut self, id: GroupId, name: String) {
+        self.groups
+            .get_mut(&id)
+            .expect("caller validates group before renaming it")
+            .name = name;
+    }
+
+    pub fn set_group_color(&mut self, id: GroupId, color: String) {
+        self.groups
+            .get_mut(&id)
+            .expect("caller validates group before recoloring it")
+            .color = color;
+    }
+
+    pub fn set_group_collapsed(&mut self, id: GroupId, collapsed: bool) {
+        self.groups
+            .get_mut(&id)
+            .expect("caller validates group before collapsing it")
+            .collapsed = collapsed;
+    }
+
+    /// Removes a group but deliberately preserves all of its tabs. The
+    /// frontend can immediately render those former members as ungrouped.
+    pub fn close_group(&mut self, id: GroupId) -> bool {
+        if self.groups.remove(&id).is_none() {
+            return false;
+        }
+        self.group_order.retain(|&group_id| group_id != id);
+        for tab in self.tabs.values_mut() {
+            if tab.group_id == Some(id) {
+                tab.group_id = None;
+            }
+        }
+        true
     }
 }
 

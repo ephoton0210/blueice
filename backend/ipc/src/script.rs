@@ -36,17 +36,8 @@
 //! node handle. The `Hello` capability authenticates the connection, not an
 //! individual document; each DOM call still requires its exact live target.
 //!
-//! **Scope of this minimal slice.** [`ScriptRequest`] covers only
-//! enough DOM operations to prove the mechanism end to end and to
-//! satisfy `phase-2-mvp-scope/PLAN.md`'s interactive-JS acceptance bar
-//! (element lookup, node creation, tree mutation, text-content
-//! get/set) -- the same "mechanism real, a deliberately small starting
-//! vocabulary" scoping [`crate::extension`]'s own minimal slice used
-//! (`DomRead`/`DomWrite` only, out of Phase 9's full six-capability
-//! list). The rest of Phase 2's MVP DOM-binding surface (attributes,
-//! `classList`, inline `style`, event listeners, `value`/`checked`,
-//! `setTimeout`) is added incrementally as BlueJS's own implementation
-//! actually needs each one, not enumerated speculatively here.
+//! [`ScriptRequest`] carries document-bound DOM operations. Core drives
+//! page-script lifecycle and events through [`crate::page_host`].
 //! Likewise, the design doc's batching (`Batch(Vec<DomOp>)`) and
 //! shared-memory read fast path are explicitly additive follow-ups on
 //! top of this plain request/reply shape, not part of this slice.
@@ -172,6 +163,8 @@ pub enum ScriptReply {
     /// `document.getElementById`'s own `null`-on-miss behavior rather
     /// than treating a miss as an error.
     Node { node: Option<u64> },
+    /// Reply to `querySelectorAll`; ordering is document order.
+    Nodes { nodes: Vec<u64> },
     /// Reply to [`ScriptRequest::CreateElement`]/
     /// [`ScriptRequest::CreateTextNode`] -- creation is infallible
     /// given a valid tab, so this carries its child-private handle directly
@@ -183,6 +176,10 @@ pub enum ScriptReply {
     Ack,
     /// Reply to [`ScriptRequest::GetTextContent`].
     Text { value: String },
+    /// `getAttribute` reply, where `None` is JavaScript `null`.
+    Attribute { value: Option<String> },
+    /// Reply to boolean-returning DOM operations such as `classList.toggle`.
+    Bool { value: bool },
     /// Reply to any request naming a tab or node that doesn't exist --
     /// a structured error, mirroring
     /// [`crate::extension::ExtensionReply::CapabilityDenied`]'s
@@ -365,11 +362,16 @@ mod tests {
             },
             ScriptReply::Node { node: Some(42) },
             ScriptReply::Node { node: None },
+            ScriptReply::Nodes {
+                nodes: vec![42, 43],
+            },
             ScriptReply::NodeCreated { node: 43 },
             ScriptReply::Ack,
             ScriptReply::Text {
                 value: "hello".to_string(),
             },
+            ScriptReply::Attribute { value: None },
+            ScriptReply::Bool { value: true },
             ScriptReply::Error {
                 message: "no such tab".to_string(),
             },

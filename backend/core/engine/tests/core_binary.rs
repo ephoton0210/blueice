@@ -24,7 +24,7 @@ use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -42,6 +42,13 @@ mod page_execution;
 mod root_control;
 
 fn spawn_private_bluejs_host(label: &str) -> (PathBuf, String, thread::JoinHandle<()>) {
+    spawn_configured_private_bluejs_host(label, |_, _| {})
+}
+
+fn spawn_configured_private_bluejs_host(
+    label: &str,
+    configure: impl FnOnce(&mut blueice_launcher::bluejs_host::BlueJsChildHost, &str) + Send + 'static,
+) -> (PathBuf, String, thread::JoinHandle<()>) {
     // The default macOS temporary directory can exceed the Unix-domain socket
     // pathname limit once this test's descriptive filename is appended.
     let path =
@@ -52,6 +59,7 @@ fn spawn_private_bluejs_host(label: &str) -> (PathBuf, String, thread::JoinHandl
     let child_token = token.clone();
     let child = thread::spawn(move || {
         let mut host = blueice_launcher::bluejs_host::BlueJsChildHost::default();
+        configure(&mut host, &child_token);
         blueice_launcher::bluejs_host::serve_bluejs_host_listener(listener, child_token, &mut host)
             .expect("test child host must serve its private protocol");
     });
@@ -476,6 +484,41 @@ trait WaitTimeoutOrKill {
     fn wait_timeout_or_kill(&mut self) -> std::process::ExitStatus;
 }
 
+/// The downloads-page subprocess test starts two independent binaries. Keep
+/// their cleanup in a guard so an assertion failure cannot leave either one
+/// running or leave its private runtime tree behind for the next test.
+struct DownloadsPageCleanup {
+    core: Child,
+    downloads_socket: PathBuf,
+    root: PathBuf,
+}
+
+impl Drop for DownloadsPageCleanup {
+    fn drop(&mut self) {
+        if let Ok(mut raw) = UnixStream::connect(&self.downloads_socket) {
+            let _ = blueice_ipc::downloads::write_downloads_request(
+                &mut raw,
+                Some(1),
+                &blueice_ipc::downloads::DownloadsRequest::Hello {
+                    protocol_version: blueice_ipc::downloads::DOWNLOADS_PROTOCOL_VERSION,
+                },
+            );
+            let _ = blueice_ipc::downloads::read_downloads_reply(&mut raw);
+            let _ = blueice_ipc::downloads::write_downloads_request(
+                &mut raw,
+                Some(2),
+                &blueice_ipc::downloads::DownloadsRequest::Shutdown,
+            );
+            let _ = blueice_ipc::downloads::read_downloads_reply(&mut raw);
+        }
+        if self.core.try_wait().ok().flatten().is_none() {
+            let _ = self.core.kill();
+        }
+        let _ = self.core.wait();
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
 impl WaitTimeoutOrKill for std::process::Child {
     fn wait_timeout_or_kill(&mut self) -> std::process::ExitStatus {
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -490,4 +533,141 @@ impl WaitTimeoutOrKill for std::process::Child {
             thread::sleep(Duration::from_millis(20));
         }
     }
+}
+
+/// `about:downloads`, end to end through two real processes: the compiled
+/// `blueice-core` renders the page, and -- because nothing is listening on
+/// the downloads socket it is pointed at -- opening the page makes `core`
+/// start the real `blueice-downloads` on that socket, after which the open
+/// page updates itself without being reloaded.
+#[test]
+fn opening_about_downloads_starts_the_downloads_process_and_the_open_page_follows_it() {
+    use blueice_ipc::downloads::{
+        read_downloads_reply, write_downloads_request, DownloadsClient, DownloadsRequest,
+        DOWNLOADS_PROTOCOL_VERSION,
+    };
+    use blueice_ipc::{ClientMessage, ServerMessage};
+
+    // Private directories for everything the two processes would otherwise
+    // put in the user's home or runtime dir.
+    let root = std::env::temp_dir().join(format!("bc-dl-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (runtime, data, downloads) = (root.join("run"), root.join("data"), root.join("dl"));
+    for dir in [&runtime, &data, &downloads] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let core_socket = root.join("core.sock");
+    let downloads_socket = root.join("dl.sock");
+
+    let core = Command::new(env!("CARGO_BIN_EXE_blueice-core"))
+        .arg("--socket")
+        .arg(&core_socket)
+        .arg("--downloads-socket")
+        .arg(&downloads_socket)
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .env("XDG_DATA_HOME", &data)
+        .env("BLUEICE_DOWNLOAD_DIR", &downloads)
+        .stdin(Stdio::null())
+        .spawn()
+        .expect("spawn blueice-core");
+    let mut cleanup = DownloadsPageCleanup {
+        core,
+        downloads_socket: downloads_socket.clone(),
+        root: root.clone(),
+    };
+    assert!(
+        wait_for(&core_socket, Duration::from_secs(5)),
+        "core never bound its socket"
+    );
+    let mut client = UnixStream::connect(&core_socket).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    blueice_ipc::client_handshake(&mut client).unwrap();
+
+    let dom = |client: &mut UnixStream| -> String {
+        blueice_ipc::write_client_message(client, &ClientMessage::GetDom).unwrap();
+        loop {
+            match blueice_ipc::read_server_message(client).unwrap() {
+                ServerMessage::Dom(text) => return text,
+                ServerMessage::FrameReady { .. } => {}
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    };
+
+    blueice_ipc::write_client_message(
+        &mut client,
+        &ClientMessage::Navigate {
+            url: "about:downloads".to_string(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        blueice_ipc::read_server_message(&mut client).unwrap(),
+        ServerMessage::Navigated {
+            url: "about:downloads".to_string()
+        }
+    );
+    assert!(
+        dom(&mut client).contains("The downloads service is not running"),
+        "nothing was listening yet"
+    );
+
+    // Opening the page started the real downloads process, and the page notices.
+    assert!(
+        wait_for(&downloads_socket, Duration::from_secs(15)),
+        "opening the page never started blueice-downloads"
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let text = dom(&mut client);
+        if text.contains("No downloads yet.") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the open page never picked up the downloads service: {text}"
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+
+    // A transfer started by anyone appears in the open page. There is no
+    // gatekeeper in this test, so it is blocked (fail-closed) -- which is
+    // itself something the page should say.
+    let mut downloads =
+        DownloadsClient::connect(UnixStream::connect(&downloads_socket).unwrap()).unwrap();
+    downloads
+        .start("http://127.0.0.1:1/never-fetched.bin", None, false)
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let text = dom(&mut client);
+        if text.contains("Blocked") && text.contains("Blocked by the safety gatekeeper") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the open page never showed the new transfer: {text}"
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+
+    // Tidy up: the downloads process was started on the page's behalf and
+    // outlives it by design, so stop it explicitly.
+    drop(downloads);
+    let mut raw = UnixStream::connect(&downloads_socket).unwrap();
+    write_downloads_request(
+        &mut raw,
+        Some(1),
+        &DownloadsRequest::Hello {
+            protocol_version: DOWNLOADS_PROTOCOL_VERSION,
+        },
+    )
+    .unwrap();
+    read_downloads_reply(&mut raw).unwrap();
+    write_downloads_request(&mut raw, Some(2), &DownloadsRequest::Shutdown).unwrap();
+    read_downloads_reply(&mut raw).unwrap();
+    blueice_ipc::write_client_message(&mut client, &ClientMessage::Shutdown).unwrap();
+    let _ = cleanup.core.wait();
 }

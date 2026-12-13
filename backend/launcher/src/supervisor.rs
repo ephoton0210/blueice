@@ -12,11 +12,11 @@
 //!
 //! Deliberately one registry keyed by role name and one small policy
 //! enum, not a special case per process: `core` is `AlwaysResident`
-//! today, `mcp-server` is registered as a typed `IdleTeardown` slot
+//! today and `mcp-server` is registered as a typed `IdleTeardown` slot
 //! (real in the data model, not yet wired to an automatic spawn path --
-//! see this crate's own module docs), and `extension`/`ai-assistant`/
-//! `downloads` need no code changes here at all once they exist as real
-//! processes -- each is one `register` call away.
+//! see this crate's own module docs). `downloads` is deliberately *not*
+//! registered until its transfer-aware idle query and graceful shutdown
+//! protocol are wired: a generic time-only kill could lose active work.
 
 use std::collections::HashMap;
 use std::process::Child;

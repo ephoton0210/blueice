@@ -852,16 +852,17 @@ fn direct_page_host_is_invalidated_by_a_session_document_replacement() {
 fn synchronous_navigation_paths_supersede_pending_navigation_sequences() {
     let dir = temp_frame_dir("sync-navigation-supersedes");
     std::fs::create_dir_all(&dir).unwrap();
-    let mut page = Page::new(320.0, 200.0);
+    let mut tabs = TabManager::new(320.0, 200.0);
+    let mut downloads_refresher = DownloadsRefresher::default();
     let mut stream = Vec::new();
     let mut generation = 0;
-    let tab = TabId::from_u64(7);
+    let tab = tabs.default_tab();
     let mut pending_nav_seq = HashMap::from([(tab, 41)]);
     let (completion_tx, _completion_rx) = mpsc::channel();
     let unused_gatekeeper = unique_gatekeeper_socket_path("sync-navigation-supersedes");
 
     begin_gated_navigation(
-        &mut page,
+        &mut tabs,
         &mut stream,
         &dir,
         &mut generation,
@@ -871,6 +872,7 @@ fn synchronous_navigation_paths_supersede_pending_navigation_sequences() {
         "about:blank".to_string(),
         PendingKind::Navigate,
         &mut pending_nav_seq,
+        &mut downloads_refresher,
         &completion_tx,
         &unused_gatekeeper,
     )
@@ -878,7 +880,7 @@ fn synchronous_navigation_paths_supersede_pending_navigation_sequences() {
     assert_eq!(pending_nav_seq[&tab], 42);
 
     begin_gated_navigation(
-        &mut page,
+        &mut tabs,
         &mut stream,
         &dir,
         &mut generation,
@@ -888,6 +890,7 @@ fn synchronous_navigation_paths_supersede_pending_navigation_sequences() {
         "file:///not-allowed".to_string(),
         PendingKind::Navigate,
         &mut pending_nav_seq,
+        &mut downloads_refresher,
         &completion_tx,
         &unused_gatekeeper,
     )

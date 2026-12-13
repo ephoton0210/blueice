@@ -17,19 +17,20 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-
-// Every `blueice-mcp-server` tool result carrying page-derived content
-// (`navigate`'s snapshot, `get_dom`'s dump) is prefixed with an
-// untrusted-content warning ahead of a fixed marker line
-// (`wrap_untrusted_page_content` in `backend/mcp-server/src/lib.rs`)
-// before the real content, verbatim, with no closing marker. Strip
-// that prefix here, once, rather than in each caller.
+const UNTRUSTED_PAGE_PREFIX = "The following is content extracted from a web page";
 const UNTRUSTED_CONTENT_MARKER = "--- BEGIN UNTRUSTED PAGE CONTENT ---";
 
-function unwrapUntrustedContent(text) {
-  const index = text.indexOf(UNTRUSTED_CONTENT_MARKER);
-  if (index === -1) return text;
-  return text.slice(index + UNTRUSTED_CONTENT_MARKER.length).replace(/^\n/, "");
+/**
+ * MCP deliberately prefixes page-derived values with a prompt-injection
+ * warning. The harness consumes those values as machine data, so remove only
+ * that first, transport-owned prefix; a marker inside the page itself remains
+ * ordinary page data after it.
+ */
+export function unwrapUntrustedPageContent(text) {
+  if (!text.startsWith(UNTRUSTED_PAGE_PREFIX)) return text;
+  const marker = text.indexOf(UNTRUSTED_CONTENT_MARKER);
+  if (marker === -1) return text;
+  return text.slice(marker + UNTRUSTED_CONTENT_MARKER.length).replace(/^\r?\n/, "");
 }
 
 /**
@@ -76,19 +77,19 @@ export class BlueIceClient {
   /** Navigates BlueIce to `url`, returning `{ error, snapshot }` (see `blueice_mcp_server::ToolOutcome`). */
   async navigate(url, tabId) {
     const result = await this.#callTool("navigate", { url, tab_id: tabId });
-    return JSON.parse(unwrapUntrustedContent(result.content[0].text));
+    return JSON.parse(unwrapUntrustedPageContent(result.content[0].text));
   }
 
   /** The full, unfiltered DOM tree dump (`blueice_dom::dump`'s format). */
   async getDom() {
     const result = await this.#callTool("get_dom");
-    return unwrapUntrustedContent(result.content[0].text);
+    return unwrapUntrustedPageContent(result.content[0].text);
   }
 
   /** The current page's AI-facing snapshot, without performing any action. */
   async getPageRepresentation(tabId) {
     const result = await this.#callTool("get_page_representation", { tab_id: tabId });
-    return JSON.parse(unwrapUntrustedContent(result.content[0].text));
+    return JSON.parse(unwrapUntrustedPageContent(result.content[0].text));
   }
 
   /** A PNG screenshot of the most recently rendered frame, as a `Buffer`. */
@@ -102,7 +103,7 @@ export class BlueIceClient {
   /** Captures a URL in a fresh tab and closes it even if navigation fails. */
   async capturePng(url, timeoutMs = 5000) {
     const response = await this.#callTool("open_tab");
-    const { tab_id: tabId } = JSON.parse(unwrapUntrustedContent(response.content[0].text));
+    const { tab_id: tabId } = JSON.parse(unwrapUntrustedPageContent(response.content[0].text));
     try {
       const { error } = await this.navigate(url, tabId);
       if (error) throw new Error(error);

@@ -29,14 +29,21 @@
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
+/// Largest accepted length-prefixed JSON control-plane message. Pixel data is
+/// deliberately on the shared-memory frame plane, so an IPC peer never needs
+/// to make us allocate an unbounded buffer for it.
+pub const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
+
 pub mod ai;
 pub mod automation;
 pub mod compiler;
 pub mod compiler_catalog;
 pub mod compiler_output;
 pub mod debugger;
+pub mod downloads;
 pub mod extension;
 pub mod gatekeeper;
+pub mod local_socket;
 pub mod owner_bootstrap;
 pub mod page_host;
 pub mod script;
@@ -90,6 +97,12 @@ pub enum ClientMessage {
     Navigate {
         url: String,
     },
+    /// Traverse to the preceding history entry in the addressed tab.
+    GoBack,
+    /// Traverse to the following history entry in the addressed tab.
+    GoForward,
+    /// Reports whether the addressed tab has backward and forward entries.
+    GetHistoryState,
     /// The viewport size changed; `core` re-lays-out at the new width.
     Resize {
         width: u32,
@@ -174,6 +187,45 @@ pub enum ClientMessage {
     /// Requests the current tab list, replied to with
     /// [`ServerMessage::Tabs`].
     ListTabs,
+    /// Creates a named, colored tab group. Groups are core-owned session
+    /// state rather than window-local chrome: another observer (for example
+    /// an MCP client) must see the same organization as a human frontend.
+    CreateTabGroup {
+        name: String,
+        color: String,
+    },
+    /// Puts the addressed tab into `group_id`, or removes it from its group
+    /// when `group_id` is `None`. The tab itself is addressed by the
+    /// envelope, just like `CloseTab`.
+    SetTabGroup {
+        group_id: Option<u64>,
+    },
+    /// Changes one existing group's human-visible name.
+    RenameTabGroup {
+        group_id: u64,
+        name: String,
+    },
+    /// Changes one existing group's human-visible color. Colors are CSS
+    /// `#RRGGBB` strings, so native frontends can render the exact same
+    /// stable value without interpreting arbitrary CSS.
+    SetTabGroupColor {
+        group_id: u64,
+        color: String,
+    },
+    /// Collapses or expands one existing group. Collapse affects each
+    /// frontend's tab-strip presentation, not the group's member tabs'
+    /// independent navigable state.
+    SetTabGroupCollapsed {
+        group_id: u64,
+        collapsed: bool,
+    },
+    /// Removes a group but leaves its member tabs open and ungrouped.
+    CloseTabGroup {
+        group_id: u64,
+    },
+    /// Requests every tab group in creation order, replied to with
+    /// [`ServerMessage::TabGroups`].
+    ListTabGroups,
     Chrome(ChromeCommand),
     Shutdown,
     /// Catch-all for a variant this build doesn't recognize (e.g. sent
@@ -214,6 +266,11 @@ pub enum ServerMessage {
     Navigated {
         url: String,
     },
+    /// Reply to `ClientMessage::GetHistoryState` for the addressed tab.
+    HistoryState {
+        can_go_back: bool,
+        can_go_forward: bool,
+    },
     /// Reply to [`ClientMessage::GetRepresentation`].
     Representation(AiSnapshot),
     /// Reply to [`ClientMessage::GetDom`].
@@ -247,6 +304,21 @@ pub enum ServerMessage {
     },
     /// Reply to [`ClientMessage::ListTabs`].
     Tabs(Vec<TabSummary>),
+    /// Reply to `ClientMessage::CreateTabGroup`.
+    TabGroupCreated(TabGroupSummary),
+    /// Reply to an update of a group's name, color, or collapsed state.
+    TabGroupUpdated(TabGroupSummary),
+    /// Reply to `ClientMessage::SetTabGroup`.
+    TabGroupAssigned {
+        tab_id: u64,
+        group_id: Option<u64>,
+    },
+    /// Former member tabs remain open with no group.
+    TabGroupClosed {
+        group_id: u64,
+    },
+    /// Reply to `ClientMessage::ListTabGroups` in creation order.
+    TabGroups(Vec<TabGroupSummary>),
     Error {
         message: String,
     },
@@ -275,6 +347,24 @@ pub enum ServerMessage {
 pub struct TabSummary {
     pub id: u64,
     pub url: Option<String>,
+    /// The core-owned group this tab belongs to, if any. Optional by design:
+    /// groups are an additive Phase-16 capability and ungrouped tabs remain
+    /// first-class.
+    #[serde(default)]
+    pub group_id: Option<u64>,
+}
+
+/// One tab group's observable state, as reported by
+/// [`ServerMessage::TabGroups`] and group mutation replies. This small wire
+/// summary deliberately carries no frontend-local selection state: different
+/// observers can view different tabs while agreeing on the organization.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TabGroupSummary {
+    pub id: u64,
+    pub name: String,
+    /// A canonical CSS `#RRGGBB` color.
+    pub color: String,
+    pub collapsed: bool,
 }
 
 /// The HTML script classification used by a [`BlueTsScriptExecutionReport`].
@@ -728,6 +818,26 @@ mod tests {
             ClientMessage::OpenTab { url: None },
             ClientMessage::CloseTab,
             ClientMessage::ListTabs,
+            ClientMessage::CreateTabGroup {
+                name: "Research".to_string(),
+                color: "#4f8cff".to_string(),
+            },
+            ClientMessage::SetTabGroup { group_id: Some(3) },
+            ClientMessage::SetTabGroup { group_id: None },
+            ClientMessage::RenameTabGroup {
+                group_id: 3,
+                name: "Reference".to_string(),
+            },
+            ClientMessage::SetTabGroupColor {
+                group_id: 3,
+                color: "#ff6600".to_string(),
+            },
+            ClientMessage::SetTabGroupCollapsed {
+                group_id: 3,
+                collapsed: true,
+            },
+            ClientMessage::CloseTabGroup { group_id: 3 },
+            ClientMessage::ListTabGroups,
             ClientMessage::Shutdown,
             ClientMessage::Unknown,
         ] {
@@ -828,10 +938,15 @@ mod tests {
             },
             ServerMessage::TabClosed { tab_id: 2 },
             ServerMessage::Tabs(vec![
-                TabSummary { id: 1, url: None },
+                TabSummary {
+                    id: 1,
+                    url: None,
+                    group_id: None,
+                },
                 TabSummary {
                     id: 2,
                     url: Some("https://example.com/".to_string()),
+                    group_id: None,
                 },
             ]),
             ServerMessage::Error {

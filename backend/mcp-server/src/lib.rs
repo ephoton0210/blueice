@@ -9,6 +9,9 @@ pub mod compiler;
 mod compiler_output;
 
 #[cfg(unix)]
+mod downloads;
+
+#[cfg(unix)]
 pub mod server;
 
 #[cfg(unix)]

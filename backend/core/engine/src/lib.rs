@@ -14,6 +14,7 @@ pub mod compiler_ipc;
 pub mod compiler_service;
 pub mod credits;
 pub mod debugger;
+pub mod downloads_page;
 mod gatekeeper_client;
 mod page;
 pub mod script;
@@ -25,7 +26,7 @@ use blueice_css::{cascade, ua_stylesheet, Origin};
 use blueice_paint::Frame;
 
 pub use page::Page;
-pub use tabs::{BrowserContextId, TabId, TabManager};
+pub use tabs::{BrowserContextId, GroupId, HistorySnapshotMode, TabGroup, TabId, TabManager};
 
 /// One-shot render: parse `html`, cascade with `css` (an explicit
 /// stylesheet, e.g. from a test fixture) plus any `<style>` tags found

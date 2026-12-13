@@ -788,10 +788,15 @@ fn list_tabs_returns_what_core_reports() {
             reply(
                 s,
                 &ServerMessage::Tabs(vec![
-                    TabSummary { id: 1, url: None },
+                    TabSummary {
+                        id: 1,
+                        url: None,
+                        group_id: None,
+                    },
                     TabSummary {
                         id: 2,
                         url: Some("https://example.com".to_string()),
+                        group_id: None,
                     },
                 ]),
             );
@@ -803,10 +808,15 @@ fn list_tabs_returns_what_core_reports() {
     assert_eq!(
         tabs,
         vec![
-            TabSummary { id: 1, url: None },
+            TabSummary {
+                id: 1,
+                url: None,
+                group_id: None
+            },
             TabSummary {
                 id: 2,
-                url: Some("https://example.com".to_string())
+                url: Some("https://example.com".to_string()),
+                group_id: None
             }
         ]
     );
@@ -998,14 +1008,25 @@ fn list_tabs_still_caches_a_frame_ready_seen_along_the_way() {
             );
             reply(
                 s,
-                &ServerMessage::Tabs(vec![TabSummary { id: 1, url: None }]),
+                &ServerMessage::Tabs(vec![TabSummary {
+                    id: 1,
+                    url: None,
+                    group_id: None,
+                }]),
             );
         })],
     );
 
     let mut conn = CoreConnection::new(client);
     let tabs = conn.list_tabs().unwrap();
-    assert_eq!(tabs, vec![TabSummary { id: 1, url: None }]);
+    assert_eq!(
+        tabs,
+        vec![TabSummary {
+            id: 1,
+            url: None,
+            group_id: None
+        }]
+    );
     assert_eq!(conn.last_frame(None).unwrap().generation, 11);
 }
 

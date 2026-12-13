@@ -32,7 +32,8 @@
 //! call to misinterpret.
 
 use blueice_ipc::{
-    AiSnapshot, ChromeCommand, ClientMessage, NodeAction, ServerMessage, TabSummary,
+    AiSnapshot, ChromeCommand, ClientMessage, NodeAction, ServerMessage, TabGroupSummary,
+    TabSummary,
 };
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -78,6 +79,15 @@ pub enum OpenTabOutcome {
 #[derive(Debug, Clone, PartialEq)]
 pub enum CloseTabOutcome {
     Closed,
+    Error(String),
+}
+
+/// Core's reply to a mutation of shared tab-group state.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TabGroupOutcome {
+    Group(blueice_ipc::TabGroupSummary),
+    Assigned { tab_id: u64, group_id: Option<u64> },
+    Closed { group_id: u64 },
     Error(String),
 }
 
@@ -196,6 +206,12 @@ impl<S: Read + Write> CoreConnection<S> {
             | ServerMessage::BlueTsScriptReports(_)
             | ServerMessage::BlueJsScriptReports(_)
             | ServerMessage::Hello { .. }
+            | ServerMessage::HistoryState { .. }
+            | ServerMessage::TabGroupCreated(_)
+            | ServerMessage::TabGroupUpdated(_)
+            | ServerMessage::TabGroupAssigned { .. }
+            | ServerMessage::TabGroupClosed { .. }
+            | ServerMessage::TabGroups(_)
             | ServerMessage::Unknown
             // `mcp-server` doesn't call `OpenTab`/`CloseTab`/`ListTabs`
             // itself in this slice, so these can only arrive here
@@ -271,6 +287,12 @@ impl<S: Read + Write> CoreConnection<S> {
                 | ServerMessage::BlueTsScriptReports(_)
                 | ServerMessage::BlueJsScriptReports(_)
                 | ServerMessage::Hello { .. }
+                | ServerMessage::HistoryState { .. }
+                | ServerMessage::TabGroupCreated(_)
+                | ServerMessage::TabGroupUpdated(_)
+                | ServerMessage::TabGroupAssigned { .. }
+                | ServerMessage::TabGroupClosed { .. }
+                | ServerMessage::TabGroups(_)
                 | ServerMessage::Unknown
                 | ServerMessage::TabOpened { .. }
                 | ServerMessage::TabClosed { .. }
@@ -322,6 +344,12 @@ impl<S: Read + Write> CoreConnection<S> {
                 | ServerMessage::BlueTsScriptReports(_)
                 | ServerMessage::BlueJsScriptReports(_)
                 | ServerMessage::Hello { .. }
+                | ServerMessage::HistoryState { .. }
+                | ServerMessage::TabGroupCreated(_)
+                | ServerMessage::TabGroupUpdated(_)
+                | ServerMessage::TabGroupAssigned { .. }
+                | ServerMessage::TabGroupClosed { .. }
+                | ServerMessage::TabGroups(_)
                 | ServerMessage::Unknown
                 | ServerMessage::TabOpened { .. }
                 | ServerMessage::TabClosed { .. }
@@ -422,6 +450,12 @@ impl<S: Read + Write> CoreConnection<S> {
                 | ServerMessage::BlueTsScriptReports(_)
                 | ServerMessage::BlueJsScriptReports(_)
                 | ServerMessage::Hello { .. }
+                | ServerMessage::HistoryState { .. }
+                | ServerMessage::TabGroupCreated(_)
+                | ServerMessage::TabGroupUpdated(_)
+                | ServerMessage::TabGroupAssigned { .. }
+                | ServerMessage::TabGroupClosed { .. }
+                | ServerMessage::TabGroups(_)
                 | ServerMessage::Unknown
                 | ServerMessage::TabClosed { .. }
                 | ServerMessage::Tabs(_) => {}
@@ -472,6 +506,12 @@ impl<S: Read + Write> CoreConnection<S> {
                 | ServerMessage::BlueTsScriptReports(_)
                 | ServerMessage::BlueJsScriptReports(_)
                 | ServerMessage::Hello { .. }
+                | ServerMessage::HistoryState { .. }
+                | ServerMessage::TabGroupCreated(_)
+                | ServerMessage::TabGroupUpdated(_)
+                | ServerMessage::TabGroupAssigned { .. }
+                | ServerMessage::TabGroupClosed { .. }
+                | ServerMessage::TabGroups(_)
                 | ServerMessage::Unknown
                 | ServerMessage::TabOpened { .. }
                 | ServerMessage::Tabs(_) => {}
@@ -521,9 +561,185 @@ impl<S: Read + Write> CoreConnection<S> {
                 | ServerMessage::BlueTsScriptReports(_)
                 | ServerMessage::BlueJsScriptReports(_)
                 | ServerMessage::Hello { .. }
+                | ServerMessage::HistoryState { .. }
+                | ServerMessage::TabGroupCreated(_)
+                | ServerMessage::TabGroupUpdated(_)
+                | ServerMessage::TabGroupAssigned { .. }
+                | ServerMessage::TabGroupClosed { .. }
+                | ServerMessage::TabGroups(_)
                 | ServerMessage::Unknown
                 | ServerMessage::TabOpened { .. }
                 | ServerMessage::TabClosed { .. } => {}
+            }
+        }
+    }
+
+    fn group_request(
+        &mut self,
+        tab_id: Option<u64>,
+        message: ClientMessage,
+    ) -> io::Result<TabGroupOutcome> {
+        let request_id = self.next_request_id();
+        blueice_ipc::write_client_message_with_ids(
+            &mut self.stream,
+            tab_id,
+            Some(request_id),
+            &message,
+        )?;
+        loop {
+            let (frame_tab_id, reply_id, message) =
+                blueice_ipc::read_server_message_with_ids(&mut self.stream)?;
+            if reply_id != Some(request_id) {
+                continue;
+            }
+            match message {
+                ServerMessage::TabGroupCreated(group) | ServerMessage::TabGroupUpdated(group) => {
+                    return Ok(TabGroupOutcome::Group(group));
+                }
+                ServerMessage::TabGroupAssigned { tab_id, group_id } => {
+                    return Ok(TabGroupOutcome::Assigned { tab_id, group_id });
+                }
+                ServerMessage::TabGroupClosed { group_id } => {
+                    return Ok(TabGroupOutcome::Closed { group_id });
+                }
+                ServerMessage::Error { message } => return Ok(TabGroupOutcome::Error(message)),
+                ServerMessage::FrameReady {
+                    shm_path,
+                    width,
+                    height,
+                    generation,
+                } => self.record_frame(
+                    frame_tab_id,
+                    FrameInfo {
+                        shm_path,
+                        width,
+                        height,
+                        generation,
+                    },
+                ),
+                ServerMessage::GatekeeperBlocked { .. }
+                | ServerMessage::Navigated { .. }
+                | ServerMessage::Dom(_)
+                | ServerMessage::Representation(_)
+                | ServerMessage::BlueTsScriptReports(_)
+                | ServerMessage::BlueJsScriptReports(_)
+                | ServerMessage::Hello { .. }
+                | ServerMessage::Unknown
+                | ServerMessage::TabOpened { .. }
+                | ServerMessage::TabClosed { .. }
+                | ServerMessage::Tabs(_)
+                | ServerMessage::TabGroups(_)
+                | ServerMessage::HistoryState { .. } => {}
+            }
+        }
+    }
+
+    pub fn create_tab_group(&mut self, name: &str, color: &str) -> io::Result<TabGroupOutcome> {
+        self.group_request(
+            None,
+            ClientMessage::CreateTabGroup {
+                name: name.to_string(),
+                color: color.to_string(),
+            },
+        )
+    }
+
+    pub fn set_tab_group(
+        &mut self,
+        tab_id: u64,
+        group_id: Option<u64>,
+    ) -> io::Result<TabGroupOutcome> {
+        self.group_request(Some(tab_id), ClientMessage::SetTabGroup { group_id })
+    }
+
+    pub fn rename_tab_group(&mut self, group_id: u64, name: &str) -> io::Result<TabGroupOutcome> {
+        self.group_request(
+            None,
+            ClientMessage::RenameTabGroup {
+                group_id,
+                name: name.to_string(),
+            },
+        )
+    }
+
+    pub fn set_tab_group_color(
+        &mut self,
+        group_id: u64,
+        color: &str,
+    ) -> io::Result<TabGroupOutcome> {
+        self.group_request(
+            None,
+            ClientMessage::SetTabGroupColor {
+                group_id,
+                color: color.to_string(),
+            },
+        )
+    }
+
+    pub fn set_tab_group_collapsed(
+        &mut self,
+        group_id: u64,
+        collapsed: bool,
+    ) -> io::Result<TabGroupOutcome> {
+        self.group_request(
+            None,
+            ClientMessage::SetTabGroupCollapsed {
+                group_id,
+                collapsed,
+            },
+        )
+    }
+
+    pub fn close_tab_group(&mut self, group_id: u64) -> io::Result<TabGroupOutcome> {
+        self.group_request(None, ClientMessage::CloseTabGroup { group_id })
+    }
+
+    pub fn list_tab_groups(&mut self) -> io::Result<Result<Vec<TabGroupSummary>, String>> {
+        let request_id = self.next_request_id();
+        blueice_ipc::write_client_message_with_id(
+            &mut self.stream,
+            Some(request_id),
+            &ClientMessage::ListTabGroups,
+        )?;
+        loop {
+            let (frame_tab_id, reply_id, message) =
+                blueice_ipc::read_server_message_with_ids(&mut self.stream)?;
+            if reply_id != Some(request_id) {
+                continue;
+            }
+            match message {
+                ServerMessage::TabGroups(groups) => return Ok(Ok(groups)),
+                ServerMessage::Error { message } => return Ok(Err(message)),
+                ServerMessage::FrameReady {
+                    shm_path,
+                    width,
+                    height,
+                    generation,
+                } => self.record_frame(
+                    frame_tab_id,
+                    FrameInfo {
+                        shm_path,
+                        width,
+                        height,
+                        generation,
+                    },
+                ),
+                ServerMessage::GatekeeperBlocked { .. }
+                | ServerMessage::Navigated { .. }
+                | ServerMessage::Dom(_)
+                | ServerMessage::Representation(_)
+                | ServerMessage::BlueTsScriptReports(_)
+                | ServerMessage::BlueJsScriptReports(_)
+                | ServerMessage::Hello { .. }
+                | ServerMessage::Unknown
+                | ServerMessage::TabOpened { .. }
+                | ServerMessage::TabClosed { .. }
+                | ServerMessage::Tabs(_)
+                | ServerMessage::TabGroupCreated(_)
+                | ServerMessage::TabGroupUpdated(_)
+                | ServerMessage::TabGroupAssigned { .. }
+                | ServerMessage::TabGroupClosed { .. }
+                | ServerMessage::HistoryState { .. } => {}
             }
         }
     }
@@ -641,11 +857,10 @@ fn fastrand_like_suffix() -> u128 {
 /// <profile>/deps/`, so this steps back out of a `deps` directory
 /// before joining, letting the same lookup work from either place.
 fn sibling_core_binary(this_exe: &Path) -> PathBuf {
-    let name = if cfg!(windows) {
-        "blueice-core.exe"
-    } else {
-        "blueice-core"
-    };
+    sibling_binary(this_exe, "blueice-core")
+}
+
+pub(crate) fn sibling_binary(this_exe: &Path, name: &str) -> PathBuf {
     let dir = this_exe.parent().unwrap_or_else(|| Path::new("."));
     let dir = if dir.file_name().is_some_and(|n| n == "deps") {
         dir.parent().unwrap_or(dir)
