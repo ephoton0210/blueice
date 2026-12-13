@@ -98,17 +98,18 @@ fn substituted_child_entry() {
                         | PageHostRequest::ResolveDebuggerEmittedSafePoint { .. }
                         | PageHostRequest::GetDebuggerEmittedPausedRootLocation { .. }
                 );
-            let reply = host.handle_request(request);
+            let reply = host.handle_reply(request);
             if let Some((tab_id, document_generation, program)) = first_identity {
                 assert!(
                     matches!(
-                        reply,
+                        reply.as_ref(),
                         PageHostReply::DebuggerEmittedSafePoint {
                             safe_point: Some(_),
                             ..
                         }
                     ),
-                    "{mode}: the live compiler map must first resolve: {reply:?}"
+                    "{mode}: the live compiler map must first resolve: {:?}",
+                    reply.as_ref()
                 );
                 if mode == "other_generation" {
                     host.capture_retained_emitted_map_for_test(
@@ -138,7 +139,7 @@ fn substituted_child_entry() {
             }
             if let Some((tab_id, document_generation)) = replacement_document {
                 assert!(
-                    matches!(reply, PageHostReply::Synchronized { .. }),
+                    matches!(reply.as_ref(), PageHostReply::Synchronized { .. }),
                     "{mode}"
                 );
                 host.substitute_prior_generation_emitted_map_for_test(tab_id, document_generation);
@@ -146,11 +147,12 @@ fn substituted_child_entry() {
             }
             if inspect_substituted_lookup {
                 assert!(
-                    matches!(reply, PageHostReply::Error { code, .. } if code == expected),
-                    "{mode}: private child must distinguish stale, mismatched and unadmitted maps: {reply:?}"
+                    matches!(reply.as_ref(), PageHostReply::Error { code, .. } if *code == expected),
+                    "{mode}: private child must distinguish stale, mismatched and unadmitted maps: {:?}",
+                    reply.as_ref()
                 );
             }
-            page_host::write_page_host_reply(&mut stream, &reply).unwrap();
+            reply.write(&mut stream).unwrap();
             if shutting_down {
                 return;
             }

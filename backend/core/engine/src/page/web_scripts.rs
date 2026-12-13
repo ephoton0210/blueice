@@ -231,6 +231,7 @@ impl Page {
                 doc: Document::new(),
                 styles: HashMap::new(),
                 rects,
+                #[cfg(unix)]
                 rects_changed,
                 images: HashMap::new(),
                 viewport: (self.viewport_width, self.viewport_height),
@@ -253,6 +254,7 @@ impl Page {
             doc,
             styles,
             rects,
+            #[cfg(unix)]
             rects_changed: true,
             images: self.images.content.clone(),
             viewport: (self.viewport_width, self.viewport_height),
