@@ -29,7 +29,7 @@ use std::time::Instant;
 
 fn temp_frame_dir(label: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!(
-        "blueice-session-test-{label}-{}",
+        "blueice-session-unit-test-{label}-{}",
         std::process::id()
     ))
 }
@@ -53,7 +53,10 @@ fn client_pair() -> (UnixStream, UnixStream) {
 fn unique_gatekeeper_socket_path(_label: &str) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!("bl-gk-{}-{n}.sock", std::process::id()))
+    // The feature tests have their own counter in the same test process.
+    // Keep this namespace distinct so their clearing listener cannot answer
+    // a test that deliberately points at an unreachable gatekeeper.
+    std::env::temp_dir().join(format!("bl-unit-gk-{}-{n}.sock", std::process::id()))
 }
 
 /// Spins up a background listener that behaves exactly like `ai-
@@ -853,10 +856,10 @@ fn synchronous_navigation_paths_supersede_pending_navigation_sequences() {
     let dir = temp_frame_dir("sync-navigation-supersedes");
     std::fs::create_dir_all(&dir).unwrap();
     let mut tabs = TabManager::new(320.0, 200.0);
-    let mut downloads_refresher = DownloadsRefresher::default();
+    let tab = tabs.default_tab();
     let mut stream = Vec::new();
     let mut generation = 0;
-    let tab = tabs.default_tab();
+    let mut downloads_refresher = DownloadsRefresher::default();
     let mut pending_nav_seq = HashMap::from([(tab, 41)]);
     let (completion_tx, _completion_rx) = mpsc::channel();
     let unused_gatekeeper = unique_gatekeeper_socket_path("sync-navigation-supersedes");
@@ -875,6 +878,7 @@ fn synchronous_navigation_paths_supersede_pending_navigation_sequences() {
         &mut downloads_refresher,
         &completion_tx,
         &unused_gatekeeper,
+        None,
     )
     .unwrap();
     assert_eq!(pending_nav_seq[&tab], 42);
@@ -893,6 +897,7 @@ fn synchronous_navigation_paths_supersede_pending_navigation_sequences() {
         &mut downloads_refresher,
         &completion_tx,
         &unused_gatekeeper,
+        None,
     )
     .unwrap();
     assert_eq!(pending_nav_seq[&tab], 43);

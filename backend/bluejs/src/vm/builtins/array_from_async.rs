@@ -98,14 +98,15 @@ impl Vm {
         self.stack.push(Value::Object(promise));
         self.stack.push(receiver.clone());
         self.stack.extend(args.iter().cloned());
-        let outcome = self.array_from_async_start(promise, receiver, args);
+        let outcome = (|| {
+            if let Err(error) = self.array_from_async_start(promise, receiver, args) {
+                let error = self.error_value(error)?;
+                self.settle_promise(promise, PromiseStatus::Rejected(error))?;
+            }
+            Ok(Value::Object(promise))
+        })();
         self.stack.truncate(base);
-        if let Err(error) = outcome {
-            let error = self.error_value(error)?;
-            self.settle_promise(promise, PromiseStatus::Rejected(error))
-                .expect("the fresh Promise remains registered and rejection cannot allocate");
-        }
-        Ok(Value::Object(promise))
+        outcome
     }
 
     /// Everything up to the first Await; an error here rejects the promise.
@@ -455,6 +456,8 @@ impl Vm {
             })();
             match closing {
                 Ok(Some(result)) => {
+                    // Saving the error can allocate before Await adopts the fresh result.
+                    self.stack.push(result.clone());
                     self.fa_set(state, "error", error)?;
                     self.fa_await(state, Phase::Closing, result)
                 }

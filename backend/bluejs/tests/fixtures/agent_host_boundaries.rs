@@ -40,8 +40,10 @@ fn idle_and_already_queued_completions_never_wait_for_another_wakeup() {
     assert!(!vm.test262_async_waits.has_pending());
     let promise = vm.new_promise().unwrap();
     vm.test262_async_waits.register_pending();
+    let root = vm.heap.root(promise).unwrap();
     vm.test262_async_waits.push(AsyncHostEvent::Wait {
         promise,
+        root,
         result: crate::heap::SharedWaitResult::TimedOut,
     });
     vm.test262_async_waits.wait_for_event();

@@ -20,6 +20,7 @@ use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
+mod browser_tasks;
 mod builtins;
 mod classification;
 mod completion;
@@ -47,6 +48,18 @@ mod shadow_realm;
 mod temporal;
 mod test262;
 mod test262_agents;
+mod web_abort;
+mod web_dom_exception;
+mod web_drag_drop;
+mod web_event_target;
+mod web_events;
+mod web_file_api;
+mod web_file_input;
+mod web_url;
+pub use web_url::HostObjectUrls;
+mod web_file_reader;
+mod web_streams;
+
 // Coverage builds run internal boundary fixtures against the ordinary library
 // instance as well as the unit-test instance. This preserves raw LLVM coverage
 // semantics without exposing fixture APIs in normal builds.
@@ -71,9 +84,12 @@ use host_objects::{
     HostObjectMethodRegistration, HostObjectPairMethodRegistration,
 };
 pub use host_objects::{
-    HostObjectFactory, HostObjectFamily, HostObjectKey, HostObjectMethod, HostObjectPairMethod,
+    HostDragEventData, HostDragEventKind, HostDragEventOutcome, HostDragImage, HostDragItem,
+    HostFileSelectionEvent, HostObjectFactory, HostObjectFamily, HostObjectKey, HostObjectMethod,
+    HostObjectPairMethod,
 };
 use std::fmt;
+pub use web_file_input::{HostFileData, HostInputFilesReader, HostInputFilesUpdate};
 
 /// A private interpreter suspension boundary. `Offset` is also used by
 /// generator/module setup; only the debugger requests one executed root
@@ -984,8 +1000,13 @@ pub struct Vm {
     host_object_methods: Vec<HostObjectMethodRegistration>,
     host_object_pair_methods: Vec<HostObjectPairMethodRegistration>,
     host_object_families: Vec<HostObjectFamilyState>,
+    host_file_inputs: Vec<web_file_input::HostFileInputRegistration>,
+    host_object_urls: Option<Box<dyn HostObjectUrls>>,
     host_click_listeners: Vec<HostClickListener>,
+    next_host_listener_serial: u64,
     active_host_click_event: Option<ActiveHostClickEvent>,
+    active_host_drag_event: Option<ObjectId>,
+    event_time_origin: std::time::Instant,
     global_bindings: HashMap<String, GlobalBinding>,
     /// The GlobalSymbolRegistry belongs to an ECMAScript agent, not to an
     /// individual Realm. Test262 child realms share this handle; independent
@@ -1097,6 +1118,7 @@ pub struct Vm {
     /// live outside the operand stack. Nested frames retain their own suffix
     /// until they return, fail, or hand ownership to a suspended frame.
     async_frame_roots: Vec<ObjectId>,
+    browser_tasks: VecDeque<browser_tasks::BrowserTask>,
     test262_done: Option<Result<(), Value>>,
     /// Test262-only host scheduler state. Ordinary realms never install or
     /// expose it; agent VMs receive the same Arc while retaining their own
@@ -1163,6 +1185,18 @@ impl Vm {
             Err(_) if matches!(value, Value::Object(_)) => "[object Object]".to_owned(),
             Err(_) => format!("{value:?}"),
         }
+    }
+
+    /// Installs the owner-selected browser File API in this realm.
+    pub fn install_web_file_api(&mut self) -> Result<(), RuntimeError> {
+        self.install_web_files()?;
+        self.install_web_drag_drop()?;
+        self.install_web_event_target()?;
+        self.install_web_progress_events()?;
+        self.install_web_custom_events()?;
+        self.install_web_file_reader()?;
+        self.install_web_streams()?;
+        self.install_web_abort()
     }
 
     /// Installs one non-constructable host function as an own property of
@@ -1771,6 +1805,16 @@ impl Vm {
             && !matches!(
                 function,
                 NativeFunction::String
+                    | NativeFunction::WebUrl(crate::native::UrlNative::Constructor)
+                    | NativeFunction::WebAbort(crate::native::AbortNative::Controller | crate::native::AbortNative::Signal)
+                    | NativeFunction::Blob
+                    | NativeFunction::File
+                    | NativeFunction::DOMException
+                    | NativeFunction::WebDrag(crate::native::DragNative::DataTransfer | crate::native::DragNative::DragEvent)
+                    | NativeFunction::WebEvent(crate::native::EventNative::Constructor(_))
+                    | NativeFunction::WebTarget(crate::native::TargetNative::Constructor)
+                    | NativeFunction::WebReader(crate::native::ReaderNative::Constructor)
+                    | NativeFunction::WebStream(crate::native::StreamNative::Constructor(_))
                     | NativeFunction::Array
                     | NativeFunction::Date
                     | NativeFunction::TemporalConstructor(_)

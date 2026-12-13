@@ -53,8 +53,10 @@
 use crate::automation_service::AutomationRequests;
 use crate::downloads_page::{downloads_html, is_downloads_url, DownloadsView};
 use crate::gatekeeper_client::{self, NavOutcome};
+use crate::navigation_request::BrowserNavigation;
 #[cfg(unix)]
 use crate::script::javascript_child::{OutOfProcessJavaScriptPageExecutor, PageHostConnection};
+use crate::tabs::{extension_navigation_rules_block_url, HistoryDestination, HistoryDirection};
 use crate::{
     compiler_ipc::{CompilerServiceIpcRequestReceiver, CoreCompilerServiceSession},
     debugger::DebuggerRequestReceiver,
@@ -66,17 +68,17 @@ use crate::{
         },
         ScriptRequestReceiver,
     },
-    tabs::{HistoryDestination, HistoryDirection},
-    GroupId, Page, TabGroup, TabId, TabManager,
 };
+use crate::{GroupId, Page, TabGroup, TabId, TabManager};
 use blueice_bluets::RuntimePolicy;
 use blueice_dom::NodeId;
 use blueice_ipc::downloads::TransferInfo;
+use blueice_ipc::extension::ExtensionRuntimeEvent;
 use blueice_ipc::{
     shm, BlueJsScriptExecutionOutcome, BlueJsScriptExecutionReport, BlueJsScriptKind,
     BlueTsScriptExecutionOutcome, BlueTsScriptExecutionReport, BlueTsScriptKind,
-    BlueTsScriptRuntimePolicy, BlueTsScriptSourcePosition, ClientMessage, NodeAction,
-    ServerMessage, TabGroupSummary, TabSummary,
+    BlueTsScriptRuntimePolicy, BlueTsScriptSourcePosition, ClientMessage, ExtensionPopup,
+    NodeAction, ServerMessage, TabGroupSummary, TabSummary,
 };
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
@@ -91,6 +93,7 @@ use std::time::{Duration, Instant};
 /// is noticed promptly, long enough that the loop doesn't busy-spin
 /// between real messages.
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
+const OPTIONAL_REVOKE_ACK_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// A small seam over `std::os::unix::net::UnixStream::set_read_timeout`
 /// so `run_session` can require it as a trait bound rather than
@@ -100,6 +103,200 @@ const POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// practice.
 pub trait ReadTimeout {
     fn set_read_timeout(&self, dur: Option<Duration>) -> io::Result<()>;
+}
+
+pub mod message_pipe;
+
+/// A request from the extension-protocol listener into the one thread that
+/// owns `TabManager` and all live [`Page`] state. Keeping the reply channel
+/// with the request means an extension handler can wait for a bounded answer
+/// without ever sharing `Page` across threads or taking a mutable lock around
+/// the render pipeline.
+///
+/// DOM version 1 requests leave `tab_id` absent and therefore preserve the
+/// default-tab behavior. DOM versions 2 through 9 carry an explicit tab and a
+/// stable target node ID for their constrained write operations. The separately
+/// versioned network rule carries no page target. The session validates each
+/// operation against its live `TabManager`/`Page` state before changing it.
+pub enum ExtensionPageRequest {
+    /// Core-internal completion barrier after an optional grant has already
+    /// been revoked in the registry. The session retires all stale published
+    /// effects and writes native UI removal messages before acknowledging.
+    /// No extension wire request or ordinary frontend client maps to this.
+    SynchronizeRevokedEffects { reply: mpsc::Sender<()> },
+    /// Private parent-pipe read of the current document identity. A later
+    /// native gesture must bind to this exact tab and epoch; public clients
+    /// and extension guests cannot issue this internal request.
+    InspectDocument {
+        tab_id: u64,
+        reply: mpsc::Sender<Result<(u64, Option<String>), String>>,
+    },
+    ReadRepresentation {
+        tab_id: Option<u64>,
+        reply: mpsc::Sender<Result<String, String>>,
+    },
+    ReadEphemeralRepresentation {
+        tab_id: u64,
+        ticket: String,
+        reply: mpsc::Sender<Result<String, String>>,
+    },
+    ReadNetworkResponse {
+        tab_id: u64,
+        reply: mpsc::Sender<Result<Option<blueice_ipc::extension::NetworkResponseInfo>, String>>,
+    },
+    ReadNetworkTrace {
+        tab_id: u64,
+        reply: mpsc::Sender<Result<Option<blueice_ipc::extension::NetworkTraceInfo>, String>>,
+    },
+    SetToolbarButton {
+        connection_id: u64,
+        grant_generation: u64,
+        label: String,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
+    ClearToolbarButton {
+        connection_id: u64,
+        reply: mpsc::Sender<()>,
+    },
+    ShowPopup {
+        connection_id: u64,
+        grant_generation: u64,
+        popup: ExtensionPopup,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
+    ClearPopup {
+        connection_id: u64,
+        reply: mpsc::Sender<()>,
+    },
+    SetTextInputValue {
+        tab_id: u64,
+        node_id: u64,
+        value: String,
+        grant_generation: u64,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
+    SetCheckboxChecked {
+        tab_id: u64,
+        node_id: u64,
+        checked: bool,
+        grant_generation: u64,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
+    SetTextareaValue {
+        tab_id: u64,
+        node_id: u64,
+        value: String,
+        grant_generation: u64,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
+    SetVisibleLeafText {
+        tab_id: u64,
+        node_id: u64,
+        value: String,
+        grant_generation: u64,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
+    SetVisibleTextContent {
+        tab_id: u64,
+        node_id: u64,
+        value: String,
+        grant_generation: u64,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
+    /// Sets one integer value on an explicit range input after core derives
+    /// and validates that control's live constraints.
+    SetRangeInputValue {
+        tab_id: u64,
+        node_id: u64,
+        value: i64,
+        grant_generation: u64,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
+    /// Selects one explicit radio while core owns the group-membership and
+    /// mutual-exclusion semantics.
+    SetRadioChecked {
+        tab_id: u64,
+        node_id: u64,
+        grant_generation: u64,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
+    /// Selects one explicit option while core owns the live single-select
+    /// validation and the corresponding sibling deselection.
+    SelectOption {
+        tab_id: u64,
+        node_id: u64,
+        grant_generation: u64,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
+    /// Adds one core-validated, connection-scoped exact navigation block rule
+    /// evaluated for the initial request and later redirect hops. The opaque
+    /// connection ID is allocated by `blueice-core`, never supplied by an
+    /// extension. `grant_generation` is captured by the trusted host before
+    /// Gatekeeper review and checked again by this session at the actual
+    /// write, so a timed-out queued request cannot borrow a newer grant.
+    RegisterNetworkBlockUrl {
+        connection_id: u64,
+        grant_generation: u64,
+        url: String,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
+    /// Adds one core-validated, connection-scoped ASCII host/subdomain rule.
+    RegisterNetworkBlockHost {
+        connection_id: u64,
+        grant_generation: u64,
+        host: String,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
+    /// Adds one core-validated, connection-scoped literal host/path-prefix
+    /// rule without granting the guest a callback or arbitrary URL pattern.
+    RegisterNetworkBlockPathPrefix {
+        connection_id: u64,
+        grant_generation: u64,
+        host: String,
+        path_prefix: String,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
+    /// Adds one exact same-origin navigation rewrite after core validation.
+    RegisterNetworkRedirectUrl {
+        connection_id: u64,
+        grant_generation: u64,
+        source_url: String,
+        target_url: String,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
+    /// Clears the rule set when the associated extension socket disconnects.
+    /// The acknowledgement makes disconnect cleanup ordered with respect to
+    /// subsequent frontend navigation work on this session thread.
+    ClearNetworkBlockUrls {
+        connection_id: u64,
+        reply: mpsc::Sender<()>,
+    },
+}
+
+/// Core-internal revoke transaction for a future authenticated human-control
+/// channel. The grant is withdrawn first, blocking new effects immediately;
+/// only then does the caller wait for the session owner to retire previously
+/// published UI and network rules. A timeout leaves the grant revoked and is
+/// an error, never an implicit cleanup success. This is not mapped from the
+/// public frontend, MCP, or extension wire protocols. Call only from a
+/// separate trusted control worker, never from the session thread itself.
+pub fn revoke_optional_and_wait_for_cleanup(
+    registry: &blueice_extension_host::ExtensionRegistry,
+    extension_id: &str,
+    capability: &str,
+    session_requests: &mpsc::Sender<ExtensionPageRequest>,
+) -> Result<bool, String> {
+    let changed = registry.revoke_optional(extension_id, capability)?;
+    let (reply, completed) = mpsc::channel();
+    session_requests.send(ExtensionPageRequest::SynchronizeRevokedEffects { reply })
+        .map_err(|_| format!(
+            "optional {capability} grant was revoked, but the core session is unavailable for cleanup"
+        ))?;
+    completed.recv_timeout(OPTIONAL_REVOKE_ACK_TIMEOUT)
+        .map_err(|_| format!(
+            "optional {capability} grant was revoked, but the core session did not acknowledge cleanup"
+        ))?;
+    Ok(changed)
 }
 
 /// Optional worker-to-session request channels for one core connection. The
@@ -115,6 +312,10 @@ pub struct CoreSessionRequests<'a> {
     /// core-owned catalog. Neither field is present in the ordinary browser
     /// session, and the listener never receives the catalog itself.
     pub compiler: Option<CoreCompilerSessionRequests<'a>>,
+    /// The private extension listener's request channel and its bounded
+    /// lifecycle-event sender (Phase 9). Absent in an ordinary session.
+    pub extension: Option<&'a mpsc::Receiver<ExtensionPageRequest>>,
+    pub extension_events: Option<&'a mpsc::SyncSender<ExtensionRuntimeEvent>>,
 }
 
 /// Compiler-specific half of [`CoreSessionRequests`]. Keeping the mutable
@@ -177,19 +378,21 @@ fn is_timeout(err: &io::Error) -> bool {
 /// client's session too.
 ///
 /// **Multi-tab addressing** (`phase-16-multi-tab-and-tab-groups/
-/// PLAN.md`'s minimal first slice): every per-tab-scoped message
-/// (`Navigate`, `Resize`, `Click`, `Hover`, `Scroll`,
-/// `GetRepresentation`, `ActOn`, `Highlight`, `GetDom`,
-/// `GetBlueTsScriptReports`, `CloseTab`) is
+/// PLAN.md`): every per-tab-scoped message
+/// (`Navigate`, `GoBack`, `GoForward`, `Resize`, `Click`, `Hover`, `Scroll`,
+/// `GetRepresentation`, `ActOn`, `Highlight`, `GetDom`, `CloseTab`) is
 /// addressed by the envelope's `tab_id` -- `None` resolves to
 /// [`TabManager::default_tab`], reproducing pre-Phase-16 single-`Page`
 /// behavior byte-for-byte for a client that never sends `OpenTab`. A
 /// `tab_id` (explicit or defaulted) that doesn't resolve to a live tab
 /// replies [`ServerMessage::Error`] -- a protocol-addressing error, not
 /// the harmless no-op a stale `NodeId` already gets in [`Page::act`].
-/// `OpenTab`/`ListTabs` aren't scoped to an existing tab at all (there's
-/// no "current tab" concept `core` tracks -- see [`TabManager`]'s own
-/// docs for why) and ignore any `tab_id` on the envelope.
+/// `Resize` still validates its addressed tab, but then eagerly relayouts all
+/// live tabs for the one physical frontend viewport. Tab/group list and
+/// group-property operations aren't scoped to an existing tab at all (there's
+/// no "current tab" concept `core` tracks -- see [`TabManager`]'s own docs
+/// for why) and ignore any `tab_id` on the envelope; only `SetTabGroup` is
+/// explicitly tab-addressed.
 pub fn run_session<S: Read + Write + ReadTimeout>(
     tabs: &mut TabManager,
     stream: &mut S,
@@ -198,6 +401,55 @@ pub fn run_session<S: Read + Write + ReadTimeout>(
     gatekeeper_socket: &Path,
 ) -> io::Result<()> {
     run_session_with_script_requests(tabs, stream, frame_dir, generation, gatekeeper_socket, None)
+}
+
+/// Like [`run_session`], with an optional extension-to-core request channel.
+/// The ordinary frontend IPC loop and every existing test remain on the
+/// `None` path; `blueice-core --extension-socket --extension-manifest` passes
+/// its private extension listener's receiver here.
+pub fn run_session_with_extension_requests<S: Read + Write + ReadTimeout>(
+    tabs: &mut TabManager,
+    stream: &mut S,
+    frame_dir: &Path,
+    generation: &mut u64,
+    gatekeeper_socket: &Path,
+    extension_requests: &mpsc::Receiver<ExtensionPageRequest>,
+) -> io::Result<()> {
+    run_session_with_extension_requests_and_events(
+        tabs,
+        stream,
+        frame_dir,
+        generation,
+        gatekeeper_socket,
+        extension_requests,
+        None,
+    )
+}
+
+/// Like [`run_session_with_extension_requests`], with an optional bounded
+/// sender for core-defined extension lifecycle events. The session uses
+/// `try_send`, so a delayed extension can never stall page ownership.
+pub fn run_session_with_extension_requests_and_events<S: Read + Write + ReadTimeout>(
+    tabs: &mut TabManager,
+    stream: &mut S,
+    frame_dir: &Path,
+    generation: &mut u64,
+    gatekeeper_socket: &Path,
+    extension_requests: &mpsc::Receiver<ExtensionPageRequest>,
+    extension_events: Option<&mpsc::SyncSender<ExtensionRuntimeEvent>>,
+) -> io::Result<()> {
+    run_session_with_core_session_requests(
+        tabs,
+        stream,
+        frame_dir,
+        generation,
+        gatekeeper_socket,
+        CoreSessionRequests {
+            extension: Some(extension_requests),
+            extension_events,
+            ..CoreSessionRequests::default()
+        },
+    )
 }
 
 /// Like [`run_session`], while dispatching each pending external script
@@ -249,6 +501,8 @@ pub fn run_session_with_script_requests_and_direct_page_host<S: Read + Write + R
             debugger: None,
             automation: None,
             compiler: None,
+            extension: None,
+            extension_events: None,
         },
         PageScriptRuntime {
             direct_page_host,
@@ -283,6 +537,8 @@ pub fn run_session_with_script_requests_and_inline_page_executor<S: Read + Write
             debugger: None,
             automation: None,
             compiler: None,
+            extension: None,
+            extension_events: None,
         },
         PageScriptRuntime {
             direct_page_host: None,
@@ -316,6 +572,8 @@ pub fn run_session_with_script_and_debugger_requests<S: Read + Write + ReadTimeo
             debugger: debugger_requests,
             automation: None,
             compiler: None,
+            extension: None,
+            extension_events: None,
         },
         PageScriptRuntime {
             direct_page_host: None,
@@ -444,652 +702,6 @@ pub fn run_session_with_script_and_debugger_requests_and_out_of_process_javascri
         out_of_process_javascript_executor
             .map(|executor| executor as &mut dyn PageJavaScriptExecutor),
     )
-}
-
-/// Shared session implementation for the observer-only direct host and the
-/// explicitly enabled inline runners. [`PageScriptRuntime`] rejects multiple
-/// hosts at once: independent hosts would allocate separate page realms for
-/// one page.
-fn run_session_with_script_runtime<S: Read + Write + ReadTimeout>(
-    tabs: &mut TabManager,
-    stream: &mut S,
-    frame_dir: &Path,
-    generation: &mut u64,
-    gatekeeper_socket: &Path,
-    requests: CoreSessionRequests<'_>,
-    mut page_script_runtime: PageScriptRuntime<'_>,
-) -> io::Result<()> {
-    if [
-        page_script_runtime.direct_page_host.is_some(),
-        page_script_runtime.inline_page_executor.is_some(),
-        page_script_runtime.javascript_executor.is_some(),
-    ]
-    .into_iter()
-    .filter(|enabled| *enabled)
-    .count()
-        > 1
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "page-script runtime owners cannot share one session",
-        ));
-    }
-    // Best-effort: on at least one real platform, setting a read
-    // timeout on a Unix domain socket whose peer has *already*
-    // disconnected (a client that connects and drops the connection
-    // before this thread even starts) can itself fail with `EINVAL`,
-    // even though nothing is actually wrong with the connection from
-    // this session's own perspective -- the very next read below
-    // simply returns immediately with a real disconnect error either
-    // way. Propagating that failure via `?` here would turn a client
-    // that never sent anything at all into a spurious session error,
-    // instead of the ordinary clean-disconnect outcome every other
-    // never-sent-anything case already gets. A failure here just means
-    // the loop falls back to plain blocking reads (no completion-
-    // draining poll tick between messages) rather than ending the
-    // session outright.
-    let _ = stream.set_read_timeout(Some(POLL_INTERVAL));
-    if !perform_handshake(stream)? {
-        return Ok(());
-    }
-    synchronize_page_script_runtime(&mut page_script_runtime, tabs, requests.script)?;
-
-    let (completion_tx, completion_rx) = mpsc::channel::<Completion>();
-    let mut pending_nav_seq: HashMap<TabId, u64> = HashMap::new();
-    let (listing_tx, listing_rx) = mpsc::channel::<DownloadsListing>();
-    let mut downloads_refresher = DownloadsRefresher::default();
-
-    let mut requests = requests;
-    loop {
-        match blueice_ipc::read_client_message_with_ids(stream) {
-            Ok((tab_id, request_id, msg)) => {
-                let target = tab_id
-                    .map(TabId::from_u64)
-                    .unwrap_or_else(|| tabs.default_tab());
-                // Every per-tab reply below echoes `Some(target.as_u64())`,
-                // the *resolved* tab -- not the raw (possibly `None`, if
-                // the request left it defaulted) `tab_id` the request
-                // carried. Echoing the ambiguous original back would
-                // defeat the whole point of this field: a client watching
-                // a shared, multi-tab, broadcast connection (`blueice-
-                // launcher`'s broker) needs every reply to self-disclose
-                // which concrete tab it's about, including one produced
-                // by a request that left it implicit.
-                let reply_tab = Some(target.as_u64());
-                match msg {
-                    ClientMessage::Hello { protocol_version } => {
-                        reply_hello(stream, request_id, protocol_version)?
-                    }
-                    ClientMessage::Navigate { url } => {
-                        if tabs.get(target).is_none() {
-                            write_unknown_tab_error(stream, request_id, target)?;
-                        } else {
-                            begin_gated_navigation(
-                                tabs,
-                                stream,
-                                frame_dir,
-                                generation,
-                                reply_tab,
-                                request_id,
-                                target,
-                                url,
-                                PendingKind::Navigate,
-                                &mut pending_nav_seq,
-                                &mut downloads_refresher,
-                                &completion_tx,
-                                gatekeeper_socket,
-                            )?;
-                        }
-                    }
-                    history_message @ (ClientMessage::GoBack | ClientMessage::GoForward) => {
-                        if tabs.get(target).is_none() {
-                            write_unknown_tab_error(stream, request_id, target)?;
-                            continue;
-                        }
-                        let direction = if matches!(history_message, ClientMessage::GoBack) {
-                            HistoryDirection::Back
-                        } else {
-                            HistoryDirection::Forward
-                        };
-                        begin_history_navigation(
-                            tabs,
-                            stream,
-                            frame_dir,
-                            generation,
-                            reply_tab,
-                            request_id,
-                            target,
-                            direction,
-                            &mut pending_nav_seq,
-                            &mut downloads_refresher,
-                            &completion_tx,
-                            gatekeeper_socket,
-                        )?;
-                    }
-                    ClientMessage::GetHistoryState => {
-                        let Some(can_go_back) = tabs.can_go_back(target) else {
-                            write_unknown_tab_error(stream, request_id, target)?;
-                            continue;
-                        };
-                        let can_go_forward = tabs
-                            .can_go_forward(target)
-                            .expect("a live tab has a history state");
-                        blueice_ipc::write_server_message_with_ids(
-                            stream,
-                            reply_tab,
-                            request_id,
-                            &ServerMessage::HistoryState {
-                                can_go_back,
-                                can_go_forward,
-                            },
-                        )?;
-                    }
-                    ClientMessage::Resize { width, height } => {
-                        tabs.set_window_size(width as f64, height as f64);
-                        match tabs.get_mut(target) {
-                            Some(page) => {
-                                page.resize(width as f64, height as f64);
-                                send_frame(
-                                    page, stream, frame_dir, generation, reply_tab, request_id,
-                                )?;
-                            }
-                            None => write_unknown_tab_error(stream, request_id, target)?,
-                        }
-                    }
-                    ClientMessage::Click { x, y } => {
-                        if let Some((node, clicked_generation)) =
-                            tabs.get(target).and_then(|page| {
-                                page.click_event_target(x, y)
-                                    .map(|node| (node, page.document_generation()))
-                            })
-                        {
-                            let dispatch = dispatch_click_before_default(
-                                &mut page_script_runtime.javascript_executor,
-                                tabs,
-                                target,
-                                node,
-                                requests.script,
-                            );
-                            match dispatch {
-                                Err(_) => write_error(
-                                    stream,
-                                    reply_tab,
-                                    request_id,
-                                    "page click listener unavailable".to_string(),
-                                )?,
-                                Ok(prevented) => {
-                                    let page =
-                                        tabs.get_mut(target).expect("hit-tested tab is live");
-                                    if page.document_generation() != clicked_generation
-                                        || prevented == Some(true)
-                                    {
-                                        send_frame(
-                                            page, stream, frame_dir, generation, reply_tab,
-                                            request_id,
-                                        )?;
-                                    } else if let Some(href) = page.act(node, NodeAction::Click) {
-                                        begin_gated_navigation(
-                                            tabs,
-                                            stream,
-                                            frame_dir,
-                                            generation,
-                                            reply_tab,
-                                            request_id,
-                                            target,
-                                            href,
-                                            PendingKind::Navigate,
-                                            &mut pending_nav_seq,
-                                            &mut downloads_refresher,
-                                            &completion_tx,
-                                            gatekeeper_socket,
-                                        )?;
-                                    } else if prevented.is_some() {
-                                        send_frame(
-                                            page, stream, frame_dir, generation, reply_tab,
-                                            request_id,
-                                        )?;
-                                    }
-                                }
-                            }
-                        } else if tabs.get(target).is_none() {
-                            write_unknown_tab_error(stream, request_id, target)?;
-                        }
-                    }
-                    ClientMessage::Scroll { delta_y } => match tabs.get_mut(target) {
-                        Some(page) => {
-                            page.scroll_by(delta_y);
-                            send_frame(page, stream, frame_dir, generation, reply_tab, request_id)?;
-                        }
-                        None => write_unknown_tab_error(stream, request_id, target)?,
-                    },
-                    ClientMessage::Hover { x, y } => {
-                        if let Some(page) = tabs.get_mut(target) {
-                            page.hover_at(x, y);
-                        } else {
-                            write_unknown_tab_error(stream, request_id, target)?;
-                        }
-                    }
-                    ClientMessage::GetRepresentation => match tabs.get_mut(target) {
-                        Some(page) => {
-                            let snapshot = page.snapshot(page.frame_generation(), target.as_u64());
-                            blueice_ipc::write_server_message_with_ids(
-                                stream,
-                                reply_tab,
-                                request_id,
-                                &ServerMessage::Representation(snapshot),
-                            )?;
-                        }
-                        None => write_unknown_tab_error(stream, request_id, target)?,
-                    },
-                    ClientMessage::GetDom => match tabs.get_mut(target) {
-                        Some(page) => blueice_ipc::write_server_message_with_ids(
-                            stream,
-                            reply_tab,
-                            request_id,
-                            &ServerMessage::Dom(page.dom_dump()),
-                        )?,
-                        None => write_unknown_tab_error(stream, request_id, target)?,
-                    },
-                    ClientMessage::GetBlueTsScriptReports => match tabs.get(target) {
-                        Some(_) => {
-                            if let Some(executor) =
-                                page_script_runtime.inline_page_executor.as_deref_mut()
-                            {
-                                blueice_ipc::write_server_message_with_ids(
-                                    stream,
-                                    reply_tab,
-                                    request_id,
-                                    &ServerMessage::BlueTsScriptReports(inline_execution_reports(
-                                        executor.drain_reports_for_tab(target),
-                                    )),
-                                )?;
-                            } else if let Some(executor) =
-                                page_script_runtime.javascript_executor.as_deref_mut()
-                            {
-                                if executor.supports_blue_ts_page_execution() {
-                                    blueice_ipc::write_server_message_with_ids(
-                                        stream,
-                                        reply_tab,
-                                        request_id,
-                                        &ServerMessage::BlueTsScriptReports(
-                                            child_blue_ts_execution_reports(
-                                                executor.drain_blue_ts_reports_for_tab(target),
-                                            ),
-                                        ),
-                                    )?;
-                                } else {
-                                    write_error(
-                                        stream,
-                                        reply_tab,
-                                        request_id,
-                                        "inline BlueTS execution is not enabled".to_string(),
-                                    )?;
-                                }
-                            } else {
-                                write_error(
-                                    stream,
-                                    reply_tab,
-                                    request_id,
-                                    "inline BlueTS execution is not enabled".to_string(),
-                                )?;
-                            }
-                        }
-                        None => write_unknown_tab_error(stream, request_id, target)?,
-                    },
-                    ClientMessage::GetBlueJsScriptReports => match tabs.get(target) {
-                        Some(_) => match page_script_runtime.javascript_executor.as_deref_mut() {
-                            Some(executor) => blueice_ipc::write_server_message_with_ids(
-                                stream,
-                                reply_tab,
-                                request_id,
-                                &ServerMessage::BlueJsScriptReports(
-                                    inline_javascript_execution_reports(
-                                        executor.drain_reports_for_tab(target),
-                                    ),
-                                ),
-                            )?,
-                            None => write_error(
-                                stream,
-                                reply_tab,
-                                request_id,
-                                "inline JavaScript execution is not enabled".to_string(),
-                            )?,
-                        },
-                        None => write_unknown_tab_error(stream, request_id, target)?,
-                    },
-                    ClientMessage::ActOn { id, action } => {
-                        let node = NodeId::from_u64(id);
-                        let is_click = matches!(action, NodeAction::Click);
-                        let clicked_generation = if is_click {
-                            tabs.get(target).map(Page::document_generation)
-                        } else {
-                            None
-                        };
-                        let dispatch = if is_click {
-                            tabs.get(target)
-                                .and_then(|page| page.event_element_target(node))
-                                .map(|event_node| {
-                                    dispatch_click_before_default(
-                                        &mut page_script_runtime.javascript_executor,
-                                        tabs,
-                                        target,
-                                        event_node,
-                                        requests.script,
-                                    )
-                                })
-                        } else {
-                            None
-                        };
-                        if matches!(dispatch, Some(Err(_))) {
-                            write_error(
-                                stream,
-                                reply_tab,
-                                request_id,
-                                "page click listener unavailable".to_string(),
-                            )?;
-                        } else if let Some(page) = tabs.get_mut(target) {
-                            let prevented = dispatch.and_then(Result::ok).flatten();
-                            if (is_click && clicked_generation != Some(page.document_generation()))
-                                || prevented == Some(true)
-                            {
-                                send_frame(
-                                    page, stream, frame_dir, generation, reply_tab, request_id,
-                                )?;
-                            } else {
-                                match page.act(node, action) {
-                                    Some(href) => begin_gated_navigation(
-                                        tabs,
-                                        stream,
-                                        frame_dir,
-                                        generation,
-                                        reply_tab,
-                                        request_id,
-                                        target,
-                                        href,
-                                        PendingKind::Navigate,
-                                        &mut pending_nav_seq,
-                                        &mut downloads_refresher,
-                                        &completion_tx,
-                                        gatekeeper_socket,
-                                    )?,
-                                    // A Click that didn't land on a link is a
-                                    // no-op, same as a coordinate Click
-                                    // elsewhere -- no reply.
-                                    None if is_click && prevented.is_none() => {}
-                                    None if is_click => send_frame(
-                                        page, stream, frame_dir, generation, reply_tab, request_id,
-                                    )?,
-                                    None => send_frame(
-                                        page, stream, frame_dir, generation, reply_tab, request_id,
-                                    )?,
-                                }
-                            }
-                        } else {
-                            write_unknown_tab_error(stream, request_id, target)?;
-                        }
-                    }
-                    ClientMessage::Highlight { id } => match tabs.get_mut(target) {
-                        Some(page) => {
-                            page.set_highlight(id.map(NodeId::from_u64));
-                            send_frame(page, stream, frame_dir, generation, reply_tab, request_id)?;
-                        }
-                        None => write_unknown_tab_error(stream, request_id, target)?,
-                    },
-                    ClientMessage::OpenTab { url } => handle_open_tab(
-                        tabs,
-                        stream,
-                        frame_dir,
-                        generation,
-                        request_id,
-                        url,
-                        &mut pending_nav_seq,
-                        &mut downloads_refresher,
-                        &completion_tx,
-                        gatekeeper_socket,
-                    )?,
-                    ClientMessage::CloseTab => {
-                        if tabs.close_tab(target) {
-                            blueice_ipc::write_server_message_with_ids(
-                                stream,
-                                reply_tab,
-                                request_id,
-                                &ServerMessage::TabClosed {
-                                    tab_id: target.as_u64(),
-                                },
-                            )?;
-                        } else {
-                            write_unknown_tab_error(stream, request_id, target)?;
-                        }
-                    }
-                    ClientMessage::ListTabs => {
-                        let summaries: Vec<TabSummary> = tabs
-                            .ids()
-                            .map(|id| TabSummary {
-                                id: id.as_u64(),
-                                url: tabs.get(id).and_then(Page::url).map(str::to_string),
-                                group_id: tabs.tab_group(id).map(GroupId::as_u64),
-                            })
-                            .collect();
-                        blueice_ipc::write_server_message_with_id(
-                            stream,
-                            request_id,
-                            &ServerMessage::Tabs(summaries),
-                        )?;
-                    }
-                    ClientMessage::CreateTabGroup { name, color } => {
-                        let name = match validate_group_name(name) {
-                            Ok(name) => name,
-                            Err(message) => {
-                                write_error(stream, None, request_id, message)?;
-                                continue;
-                            }
-                        };
-                        let color = match validate_group_color(color) {
-                            Ok(color) => color,
-                            Err(message) => {
-                                write_error(stream, None, request_id, message)?;
-                                continue;
-                            }
-                        };
-                        let id = tabs.create_group(name, color);
-                        let summary = tab_group_summary(
-                            tabs.group(id).expect("a just-created group is live"),
-                        );
-                        blueice_ipc::write_server_message_with_id(
-                            stream,
-                            request_id,
-                            &ServerMessage::TabGroupCreated(summary),
-                        )?;
-                    }
-                    ClientMessage::SetTabGroup { group_id } => {
-                        if tabs.get(target).is_none() {
-                            write_unknown_tab_error(stream, request_id, target)?;
-                            continue;
-                        }
-                        let group_id = group_id.map(GroupId::from_u64);
-                        if let Some(group_id) = group_id {
-                            if tabs.group(group_id).is_none() {
-                                write_error(
-                                    stream,
-                                    reply_tab,
-                                    request_id,
-                                    format!("unknown tab group {}", group_id.as_u64()),
-                                )?;
-                                continue;
-                            }
-                        }
-                        tabs.set_tab_group(target, group_id);
-                        blueice_ipc::write_server_message_with_ids(
-                            stream,
-                            reply_tab,
-                            request_id,
-                            &ServerMessage::TabGroupAssigned {
-                                tab_id: target.as_u64(),
-                                group_id: group_id.map(GroupId::as_u64),
-                            },
-                        )?;
-                    }
-                    ClientMessage::RenameTabGroup { group_id, name } => {
-                        let id = GroupId::from_u64(group_id);
-                        if tabs.group(id).is_none() {
-                            write_error(
-                                stream,
-                                None,
-                                request_id,
-                                format!("unknown tab group {group_id}"),
-                            )?;
-                            continue;
-                        }
-                        let name = match validate_group_name(name) {
-                            Ok(name) => name,
-                            Err(message) => {
-                                write_error(stream, None, request_id, message)?;
-                                continue;
-                            }
-                        };
-                        tabs.rename_group(id, name);
-                        let summary =
-                            tab_group_summary(tabs.group(id).expect("group remains live"));
-                        blueice_ipc::write_server_message_with_id(
-                            stream,
-                            request_id,
-                            &ServerMessage::TabGroupUpdated(summary),
-                        )?;
-                    }
-                    ClientMessage::SetTabGroupColor { group_id, color } => {
-                        let id = GroupId::from_u64(group_id);
-                        if tabs.group(id).is_none() {
-                            write_error(
-                                stream,
-                                None,
-                                request_id,
-                                format!("unknown tab group {group_id}"),
-                            )?;
-                            continue;
-                        }
-                        let color = match validate_group_color(color) {
-                            Ok(color) => color,
-                            Err(message) => {
-                                write_error(stream, None, request_id, message)?;
-                                continue;
-                            }
-                        };
-                        tabs.set_group_color(id, color);
-                        let summary =
-                            tab_group_summary(tabs.group(id).expect("group remains live"));
-                        blueice_ipc::write_server_message_with_id(
-                            stream,
-                            request_id,
-                            &ServerMessage::TabGroupUpdated(summary),
-                        )?;
-                    }
-                    ClientMessage::SetTabGroupCollapsed {
-                        group_id,
-                        collapsed,
-                    } => {
-                        let id = GroupId::from_u64(group_id);
-                        if tabs.group(id).is_none() {
-                            write_error(
-                                stream,
-                                None,
-                                request_id,
-                                format!("unknown tab group {group_id}"),
-                            )?;
-                            continue;
-                        }
-                        tabs.set_group_collapsed(id, collapsed);
-                        let summary =
-                            tab_group_summary(tabs.group(id).expect("group remains live"));
-                        blueice_ipc::write_server_message_with_id(
-                            stream,
-                            request_id,
-                            &ServerMessage::TabGroupUpdated(summary),
-                        )?;
-                    }
-                    ClientMessage::CloseTabGroup { group_id } => {
-                        let id = GroupId::from_u64(group_id);
-                        if !tabs.close_group(id) {
-                            write_error(
-                                stream,
-                                None,
-                                request_id,
-                                format!("unknown tab group {group_id}"),
-                            )?;
-                            continue;
-                        }
-                        blueice_ipc::write_server_message_with_id(
-                            stream,
-                            request_id,
-                            &ServerMessage::TabGroupClosed { group_id },
-                        )?;
-                    }
-                    ClientMessage::ListTabGroups => {
-                        let groups = tabs.groups().map(tab_group_summary).collect();
-                        blueice_ipc::write_server_message_with_id(
-                            stream,
-                            request_id,
-                            &ServerMessage::TabGroups(groups),
-                        )?;
-                    }
-                    // Chrome commands (window show/hide) operate on
-                    // `frontend`'s own window, not on anything `core`
-                    // owns -- see module docs.
-                    ClientMessage::Chrome(_) => {}
-                    ClientMessage::Shutdown => return Ok(()),
-                    // Forward-compatibility fallback (plan §3): a variant
-                    // this build doesn't recognize is ignored rather than
-                    // treated as a protocol violation.
-                    ClientMessage::Unknown => {}
-                }
-            }
-            Err(e) if is_timeout(&e) => {} // no message yet -- fall through to drain completions
-            Err(_) => return Ok(()),       // client disconnected without an explicit Shutdown
-        }
-
-        let mut synchronized_after_completion = false;
-        while let Ok(completion) = completion_rx.try_recv() {
-            synchronized_after_completion |= apply_completion(
-                tabs,
-                stream,
-                frame_dir,
-                generation,
-                &pending_nav_seq,
-                completion,
-                &mut page_script_runtime,
-                requests.script,
-            )?;
-        }
-        if let Some(script_requests) = requests.script {
-            script_requests.dispatch_pending(tabs);
-        }
-        if let Some(automation) = requests.automation.as_mut() {
-            automation.state.observe_generation(*generation);
-            automation.receiver.dispatch_pending(tabs, automation.state);
-        }
-        if let Some(debugger_requests) = requests.debugger {
-            let debugger_executor = page_script_runtime.javascript_executor.as_deref_mut();
-            debugger_requests.dispatch_pending(tabs, debugger_executor);
-        }
-        if let Some(compiler_requests) = requests.compiler.as_mut() {
-            compiler_requests
-                .service
-                .dispatch_pending(compiler_requests.receiver);
-        }
-        // `apply_completion` already synchronized the just-admitted document
-        // before publishing its navigation reply. Do not immediately run a
-        // second lifecycle turn here: that would make a newly admitted
-        // root-entry debugger program execute before its peer can even ask
-        // for the opaque location needed to arm it.
-        if !synchronized_after_completion {
-            synchronize_page_script_runtime(&mut page_script_runtime, tabs, requests.script)?;
-        }
-
-        // Keep any open `about:downloads` tab current, off this thread.
-        downloads_refresher.tick(tabs, &listing_tx, Instant::now());
-        while let Ok(listing) = listing_rx.try_recv() {
-            downloads_refresher.apply(tabs, stream, frame_dir, generation, listing)?;
-        }
-    }
 }
 
 fn tab_group_summary(group: &TabGroup) -> TabGroupSummary {
@@ -1304,378 +916,9 @@ impl DownloadsRefresher {
     }
 }
 
-/// Converts core-owned direct-page execution records into the public IPC
-/// observation format. Deliberately map only the fixed report category: page
-/// source, compiler diagnostics, and runtime values never cross this boundary.
+mod native_drag;
 mod script_runtime;
 use script_runtime::*;
-
-/// Which reply variant a background gated navigation's eventual
-/// success produces: `Navigate`/`Click`/`ActOn`'s href-resolution sites
-/// all want a plain `Navigated`; `OpenTab` wants `TabOpened` instead --
-/// threaded through the whole async path (spawned thread ->
-/// [`Completion`] -> the poll loop's reply-writing) purely to pick the
-/// right variant once the outcome is known.
-enum PendingKind {
-    Navigate,
-    OpenTab,
-    /// A URL-only Back/Forward traversal. The cursor advances only after its
-    /// gated fetch succeeds, unlike a new navigation which creates a branch.
-    History(HistoryDirection),
-}
-
-/// One background gated-navigation's eventual result, delivered over
-/// the loop's completion channel -- always tagged with the *original*
-/// `tab_id`/`request_id`/`seq` captured when the async op began, since
-/// none of those can be assumed still "current" by the time this
-/// arrives (see [`apply_completion`]).
-struct Completion {
-    tab_id: TabId,
-    seq: u64,
-    request_id: Option<u64>,
-    kind: PendingKind,
-    outcome: NavOutcome,
-}
-
-/// Advances a tab's navigation epoch and returns it. Any outstanding fetch
-/// tagged with an earlier epoch is no longer allowed to apply: this is used
-/// not only for a new URL navigation, but also for restoring a history entry
-/// while an earlier URL fetch is still in flight.
-fn supersede_pending_navigation(pending_nav_seq: &mut HashMap<TabId, u64>, tab_id: TabId) -> u64 {
-    let seq = pending_nav_seq.entry(tab_id).or_insert(0);
-    *seq += 1;
-    *seq
-}
-
-/// Starts one Back/Forward traversal. URL-only entries deliberately take the
-/// same validation, gatekeeper, and asynchronous fetch path as a normal
-/// navigation; a retained snapshot is the explicit exception and can be
-/// restored immediately. Crucially, a URL entry's cursor is not moved until
-/// its fetch has cleared, so a failed/blocked history reload leaves both the
-/// visible page and the history position untouched.
-#[allow(clippy::too_many_arguments)]
-fn begin_history_navigation<S: Write>(
-    tabs: &mut TabManager,
-    stream: &mut S,
-    frame_dir: &Path,
-    generation: &mut u64,
-    reply_tab: Option<u64>,
-    request_id: Option<u64>,
-    tab_id: TabId,
-    direction: HistoryDirection,
-    pending_nav_seq: &mut HashMap<TabId, u64>,
-    downloads_refresher: &mut DownloadsRefresher,
-    completion_tx: &mpsc::Sender<Completion>,
-    gatekeeper_socket: &Path,
-) -> io::Result<()> {
-    let direction_name = match direction {
-        HistoryDirection::Back => "back",
-        HistoryDirection::Forward => "forward",
-    };
-    let Some(destination) = tabs.history_destination(tab_id, direction) else {
-        return write_error(
-            stream,
-            reply_tab,
-            request_id,
-            format!("cannot go {direction_name}: no {direction_name} history entry"),
-        );
-    };
-    let kind = PendingKind::History(direction);
-    match destination {
-        HistoryDestination::Snapshot => {
-            // A snapshot restoration is a newer navigation for this tab. A
-            // delayed fetch that predates it must never overwrite the restored
-            // historical document.
-            assert!(tabs.restore_history_snapshot(tab_id, direction));
-            supersede_pending_navigation(pending_nav_seq, tab_id);
-            if tabs
-                .get(tab_id)
-                .and_then(Page::url)
-                .is_some_and(is_downloads_url)
-            {
-                downloads_refresher.begin_visit(tab_id);
-            }
-            reply_success(
-                tabs, stream, frame_dir, generation, reply_tab, request_id, &kind, tab_id,
-            )
-        }
-        HistoryDestination::Reload(None) => {
-            // The initial blank document has no URL to fetch, but it still
-            // moves exactly one history position and never creates a branch.
-            assert!(tabs.navigate_history_to_blank(tab_id, direction));
-            supersede_pending_navigation(pending_nav_seq, tab_id);
-            reply_success(
-                tabs, stream, frame_dir, generation, reply_tab, request_id, &kind, tab_id,
-            )
-        }
-        HistoryDestination::Reload(Some(url)) => {
-            if tabs.navigate_history_to_built_in(tab_id, direction, &url) {
-                supersede_pending_navigation(pending_nav_seq, tab_id);
-                if is_downloads_url(&url) {
-                    downloads_refresher.begin_visit(tab_id);
-                }
-                return reply_success(
-                    tabs, stream, frame_dir, generation, reply_tab, request_id, &kind, tab_id,
-                );
-            }
-            if let Err(e) = blueice_net::validate_url_scheme(&url) {
-                return write_error(stream, reply_tab, request_id, e.to_string());
-            }
-
-            let seq = supersede_pending_navigation(pending_nav_seq, tab_id);
-            let tx = completion_tx.clone();
-            let socket = gatekeeper_socket.to_path_buf();
-            thread::spawn(move || {
-                let outcome = gatekeeper_client::check_and_fetch(tab_id, url, &socket);
-                let _ = tx.send(Completion {
-                    tab_id,
-                    seq,
-                    request_id,
-                    kind,
-                    outcome,
-                });
-            });
-            Ok(())
-        }
-    }
-}
-
-/// Starts a gated navigation to `url` for `tab_id`. Built-in `about:`
-/// pages ([`crate::page::built_in_page`]) are handled entirely
-/// synchronously here -- loaded directly and replied to before this
-/// returns, and *never* going
-/// through the gatekeeper at all (per `phase-7-local-ai/PLAN.md`, these
-/// are BlueIce's own trusted pages, never fetched). A syntactically
-/// invalid scheme is also rejected synchronously, with no thread
-/// spawned -- this must happen *before* any gatekeeper round trip, not
-/// be deferred into the background thread's own fetch attempt: a test
-/// double (or a genuinely down) gatekeeper would otherwise turn an
-/// ordinary "invalid URL" error into a fail-closed `GatekeeperBlocked`,
-/// which is the wrong outcome for a request that was never going to
-/// reach the network either way.
-///
-/// Every navigation bumps `tab_id`'s entry in `pending_nav_seq` before
-/// choosing its synchronous or asynchronous path. That makes a built-in
-/// page or invalid-URL response supersede an older fetch just as an http(s)
-/// navigation does. A well-formed http(s) URL then hands the rest of the
-/// work (both gatekeeper stages, the fetch) to a background thread tagged
-/// with the sequence number just bumped to -- this is what lets
-/// [`apply_completion`] later recognize and discard a stale completion.
-#[allow(clippy::too_many_arguments)]
-fn begin_gated_navigation<S: Write>(
-    tabs: &mut TabManager,
-    stream: &mut S,
-    frame_dir: &Path,
-    generation: &mut u64,
-    reply_tab: Option<u64>,
-    request_id: Option<u64>,
-    tab_id: TabId,
-    url: String,
-    kind: PendingKind,
-    pending_nav_seq: &mut HashMap<TabId, u64>,
-    downloads_refresher: &mut DownloadsRefresher,
-    completion_tx: &mpsc::Sender<Completion>,
-    gatekeeper_socket: &Path,
-) -> io::Result<()> {
-    let this_seq = supersede_pending_navigation(pending_nav_seq, tab_id);
-    if tabs.navigate_to_built_in(tab_id, &url) {
-        if is_downloads_url(&url) {
-            downloads_refresher.begin_visit(tab_id);
-        }
-        return reply_success(
-            tabs, stream, frame_dir, generation, reply_tab, request_id, &kind, tab_id,
-        );
-    }
-    if let Err(e) = blueice_net::validate_url_scheme(&url) {
-        return write_error(stream, reply_tab, request_id, e.to_string());
-    }
-
-    let tx = completion_tx.clone();
-    let socket = gatekeeper_socket.to_path_buf();
-    thread::spawn(move || {
-        let outcome = gatekeeper_client::check_and_fetch(tab_id, url, &socket);
-        let _ = tx.send(Completion {
-            tab_id,
-            seq: this_seq,
-            request_id,
-            kind,
-            outcome,
-        });
-    });
-    Ok(())
-}
-
-/// Writes the success reply for a gated navigation -- `Navigated` or
-/// `TabOpened`, per `kind` -- followed by a fresh frame. Shared between
-/// [`begin_gated_navigation`]'s synchronous built-in-page path and
-/// [`apply_completion`]'s asynchronous cleared-navigation path so the
-/// two can never disagree about what a successful navigation's reply
-/// looks like.
-#[allow(clippy::too_many_arguments)]
-fn reply_success<S: Write>(
-    tabs: &mut TabManager,
-    stream: &mut S,
-    frame_dir: &Path,
-    generation: &mut u64,
-    reply_tab: Option<u64>,
-    request_id: Option<u64>,
-    kind: &PendingKind,
-    tab_id: TabId,
-) -> io::Result<()> {
-    let page = tabs
-        .get_mut(tab_id)
-        .expect("a navigation reply requires a live tab");
-    match kind {
-        PendingKind::Navigate | PendingKind::History(_) => {
-            reply_navigated(page, stream, reply_tab, request_id)?
-        }
-        PendingKind::OpenTab => blueice_ipc::write_server_message_with_ids(
-            stream,
-            reply_tab,
-            request_id,
-            &ServerMessage::TabOpened {
-                tab_id: tab_id.as_u64(),
-                url: page.url().map(str::to_string),
-            },
-        )?,
-    }
-    send_frame(page, stream, frame_dir, generation, reply_tab, request_id)
-}
-
-/// Applies one background gated-navigation's [`Completion`], if it's
-/// still current: discarded silently (no reply, no state change) if
-/// `completion`'s tab has since closed, or if a *newer* navigation to
-/// the same tab has since superseded it (`pending_nav_seq`'s entry for
-/// that tab no longer matches the sequence number this completion was
-/// tagged with) -- matching ordinary browser "a new navigation cancels
-/// the in-flight one" behavior. The background thread that produced
-/// `completion` never touched `Page`/`TabManager` state itself; this
-/// (called only from the main loop) is the one place a gated
-/// navigation's result actually lands.
-#[allow(clippy::too_many_arguments)] // Navigation reply state and script dispatch stay on this session thread.
-fn apply_completion<S: Write>(
-    tabs: &mut TabManager,
-    stream: &mut S,
-    frame_dir: &Path,
-    generation: &mut u64,
-    pending_nav_seq: &HashMap<TabId, u64>,
-    completion: Completion,
-    page_script_runtime: &mut PageScriptRuntime<'_>,
-    script_requests: Option<&ScriptRequestReceiver>,
-) -> io::Result<bool> {
-    let Completion {
-        tab_id,
-        seq,
-        request_id,
-        kind,
-        outcome,
-    } = completion;
-    if pending_nav_seq.get(&tab_id) != Some(&seq) {
-        return Ok(false); // superseded by a later navigation to this tab
-    }
-    if tabs.get(tab_id).is_none() {
-        return Ok(false); // the tab closed while this navigation was pending
-    }
-    let reply_tab = Some(tab_id.as_u64());
-    match outcome {
-        NavOutcome::Cleared {
-            clearance,
-            final_url,
-            html,
-        } => {
-            match &kind {
-                PendingKind::Navigate | PendingKind::OpenTab => {
-                    tabs.apply_fetched_navigation(tab_id, clearance, &final_url, &html);
-                }
-                PendingKind::History(direction) => {
-                    if !tabs.apply_fetched_history_navigation(
-                        tab_id, *direction, clearance, &final_url, &html,
-                    ) {
-                        return Ok(false);
-                    }
-                }
-            }
-            // A configured runner observes the loaded document before its
-            // first success reply/frame. This preserves future DOM script
-            // semantics while the default session has no runner at all.
-            synchronize_page_script_runtime(page_script_runtime, tabs, script_requests)?;
-            reply_success(
-                tabs, stream, frame_dir, generation, reply_tab, request_id, &kind, tab_id,
-            )?;
-            Ok(true)
-        }
-        NavOutcome::GatekeeperBlocked {
-            reason,
-            category,
-            url,
-        } => blueice_ipc::write_server_message_with_ids(
-            stream,
-            reply_tab,
-            request_id,
-            &ServerMessage::GatekeeperBlocked {
-                reason,
-                category,
-                url,
-            },
-        )
-        .map(|()| false),
-        NavOutcome::FetchFailed { message } => {
-            write_error(stream, reply_tab, request_id, message).map(|()| false)
-        }
-    }
-}
-
-/// `OpenTab`'s handler: always creates the tab (there's no failure mode
-/// for that itself); a requested navigation then goes through the same
-/// gated two-phase path every other navigate-capable action does (see
-/// module docs) -- so, unlike before gating existed, this function
-/// itself no longer necessarily writes `OpenTab`'s own success/failure
-/// reply: a blank tab (`url: None`) still gets an immediate
-/// `TabOpened`, but a requested navigation's `TabOpened`/`Error`/
-/// `GatekeeperBlocked` reply is deferred to [`apply_completion`] (or,
-/// for a built-in page/invalid scheme, written synchronously inside
-/// [`begin_gated_navigation`] itself).
-#[allow(clippy::too_many_arguments)]
-fn handle_open_tab<S: Write>(
-    tabs: &mut TabManager,
-    stream: &mut S,
-    frame_dir: &Path,
-    generation: &mut u64,
-    request_id: Option<u64>,
-    url: Option<String>,
-    pending_nav_seq: &mut HashMap<TabId, u64>,
-    downloads_refresher: &mut DownloadsRefresher,
-    completion_tx: &mpsc::Sender<Completion>,
-    gatekeeper_socket: &Path,
-) -> io::Result<()> {
-    let new_id = tabs.open_tab();
-    let Some(url) = url else {
-        return blueice_ipc::write_server_message_with_ids(
-            stream,
-            Some(new_id.as_u64()),
-            request_id,
-            &ServerMessage::TabOpened {
-                tab_id: new_id.as_u64(),
-                url: None,
-            },
-        );
-    };
-    begin_gated_navigation(
-        tabs,
-        stream,
-        frame_dir,
-        generation,
-        Some(new_id.as_u64()),
-        request_id,
-        new_id,
-        url,
-        PendingKind::OpenTab,
-        pending_nav_seq,
-        downloads_refresher,
-        completion_tx,
-        gatekeeper_socket,
-    )
-}
 
 /// Gates entry to the main loop on a valid `Hello` as the connection's
 /// very first message, per `run_session`'s own docs. Returns `Ok(true)`
@@ -1766,7 +1009,7 @@ fn send_frame<S: Write>(
     request_id: Option<u64>,
 ) -> io::Result<()> {
     let pixmap = page.render_visible();
-    let tab_id = tab_id.expect("every rendered page has a tab identifier");
+    let tab_id = tab_id.expect("every rendered page has a concrete tab id");
     let frame_generation = page.advance_frame_generation();
     *generation += 1;
     let path = shm::write_frame(frame_dir, tab_id, frame_generation, &pixmap.pixels)?;
@@ -1780,7 +1023,28 @@ fn send_frame<S: Write>(
             height: pixmap.height,
             generation: frame_generation,
         },
-    )
+    )?;
+    if page.display_viewport.is_some() {
+        blueice_ipc::write_server_message_with_ids(
+            stream,
+            Some(tab_id),
+            request_id,
+            &ServerMessage::ViewportState(
+                page.viewport_state(shm::frame_source_id(frame_dir), tab_id),
+            ),
+        )?;
+    }
+    if page.display_preferences.is_some() {
+        blueice_ipc::write_server_message_with_ids(
+            stream,
+            Some(tab_id),
+            request_id,
+            &ServerMessage::DisplayPreferencesState(
+                page.display_preferences_state(shm::frame_source_id(frame_dir), tab_id),
+            ),
+        )?;
+    }
+    Ok(())
 }
 
 fn write_error<S: Write>(
@@ -1818,3 +1082,20 @@ fn write_unknown_tab_error<S: Write>(
 #[cfg(all(test, unix))]
 #[path = "session/tests.rs"]
 mod tests;
+
+#[cfg(all(test, unix))]
+mod feature_tests;
+
+mod run_loop;
+use run_loop::*;
+mod extension_bridge;
+use extension_bridge::*;
+mod contexts;
+mod navigation;
+mod response_downloads;
+mod windows;
+use navigation::*;
+mod assistant_tasks;
+use assistant_tasks::*;
+
+mod printing;

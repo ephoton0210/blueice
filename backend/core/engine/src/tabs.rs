@@ -16,11 +16,86 @@
 //! un-reversed). What changes is that `core` now owns a collection of
 //! them instead of exactly one.
 
+use crate::assistant_page::AssistantPanel;
 use crate::downloads_page::DownloadsSource;
+use crate::gatekeeper_settings_page::GatekeeperSettingsSource;
 use crate::Page;
-pub use blueice_ipc::automation::BrowserContextId;
-use std::collections::HashMap;
+use blueice_extension_host::ExtensionRegistry;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fmt;
 use std::sync::Arc;
+use url::Url;
+
+mod windows;
+pub use windows::WindowId;
+mod contexts;
+pub use contexts::{BrowserContext, BrowserContextId, ClosedBrowserContext};
+
+/// A single extension connection cannot install an unbounded number of
+/// navigation rules. The small cap keeps this deliberately declarative slice
+/// from becoming a general purpose core-side routing database.
+const MAX_EXTENSION_NAVIGATION_RULES_PER_CONNECTION: usize = 64;
+
+/// A small, connection-owned declarative navigation rule. Keep exact URL,
+/// host, path, and rewrite effects distinct; none is a guest callback or an
+/// arbitrary request-programming language.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum ExtensionNavigationBlockRule {
+    ExactUrl(String),
+    Host(String),
+    PathPrefix {
+        host: String,
+        path_prefix: String,
+    },
+    RedirectExactUrl {
+        source_url: String,
+        target_url: String,
+    },
+}
+
+/// Navigation-start rule snapshot passed to the fetch worker. The rule set is
+/// immutable, but its live permission view is rechecked for every hop so a
+/// revoke invalidates even an in-flight snapshot. A scoped grant applies only
+/// when the target request URL has one of its exact origins.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ExtensionNavigationRuleSnapshot {
+    rules: HashSet<(u64, ExtensionNavigationBlockRule)>,
+    allowed_origins: Option<BTreeSet<String>>,
+    permission: Option<ExtensionPermissionView>,
+}
+
+#[derive(Clone)]
+struct ExtensionPermissionView {
+    registry: Arc<ExtensionRegistry>,
+    extension_id: String,
+}
+
+impl ExtensionPermissionView {
+    fn intercept_generation(&self) -> Option<u64> {
+        self.registry
+            .capability_generation(&self.extension_id, "network:intercept")
+    }
+}
+
+impl fmt::Debug for ExtensionPermissionView {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ExtensionPermissionView")
+            .field("extension_id", &self.extension_id)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+impl From<HashSet<ExtensionNavigationBlockRule>> for ExtensionNavigationRuleSnapshot {
+    fn from(rules: HashSet<ExtensionNavigationBlockRule>) -> Self {
+        Self {
+            rules: rules.into_iter().map(|rule| (0, rule)).collect(),
+            allowed_origins: None,
+            permission: None,
+        }
+    }
+}
 
 /// Stable identity for a tab, assigned once at [`TabManager::open_tab`]
 /// (or at [`TabManager::new`] for the initial tab) and never reused --
@@ -76,9 +151,13 @@ pub struct TabGroup {
     name: String,
     color: String,
     collapsed: bool,
+    context_id: BrowserContextId,
 }
 
 impl TabGroup {
+    pub fn context_id(&self) -> BrowserContextId {
+        self.context_id
+    }
     pub fn id(&self) -> GroupId {
         self.id
     }
@@ -128,21 +207,63 @@ pub(crate) enum HistoryDestination {
     Snapshot,
     /// Fetch this URL again. `None` is the initial blank document.
     Reload(Option<String>),
+    Post {
+        url: String,
+        navigation: Option<crate::navigation_request::BrowserNavigation>,
+    },
 }
 
 /// One item in a tab's history. A `Page` is only retained when snapshot mode
 /// was explicitly enabled; the default path stores just a URL and therefore
 /// cannot accidentally turn a history traversal into an offline cache.
 enum HistoryEntry {
-    Reload { url: Option<String> },
+    Reload {
+        url: Option<String>,
+        navigation: Option<crate::navigation_request::BrowserNavigation>,
+        was_post: bool,
+    },
     Snapshot(Box<Page>),
 }
 
+mod navigation_session;
+mod object_urls;
+pub(crate) use object_urls::BlobNavigationKind;
+
 impl HistoryEntry {
-    fn from_page(page: Page, mode: HistorySnapshotMode) -> Self {
+    fn post_request(&self) -> Option<&crate::navigation_request::BrowserNavigation> {
+        match self {
+            Self::Reload { navigation, .. } => navigation.as_ref(),
+            Self::Snapshot(page) => page
+                .last_navigation
+                .as_ref()
+                .filter(|nav| nav.request.method() == "POST"),
+        }
+    }
+    fn forget_post(&mut self) {
+        match self {
+            Self::Reload { navigation, .. } => *navigation = None,
+            Self::Snapshot(page) => {
+                page.last_navigation = None;
+                page.post_expired = true;
+            }
+        }
+    }
+}
+
+impl HistoryEntry {
+    fn from_page(mut page: Page, mode: HistorySnapshotMode) -> Self {
+        page.object_url_environment = None;
         match mode {
             HistorySnapshotMode::Reload => HistoryEntry::Reload {
                 url: page.url().map(str::to_string),
+                was_post: page.post_expired
+                    || page
+                        .last_navigation
+                        .as_ref()
+                        .is_some_and(|nav| nav.request.method() == "POST"),
+                navigation: page
+                    .last_navigation
+                    .filter(|nav| nav.request.method() == "POST"),
             },
             HistorySnapshotMode::Snapshot => HistoryEntry::Snapshot(Box::new(page)),
         }
@@ -168,18 +289,41 @@ struct Tab {
     /// URL records by default; a full `Page` is retained only under the
     /// explicit [`HistorySnapshotMode::Snapshot`] policy.
     page: Page,
+    /// Changes on every committed document replacement, never on repaint.
+    /// A gesture-bound lease can capture it to reject navigation/reload.
+    document_epoch: u64,
     back: Vec<HistoryEntry>,
     forward: Vec<HistoryEntry>,
     group_id: Option<GroupId>,
+    window_id: WindowId,
 }
 
 impl Tab {
-    fn new(page: Page) -> Self {
-        Self {
-            page,
-            back: Vec::new(),
-            forward: Vec::new(),
-            group_id: None,
+    fn bound_post_history(&mut self) {
+        let mut bytes = self
+            .page
+            .last_navigation
+            .as_ref()
+            .map_or(0, |nav| nav.request.body().len());
+        let mut count = usize::from(
+            self.page
+                .last_navigation
+                .as_ref()
+                .is_some_and(|nav| nav.request.method() == "POST"),
+        );
+        for entry in self
+            .back
+            .iter_mut()
+            .rev()
+            .chain(self.forward.iter_mut().rev())
+        {
+            if let Some(nav) = entry.post_request() {
+                bytes = bytes.saturating_add(nav.request.body().len());
+                count += 1;
+                if count > 8 || bytes > 8 * blueice_net::MAX_FORM_BODY_BYTES {
+                    entry.forget_post();
+                }
+            }
         }
     }
 }
@@ -197,6 +341,7 @@ impl Tab {
 /// same as any other stale ID -- one consistent failure mode, not a
 /// special case.
 pub struct TabManager {
+    pub(crate) object_urls: Arc<crate::object_urls::ObjectUrlStore>,
     tabs: HashMap<TabId, Tab>,
     /// Insertion order, for a deterministic `ListTabs` reply --
     /// `HashMap` iteration order isn't stable, and a browser's tab list
@@ -208,35 +353,39 @@ pub struct TabManager {
     /// Creation order gives `ListTabGroups` stable, browser-like ordering.
     group_order: Vec<GroupId>,
     next_group_id: u64,
-    /// The one physical window's current size -- every tab shares it
-    /// (there is one `frontend` window regardless of tab count), so a
-    /// newly [`TabManager::open_tab`]-ed tab starts at whatever the
-    /// window's current size is, not a hardcoded default.
-    viewport_width: f64,
-    viewport_height: f64,
-    downloads: Option<Arc<DownloadsSource>>,
-    history_snapshot_mode: HistorySnapshotMode,
-    /// `phase-17-automation-devtools-and-ajax/PLAN.md`'s "`TabManager`
-    /// gains a `BrowserContextId -> TabId -> Page` ownership layer"
-    /// decision: every tab belongs to exactly one context, in creation
-    /// order within it (same reasoning as `order` above). A plain
-    /// `HashMap<BrowserContextId, Vec<TabId>>` rather than a richer
-    /// `BrowserContext` struct -- this slice doesn't yet give a context
-    /// any state of its own (cookie/cache/storage isolation, the plan's
-    /// own "required part of a usable context once those stores exist"
-    /// note), so there is nothing else to hang off it yet.
-    contexts: HashMap<BrowserContextId, Vec<TabId>>,
-    /// Reverse lookup, so closing or addressing a single tab doesn't
-    /// need to scan every context's tab list.
-    tab_context: HashMap<TabId, BrowserContextId>,
+    windows: BTreeMap<WindowId, windows::CoreWindow>,
+    next_window_id: u64,
+    native_windows: bool,
+    contexts: BTreeMap<BrowserContextId, BrowserContext>,
     next_context_id: u64,
-    /// Fixed at construction, mirrors [`TabManager::default_tab`]'s own
-    /// "reproduces pre-Phase-16/17 behavior byte-for-byte" role: a
-    /// caller that never creates a context (every client before this
-    /// phase) always finds its tabs under this one, so
-    /// [`TabManager::open_tab`] (no context argument) keeps working
-    /// unchanged.
-    default_context: BrowserContextId,
+    native_contexts: bool,
+    display_preferences: Option<blueice_ipc::display::DisplayPreferences>,
+    /// Handed to every tab (existing and future) so `about:downloads` works
+    /// in any of them.
+    downloads: Option<Arc<DownloadsSource>>,
+    gatekeeper_settings: Option<Arc<GatekeeperSettingsSource>>,
+    /// The results `about:assistant` shows, shared by every tab. Always
+    /// present; whether an assistant exists is the panel's own flag.
+    assistant_panel: Arc<AssistantPanel>,
+    /// Whether leaving an entry retains a locally displayable page snapshot,
+    /// rather than the default URL-only history record.
+    history_snapshot_mode: HistorySnapshotMode,
+    /// Canonical HTTP(S) URL and ASCII host rules, keyed by an opaque
+    /// core-allocated connection ID. Rules disappear on disconnect.
+    extension_navigation_block_rules: HashMap<u64, (u64, HashSet<ExtensionNavigationBlockRule>)>,
+    /// The assistant live translation may use and its per-navigation budget
+    /// (`phase-7-local-ai/PLAN.md`). Fixed by `blueice-core`'s startup flags;
+    /// no client message can change it.
+    translation_endpoint: Option<(std::path::PathBuf, std::time::Duration)>,
+    /// The target language for pages fetched from now on; `None` leaves every
+    /// page as the site wrote it. Read when a navigation starts, so a later
+    /// change never alters a navigation already in flight.
+    translation_language: Option<String>,
+    /// Install-time exact-origin restrictions for page-facing extension
+    /// capabilities. The session checks these against the live tab at the
+    /// same point it performs each read or write, avoiding a URL-check race.
+    extension_capability_origins: BTreeMap<String, BTreeSet<String>>,
+    extension_permissions: Option<ExtensionPermissionView>,
 }
 
 impl TabManager {
@@ -260,17 +409,23 @@ impl TabManager {
         history_snapshot_mode: HistorySnapshotMode,
     ) -> Self {
         let default_tab = TabId(1);
-        let default_context = BrowserContextId(1);
+        let assistant_panel = Arc::new(AssistantPanel::new());
+        let mut first_page = Page::new(viewport_width, viewport_height);
+        first_page.set_assistant_panel(Some(assistant_panel.clone()));
         let mut tabs = HashMap::new();
         tabs.insert(
             default_tab,
-            Tab::new(Page::new(viewport_width, viewport_height)),
+            Tab {
+                page: first_page,
+                document_epoch: 0,
+                back: Vec::new(),
+                forward: Vec::new(),
+                group_id: None,
+                window_id: WindowId::from_u64(1),
+            },
         );
-        let mut contexts = HashMap::new();
-        contexts.insert(default_context, vec![default_tab]);
-        let mut tab_context = HashMap::new();
-        tab_context.insert(default_tab, default_context);
         TabManager {
+            object_urls: Arc::new(crate::object_urls::ObjectUrlStore::default()),
             tabs,
             order: vec![default_tab],
             next_tab_id: 2,
@@ -278,60 +433,369 @@ impl TabManager {
             groups: HashMap::new(),
             group_order: Vec::new(),
             next_group_id: 1,
-            viewport_width,
-            viewport_height,
-            downloads: None,
-            history_snapshot_mode,
-            contexts,
-            tab_context,
+            windows: BTreeMap::from([(
+                WindowId::from_u64(1),
+                windows::CoreWindow {
+                    context_id: BrowserContextId::from_u64(1),
+                    viewport: blueice_ipc::viewport::DisplayViewport {
+                        width: viewport_width,
+                        height: viewport_height,
+                        device_scale: 1.0,
+                        backing_scale: None,
+                    },
+                    native: false,
+                    tabs: vec![default_tab],
+                },
+            )]),
+            next_window_id: 2,
+            native_windows: false,
+            contexts: BTreeMap::from([(
+                BrowserContextId::from_u64(1),
+                BrowserContext {
+                    id: BrowserContextId::from_u64(1),
+                    name: "Default".into(),
+                },
+            )]),
             next_context_id: 2,
-            default_context,
+            native_contexts: false,
+            display_preferences: None,
+            downloads: None,
+            gatekeeper_settings: None,
+            assistant_panel,
+            history_snapshot_mode,
+            extension_navigation_block_rules: HashMap::new(),
+            translation_endpoint: None,
+            translation_language: None,
+            extension_capability_origins: BTreeMap::new(),
+            extension_permissions: None,
         }
     }
 
-    pub fn default_tab(&self) -> TabId {
-        self.default_tab
+    /// Core installs its own registry view; external clients cannot supply
+    /// this gate. Navigation workers retain it in immutable rule snapshots so
+    /// a live revoke also invalidates rules already captured for a fetch.
+    pub fn set_extension_permission_registry(
+        &mut self,
+        registry: Arc<ExtensionRegistry>,
+        extension_id: String,
+    ) {
+        self.extension_permissions = Some(ExtensionPermissionView {
+            registry,
+            extension_id,
+        });
+        self.prune_stale_extension_navigation_rules();
+    }
+
+    fn intercept_generation(&self) -> Option<u64> {
+        self.extension_capability_generation("network:intercept")
+    }
+
+    pub(crate) fn extension_capability_generation(&self, capability: &str) -> Option<u64> {
+        self.extension_permissions.as_ref().map_or(Some(0), |view| {
+            view.registry
+                .capability_generation(&view.extension_id, capability)
+        })
+    }
+
+    /// The session owner calls this at the actual read, after resolving the
+    /// live tab and origin. A ticket captured by the extension worker when
+    /// its request arrived cannot borrow a later native gesture, and a
+    /// same-URL reload has a different document epoch.
+    pub(crate) fn consume_extension_runtime_ephemeral(
+        &self,
+        capability: &str,
+        tab_id: TabId,
+        expected_ticket: &str,
+    ) -> Result<(), String> {
+        let view = self
+            .extension_permissions
+            .as_ref()
+            .ok_or_else(|| "no installed extension can hold an ephemeral lease".to_string())?;
+        let epoch = self
+            .document_epoch(tab_id)
+            .ok_or_else(|| "the requested tab is not live".to_string())?;
+        view.registry
+            .consume_runtime_ephemeral(
+                &view.extension_id,
+                capability,
+                expected_ticket,
+                tab_id.as_u64(),
+                epoch,
+            )
+            .then_some(())
+            .ok_or_else(|| {
+                "the runtime-ephemeral lease is absent, spent, or bound to another document"
+                    .to_string()
+            })
+    }
+
+    /// Serializes a core-owned publication with the same optional grant
+    /// generation captured before Gatekeeper review. A late queued request
+    /// cannot borrow a newer grant after its caller timed out.
+    pub(crate) fn with_stable_extension_capability<T>(
+        &mut self,
+        capability: &str,
+        expected_generation: u64,
+        effect: impl FnOnce(&mut Self) -> T,
+    ) -> Result<T, String> {
+        match self.extension_permissions.clone() {
+            Some(view) => view.registry.with_stable_capability(
+                &view.extension_id,
+                capability,
+                expected_generation,
+                || effect(self),
+            ),
+            None if expected_generation == 0 => Ok(effect(self)),
+            None => Err(format!("{capability} grant generation is unavailable")),
+        }
+    }
+
+    pub(crate) fn prune_stale_extension_navigation_rules(&mut self) {
+        let current = self.intercept_generation();
+        self.extension_navigation_block_rules
+            .retain(|_, (generation, _)| current == Some(*generation));
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn extension_navigation_rule_owner_count(&self) -> usize {
+        self.extension_navigation_block_rules.len()
+    }
+
+    pub fn set_extension_capability_origins(&mut self, scopes: BTreeMap<String, BTreeSet<String>>) {
+        self.extension_capability_origins = scopes;
+    }
+
+    pub(crate) fn check_extension_origin(
+        &self,
+        capability: &str,
+        tab_id: TabId,
+    ) -> Result<(), String> {
+        let page = self
+            .get(tab_id)
+            .ok_or_else(|| format!("unknown tab {}", tab_id.as_u64()))?;
+        let Some(allowed) = self.extension_capability_origins.get(capability) else {
+            return Ok(());
+        };
+        let origin = page
+            .url()
+            .and_then(|url| Url::parse(url).ok())
+            .filter(|url| matches!(url.scheme(), "http" | "https"))
+            .map(|url| url.origin().ascii_serialization());
+        if origin
+            .as_ref()
+            .is_some_and(|origin| allowed.contains(origin))
+        {
+            Ok(())
+        } else {
+            Err(format!("{capability} is not granted for this tab's origin"))
+        }
+    }
+
+    /// Adds a connection-scoped rule for a canonical HTTP(S) navigation URL.
+    /// A navigation snapshots the live rule set when it begins and evaluates
+    /// that snapshot before every redirect hop, but this remains declarative:
+    /// there is no callback, header, or request-body semantics.
+    pub(crate) fn add_extension_navigation_block_rule(
+        &mut self,
+        connection_id: u64,
+        url: String,
+    ) -> Result<(), String> {
+        self.add_extension_navigation_rule(
+            connection_id,
+            ExtensionNavigationBlockRule::ExactUrl(canonical_http_navigation_url(&url)?),
+        )
+    }
+
+    /// Adds a canonical ASCII host rule. It matches that host and its DNS
+    /// subdomains before a navigation or redirect target opens a connection.
+    pub(crate) fn add_extension_navigation_block_host_rule(
+        &mut self,
+        connection_id: u64,
+        host: String,
+    ) -> Result<(), String> {
+        self.add_extension_navigation_rule(
+            connection_id,
+            ExtensionNavigationBlockRule::Host(canonical_navigation_block_host(&host)?),
+        )
+    }
+
+    /// Adds a literal, segment-boundary path prefix under a canonical host.
+    /// The rule shares the same per-connection quota and cleanup as v2/v4.
+    pub(crate) fn add_extension_navigation_block_path_prefix_rule(
+        &mut self,
+        connection_id: u64,
+        host: String,
+        path_prefix: String,
+    ) -> Result<(), String> {
+        self.add_extension_navigation_rule(
+            connection_id,
+            ExtensionNavigationBlockRule::PathPrefix {
+                host: canonical_navigation_block_host(&host)?,
+                path_prefix: canonical_navigation_block_path_prefix(&path_prefix)?,
+            },
+        )
+    }
+
+    /// Rewrites one exact navigation request to a fixed URL on the same
+    /// origin. Only core may register the validated rule, and a conflicting
+    /// source mapping is rejected rather than resolved by hash iteration.
+    pub(crate) fn add_extension_navigation_redirect_rule(
+        &mut self,
+        connection_id: u64,
+        source_url: String,
+        target_url: String,
+    ) -> Result<(), String> {
+        self.prune_stale_extension_navigation_rules();
+        let source_url = canonical_http_navigation_url(&source_url)?;
+        let target_url = canonical_http_navigation_url(&target_url)?;
+        let source = Url::parse(&source_url).expect("a canonical URL must parse");
+        let target = Url::parse(&target_url).expect("a canonical URL must parse");
+        if source.origin() != target.origin() || source_url == target_url {
+            return Err(
+                "navigation redirects must change the URL within one exact origin".to_string(),
+            );
+        }
+        if self
+            .extension_navigation_block_rules
+            .values()
+            .flat_map(|(_, rules)| rules.iter())
+            .any(|rule| {
+                matches!(rule, ExtensionNavigationBlockRule::RedirectExactUrl {
+                source_url: existing_source, target_url: existing_target,
+            } if existing_source == &source_url && existing_target != &target_url)
+            })
+        {
+            return Err("a navigation redirect for this source URL already exists".to_string());
+        }
+        self.add_extension_navigation_rule(
+            connection_id,
+            ExtensionNavigationBlockRule::RedirectExactUrl {
+                source_url,
+                target_url,
+            },
+        )
+    }
+
+    fn add_extension_navigation_rule(
+        &mut self,
+        connection_id: u64,
+        rule: ExtensionNavigationBlockRule,
+    ) -> Result<(), String> {
+        let generation = self
+            .intercept_generation()
+            .ok_or_else(|| "network:intercept is not currently granted".to_string())?;
+        self.prune_stale_extension_navigation_rules();
+        let (stored_generation, rules) = self
+            .extension_navigation_block_rules
+            .entry(connection_id)
+            .or_insert_with(|| (generation, HashSet::new()));
+        if *stored_generation != generation {
+            return Err("network:intercept grant changed while registering a rule".to_string());
+        }
+        if !rules.contains(&rule) && rules.len() >= MAX_EXTENSION_NAVIGATION_RULES_PER_CONNECTION {
+            return Err(format!(
+                "an extension connection may register at most {MAX_EXTENSION_NAVIGATION_RULES_PER_CONNECTION} navigation rules"
+            ));
+        }
+        rules.insert(rule);
+        Ok(())
+    }
+
+    /// Removes every declarative navigation block or rewrite rule owned by one extension
+    /// connection. A disconnect always calls this, so a stale package cannot
+    /// leave navigation policy behind after its host is gone.
+    pub(crate) fn clear_extension_navigation_block_rules(&mut self, connection_id: u64) {
+        self.extension_navigation_block_rules.remove(&connection_id);
+    }
+
+    /// Takes a per-navigation immutable rule set plus its live grant view.
+    /// The background fetch worker receives no `TabManager` reference; the
+    /// session thread remains the sole owner of live tab state.
+    pub(crate) fn extension_navigation_block_rule_snapshot(
+        &self,
+    ) -> ExtensionNavigationRuleSnapshot {
+        ExtensionNavigationRuleSnapshot {
+            rules: self
+                .extension_navigation_block_rules
+                .values()
+                .flat_map(|(generation, rules)| {
+                    rules.iter().cloned().map(|rule| (*generation, rule))
+                })
+                .collect(),
+            allowed_origins: self
+                .extension_capability_origins
+                .get("network:intercept")
+                .cloned(),
+            permission: self.extension_permissions.clone(),
+        }
+    }
+
+    /// Tests the exact canonical initial navigation URL against every live
+    /// connection's declarative block rules. Invalid/non-network URLs are not
+    /// matches; their normal built-in/scheme validation paths still apply.
+    #[cfg(test)]
+    pub(crate) fn is_extension_navigation_blocked(&self, url: &str) -> bool {
+        extension_navigation_rules_block_url(&self.extension_navigation_block_rule_snapshot(), url)
     }
 
     pub fn history_snapshot_mode(&self) -> HistorySnapshotMode {
         self.history_snapshot_mode
     }
 
-    pub fn default_context(&self) -> BrowserContextId {
-        self.default_context
+    pub fn default_tab(&self) -> TabId {
+        self.default_tab
     }
 
     /// Opens a new, blank tab at the window's current size, returning
-    /// its `TabId`. Placed under [`TabManager::default_context`] --
-    /// this is the pre-context-existing entry point every `OpenTab`
-    /// client message still calls, and it must keep resolving exactly
-    /// where it always has.
+    /// its `TabId`.
     pub fn open_tab(&mut self) -> TabId {
-        self.open_tab_in_context(self.default_context)
-            .expect("the default context always exists")
+        self.open_tab_in_window(WindowId::from_u64(1))
+            .expect("the legacy default window must be live")
     }
 
-    /// Opens a new, blank tab under `context`, returning its `TabId` --
-    /// or `None` if `context` doesn't currently exist (closed, or never
-    /// allocated). The automation-service counterpart to
-    /// [`TabManager::open_tab`] for a client that created its own
-    /// context via [`TabManager::create_context`].
-    pub fn open_tab_in_context(&mut self, context: BrowserContextId) -> Option<TabId> {
-        if !self.contexts.contains_key(&context) {
-            return None;
-        }
+    /// Opens a page in a live window using its current display environment.
+    pub fn open_tab_in_window(&mut self, window: WindowId) -> Result<TabId, String> {
+        let owner = self.windows.get(&window).ok_or("Unknown browser window")?;
+        let display = owner.viewport;
+        let native = owner.native;
         let id = TabId(self.next_tab_id);
-        self.next_tab_id += 1;
-        let mut page = Page::new(self.viewport_width, self.viewport_height);
+        let next = self
+            .next_tab_id
+            .checked_add(1)
+            .ok_or("Tab identities exhausted")?;
+        let mut page = Page::new(display.width, display.height);
+        if native {
+            page.configure_display(display);
+        }
+        if let Some(preferences) = self.display_preferences {
+            page.set_display_preferences(preferences);
+        }
         page.set_downloads_source(self.downloads.clone());
-        self.tabs.insert(id, Tab::new(page));
+        page.set_gatekeeper_settings_source(self.gatekeeper_settings.clone());
+        page.set_assistant_panel(Some(self.assistant_panel.clone()));
+        self.tabs.insert(
+            id,
+            Tab {
+                page,
+                document_epoch: 0,
+                back: Vec::new(),
+                forward: Vec::new(),
+                group_id: None,
+                window_id: window,
+            },
+        );
+        self.next_tab_id = next;
         self.order.push(id);
-        self.contexts.get_mut(&context).unwrap().push(id);
-        self.tab_context.insert(id, context);
-        Some(id)
+        self.windows
+            .get_mut(&window)
+            .expect("validated window")
+            .tabs
+            .push(id);
+        Ok(id)
     }
 
-    /// Uses one shared source for current documents and retained snapshots.
+    /// Where every tab's `about:downloads` reads from -- applied to the
+    /// tabs that exist now and to every tab opened later.
     pub fn set_downloads_source(&mut self, source: Arc<DownloadsSource>) {
         for tab in self.tabs.values_mut() {
             tab.page.set_downloads_source(Some(source.clone()));
@@ -344,51 +808,29 @@ impl TabManager {
         self.downloads = Some(source);
     }
 
+    /// The source `about:downloads` reads from, if one was set.
     pub fn downloads_source(&self) -> Option<&Arc<DownloadsSource>> {
         self.downloads.as_ref()
     }
 
-    /// Creates a new, empty [`BrowserContextId`] -- per the plan's
-    /// "`TabManager` gains a `BrowserContextId -> TabId -> Page`
-    /// ownership layer" decision. A fresh context starts with no tabs;
-    /// callers open pages into it with [`TabManager::open_tab_in_context`].
-    pub fn create_context(&mut self) -> BrowserContextId {
-        let id = BrowserContextId(self.next_context_id);
-        self.next_context_id += 1;
-        self.contexts.insert(id, Vec::new());
-        id
-    }
-
-    /// Closes `context` and every tab/page under it, returning `true`
-    /// if it existed. Closing [`TabManager::default_context`] is
-    /// allowed, the same "`core` doesn't force anything to always
-    /// exist" reasoning [`TabManager::close_tab`] already documents for
-    /// the default tab -- its identity still doesn't get reassigned,
-    /// it simply stops resolving to anything.
-    pub fn close_context(&mut self, context: BrowserContextId) -> bool {
-        let Some(tab_ids) = self.contexts.remove(&context) else {
-            return false;
-        };
-        for id in tab_ids {
-            self.tabs.remove(&id);
-            self.order.retain(|&t| t != id);
-            self.tab_context.remove(&id);
+    /// Where every tab's `about:settings` reaches the one real gatekeeper
+    /// service. Applied to current tabs, retained snapshot pages, and tabs
+    /// opened later just like the downloads source.
+    pub fn set_gatekeeper_settings_source(&mut self, source: Arc<GatekeeperSettingsSource>) {
+        for tab in self.tabs.values_mut() {
+            tab.page
+                .set_gatekeeper_settings_source(Some(source.clone()));
+            for entry in tab.back.iter_mut().chain(tab.forward.iter_mut()) {
+                if let Some(page) = entry.snapshot_mut() {
+                    page.set_gatekeeper_settings_source(Some(source.clone()));
+                }
+            }
         }
-        true
+        self.gatekeeper_settings = Some(source);
     }
 
-    /// Which context `tab` belongs to, or `None` if `tab` doesn't
-    /// currently exist.
-    pub fn context_of(&self, tab: TabId) -> Option<BrowserContextId> {
-        self.tab_context.get(&tab).copied()
-    }
-
-    /// Every currently open context's ID. No ordering guarantee beyond
-    /// "some order" -- unlike [`TabManager::ids`], nothing yet consumes
-    /// a context list the way `ListTabs` consumes a tab list, so there
-    /// is no established creation-order contract to keep here yet.
-    pub fn context_ids(&self) -> impl Iterator<Item = BrowserContextId> + '_ {
-        self.contexts.keys().copied()
+    pub fn gatekeeper_settings_source(&self) -> Option<&Arc<GatekeeperSettingsSource>> {
+        self.gatekeeper_settings.as_ref()
     }
 
     /// Closes `id`, returning `true` if it existed. Closing the last
@@ -397,20 +839,26 @@ impl TabManager {
     /// `ChromeCommand`-level chrome policy staying `frontend`'s concern,
     /// not something `core` enforces.
     pub fn close_tab(&mut self, id: TabId) -> bool {
-        let existed = self.tabs.remove(&id).is_some();
-        if existed {
-            self.order.retain(|&t| t != id);
-            if let Some(context) = self.tab_context.remove(&id) {
-                if let Some(tab_ids) = self.contexts.get_mut(&context) {
-                    tab_ids.retain(|&t| t != id);
-                }
-            }
+        let Some(tab) = self.tabs.remove(&id) else {
+            return false;
+        };
+        self.order.retain(|&t| t != id);
+        if let Some(window) = self.windows.get_mut(&tab.window_id) {
+            window.tabs.retain(|&t| t != id);
         }
-        existed
+        true
     }
 
     pub fn get(&self, id: TabId) -> Option<&Page> {
         self.tabs.get(&id).map(|tab| &tab.page)
+    }
+
+    /// Monotonic live-document identity within this tab and core generation.
+    /// Reloading the same URL and restoring a saved history snapshot advance
+    /// it; closing the tab makes it unavailable. Unlike frame generation,
+    /// hover, resize, and other repaints do not change this identity.
+    pub fn document_epoch(&self, id: TabId) -> Option<u64> {
+        self.tabs.get(&id).map(|tab| tab.document_epoch)
     }
 
     pub fn get_mut(&mut self, id: TabId) -> Option<&mut Page> {
@@ -442,7 +890,15 @@ impl TabManager {
             HistoryDirection::Forward => tab.forward.last(),
         }?;
         match entry {
-            HistoryEntry::Reload { url } => Some(HistoryDestination::Reload(url.clone())),
+            HistoryEntry::Reload {
+                url,
+                navigation,
+                was_post: true,
+            } => Some(HistoryDestination::Post {
+                url: url.clone().unwrap_or_default(),
+                navigation: navigation.clone(),
+            }),
+            HistoryEntry::Reload { url, .. } => Some(HistoryDestination::Reload(url.clone())),
             HistoryEntry::Snapshot(_) => Some(HistoryDestination::Snapshot),
         }
     }
@@ -474,14 +930,91 @@ impl TabManager {
         let HistoryEntry::Snapshot(mut next) = target else {
             unreachable!("the checked history entry is a snapshot");
         };
+        // Generations belong to the tab's publication/realm lifetime, not to
+        // the saved page. Restoring older counters would make the frontend
+        // discard the frame and could reuse a previous document identity.
         next.continue_tab_generations_from(&tab.page);
         let current = std::mem::replace(&mut tab.page, *next);
+        tab.document_epoch = tab
+            .document_epoch
+            .checked_add(1)
+            .expect("document identity exhausted; core must fail closed");
         let departure = HistoryEntry::from_page(current, mode);
         match direction {
             HistoryDirection::Back => tab.forward.push(departure),
             HistoryDirection::Forward => tab.back.push(departure),
         }
+        tab.bound_post_history();
         true
+    }
+
+    /// Declares which assistant serves live translation. Called once at
+    /// startup from `blueice-core`'s own flags; without it translation is
+    /// unavailable and [`Self::set_translation_language`] has no effect.
+    pub fn set_translation_endpoint(
+        &mut self,
+        socket: std::path::PathBuf,
+        deadline: std::time::Duration,
+    ) {
+        self.translation_endpoint = Some((socket, deadline));
+        self.assistant_panel.set_available(true);
+    }
+
+    /// The assistant a summarize or organize task talks to: the same startup-fixed
+    /// socket translation uses, `None` when core has no assistant.
+    pub fn assistant_socket(&self) -> Option<std::path::PathBuf> {
+        self.translation_endpoint
+            .as_ref()
+            .map(|(socket, _)| socket.clone())
+    }
+
+    /// The shared results behind every tab's `about:assistant`.
+    pub fn assistant_panel(&self) -> &Arc<AssistantPanel> {
+        &self.assistant_panel
+    }
+
+    /// Re-renders every tab currently showing `about:assistant` from the
+    /// panel's state and returns those tabs, so the caller can send each a
+    /// fresh frame.
+    pub(crate) fn refresh_assistant_panels(&mut self) -> Vec<TabId> {
+        let ids: Vec<TabId> = self.order.clone();
+        ids.into_iter()
+            .filter(|id| {
+                self.tabs
+                    .get_mut(id)
+                    .is_some_and(|tab| tab.page.refresh_assistant_panel())
+            })
+            .collect()
+    }
+
+    /// Whether core was started with an assistant for translation.
+    pub fn translation_available(&self) -> bool {
+        self.translation_endpoint.is_some()
+    }
+
+    /// Sets the target language for later navigations (`None` = off).
+    /// Returns `false`, changing nothing, when translation is unavailable.
+    pub fn set_translation_language(&mut self, language: Option<String>) -> bool {
+        if self.translation_endpoint.is_none() {
+            return false;
+        }
+        self.translation_language = language;
+        true
+    }
+
+    pub fn translation_language(&self) -> Option<&str> {
+        self.translation_language.as_deref()
+    }
+
+    /// The live-translation settings a navigation started now would use:
+    /// `None` unless an assistant is configured *and* a language is chosen.
+    pub fn translation_config(&self) -> Option<crate::assistant_client::AssistantConfig> {
+        let (socket, deadline) = self.translation_endpoint.as_ref()?;
+        Some(crate::assistant_client::AssistantConfig {
+            socket: socket.clone(),
+            target_language: self.translation_language.clone()?,
+            deadline: *deadline,
+        })
     }
 
     /// Applies a trusted built-in navigation as a new session-history entry.
@@ -505,10 +1038,61 @@ impl TabManager {
         clearance: crate::gatekeeper_client::GatekeeperClearance,
         url: &str,
         html: &str,
+        translations: Option<&[String]>,
+        trace: blueice_ipc::extension::NetworkTraceInfo,
     ) {
         let mut next = self.new_history_page(id);
-        next.apply_fetched(clearance, url, html);
+        next.apply_fetched_translated(clearance, url, html, translations);
+        next.set_network_response(trace.response.clone());
+        next.set_network_trace(trace);
         self.replace_current_as_new_navigation(id, next);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn apply_fetched_reload(
+        &mut self,
+        id: TabId,
+        clearance: crate::gatekeeper_client::GatekeeperClearance,
+        url: &str,
+        html: &str,
+        translations: Option<&[String]>,
+        trace: blueice_ipc::extension::NetworkTraceInfo,
+    ) {
+        let mut next = self.new_history_page(id);
+        next.apply_fetched_translated(clearance, url, html, translations);
+        next.set_network_response(trace.response.clone());
+        next.set_network_trace(trace);
+        let tab = self.tabs.get_mut(&id).expect("validated tab");
+        next.continue_tab_generations_from(&tab.page);
+        tab.page = next;
+        tab.document_epoch = tab
+            .document_epoch
+            .checked_add(1)
+            .expect("document identity exhausted");
+    }
+
+    pub(crate) fn remember_navigation(
+        &mut self,
+        id: TabId,
+        navigation: crate::navigation_request::BrowserNavigation,
+    ) {
+        let tab = self.tabs.get_mut(&id).expect("committed tab");
+        tab.page.last_navigation = Some(navigation);
+        tab.bound_post_history();
+    }
+    pub(crate) fn reload_built_in(&mut self, id: TabId, url: &str) -> bool {
+        let mut next = self.new_history_page(id);
+        if !next.load_built_in(url) {
+            return false;
+        }
+        let tab = self.tabs.get_mut(&id).expect("live tab");
+        next.continue_tab_generations_from(&tab.page);
+        tab.page = next;
+        tab.document_epoch = tab
+            .document_epoch
+            .checked_add(1)
+            .expect("document identity exhausted");
+        true
     }
 
     /// Rebuilds an addressed built-in history entry without creating a new
@@ -541,6 +1125,7 @@ impl TabManager {
     /// Commits a cleared, fetched document into the entry selected before the
     /// asynchronous request started. Unlike [`Self::apply_fetched_navigation`]
     /// this moves the history cursor and does not clear the opposite branch.
+    #[allow(clippy::too_many_arguments)] // mirrors `apply_fetched_navigation` plus the history direction
     pub(crate) fn apply_fetched_history_navigation(
         &mut self,
         id: TabId,
@@ -548,9 +1133,13 @@ impl TabManager {
         clearance: crate::gatekeeper_client::GatekeeperClearance,
         url: &str,
         html: &str,
+        translations: Option<&[String]>,
+        trace: blueice_ipc::extension::NetworkTraceInfo,
     ) -> bool {
         let mut next = self.new_history_page(id);
-        next.apply_fetched(clearance, url, html);
+        next.apply_fetched_translated(clearance, url, html, translations);
+        next.set_network_response(trace.response.clone());
+        next.set_network_trace(trace);
         self.replace_current_from_history(id, direction, next)
     }
 
@@ -570,9 +1159,24 @@ impl TabManager {
             .map(Page::next_node_id)
             .max()
             .expect("a live tab always has a current page");
+        let window = self
+            .windows
+            .get(&tab.window_id)
+            .expect("a live tab has a live window");
         let mut page =
-            Page::new_continuing_from(self.viewport_width, self.viewport_height, next_node_id);
+            Page::new_continuing_from(window.viewport.width, window.viewport.height, next_node_id);
+        if let Some(display) = tab.page.display_viewport {
+            page.configure_display(display);
+        }
+        if tab.page.page_zoom != 1.0 {
+            page.set_page_zoom(tab.page.page_zoom);
+        }
+        if let Some(preferences) = tab.page.display_preferences {
+            page.set_display_preferences(preferences);
+        }
         page.set_downloads_source(self.downloads.clone());
+        page.set_gatekeeper_settings_source(self.gatekeeper_settings.clone());
+        page.set_assistant_panel(Some(self.assistant_panel.clone()));
         page
     }
 
@@ -588,8 +1192,13 @@ impl TabManager {
             .expect("callers validate a tab before committing navigation");
         next.continue_tab_generations_from(&tab.page);
         let previous = std::mem::replace(&mut tab.page, next);
+        tab.document_epoch = tab
+            .document_epoch
+            .checked_add(1)
+            .expect("document identity exhausted; core must fail closed");
         tab.back.push(HistoryEntry::from_page(previous, mode));
         tab.forward.clear();
+        tab.bound_post_history();
     }
 
     /// Replaces the live page with an already-loaded history destination. The
@@ -614,11 +1223,16 @@ impl TabManager {
         }
         next.continue_tab_generations_from(&tab.page);
         let current = std::mem::replace(&mut tab.page, next);
+        tab.document_epoch = tab
+            .document_epoch
+            .checked_add(1)
+            .expect("document identity exhausted; core must fail closed");
         let departure = HistoryEntry::from_page(current, mode);
         match direction {
             HistoryDirection::Back => tab.forward.push(departure),
             HistoryDirection::Forward => tab.back.push(departure),
         }
+        tab.bound_post_history();
         true
     }
 
@@ -627,30 +1241,43 @@ impl TabManager {
         self.order.iter().copied()
     }
 
-    /// Updates the one shared window size every future [`Self::
-    /// open_tab`] call starts new tabs at -- called on every `Resize`
-    /// regardless of which tab it's addressed to, since there is one
-    /// physical window's dimensions, not one per tab.
+    /// Updates the legacy default window's size for subsequently opened tabs.
     pub fn set_window_size(&mut self, width: f64, height: f64) {
-        self.viewport_width = width;
-        self.viewport_height = height;
+        if let Some(window) = self.windows.get_mut(&WindowId::from_u64(1)) {
+            window.viewport.width = width;
+            window.viewport.height = height;
+        }
     }
 
-    /// Reflows every live tab to the one physical frontend window's content
-    /// size. There is no active tab in core, so eagerly updating every page is
-    /// the only policy that keeps a newly selected background tab from showing
-    /// a stale viewport. The caller owns frame publication and can tag the
-    /// selected tab's response with its request id.
+    /// Explicit global reflow retained for domain callers. Session Resize
+    /// addresses only the window that owns its target tab.
     pub fn resize_all(&mut self, width: f64, height: f64) {
-        self.set_window_size(width, height);
+        let ids: Vec<_> = self.window_ids().collect();
+        for id in ids {
+            self.resize_window(id, width, height);
+        }
+    }
+
+    pub(crate) fn set_page_zoom(&mut self, id: TabId, zoom: f64) {
+        let tab = self.tabs.get_mut(&id).expect("validated zoom tab");
+        tab.page.set_page_zoom(zoom);
+        for entry in tab.back.iter_mut().chain(tab.forward.iter_mut()) {
+            if let Some(page) = entry.snapshot_mut() {
+                page.set_page_zoom(zoom);
+            }
+        }
+    }
+
+    pub(crate) fn set_display_preferences_all(
+        &mut self,
+        preferences: blueice_ipc::display::DisplayPreferences,
+    ) {
+        self.display_preferences = Some(preferences);
         for tab in self.tabs.values_mut() {
-            tab.page.resize(width, height);
-            // Snapshot entries are restored without a network round trip, so
-            // keep their retained layouts at the one physical window's current
-            // viewport too. URL-only entries have no retained page to resize.
+            tab.page.set_display_preferences(preferences);
             for entry in tab.back.iter_mut().chain(tab.forward.iter_mut()) {
                 if let Some(page) = entry.snapshot_mut() {
-                    page.resize(width, height);
+                    page.set_display_preferences(preferences);
                 }
             }
         }
@@ -660,19 +1287,8 @@ impl TabManager {
     /// wire-facing name/color form lives in `session.rs`; this domain object
     /// simply owns the resulting shared state.
     pub fn create_group(&mut self, name: String, color: String) -> GroupId {
-        let id = GroupId(self.next_group_id);
-        self.next_group_id += 1;
-        self.groups.insert(
-            id,
-            TabGroup {
-                id,
-                name,
-                color,
-                collapsed: false,
-            },
-        );
-        self.group_order.push(id);
-        id
+        self.create_group_in_context(BrowserContextId::from_u64(1), name, color)
+            .expect("default context remains live")
     }
 
     pub fn group(&self, id: GroupId) -> Option<&TabGroup> {
@@ -691,10 +1307,8 @@ impl TabManager {
     /// tab from its group. Callers validate both IDs first, keeping this small
     /// domain API free of protocol-specific error wording.
     pub fn set_tab_group(&mut self, tab_id: TabId, group_id: Option<GroupId>) {
-        self.tabs
-            .get_mut(&tab_id)
-            .expect("caller validates tab before assigning a group")
-            .group_id = group_id;
+        self.assign_tab_group(tab_id, group_id)
+            .expect("caller validates tab, group and context before assignment");
     }
 
     pub fn rename_group(&mut self, id: GroupId, name: String) {
@@ -734,205 +1348,110 @@ impl TabManager {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn new_creates_exactly_one_tab_as_the_default() {
-        let tabs = TabManager::new(320.0, 200.0);
-        assert_eq!(tabs.ids().collect::<Vec<_>>(), vec![tabs.default_tab()]);
-        assert!(tabs.get(tabs.default_tab()).is_some());
+/// Produces the sole representation used in declarative navigation rules.
+/// Fragments never cross HTTP, so they cannot make a different network rule;
+/// credentials are forbidden rather than retained in long-lived core state.
+pub(crate) fn extension_navigation_rules_block_url(
+    snapshot: &ExtensionNavigationRuleSnapshot,
+    url: &str,
+) -> bool {
+    let active_generation = match snapshot.permission.as_ref() {
+        Some(permission) => permission.intercept_generation(),
+        None => Some(0),
+    };
+    let Some(active_generation) = active_generation else {
+        return false;
+    };
+    let Ok(mut parsed) = Url::parse(url) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
     }
-
-    #[test]
-    fn open_tab_returns_a_distinct_id_and_the_tab_becomes_gettable() {
-        let mut tabs = TabManager::new(320.0, 200.0);
-        let new_id = tabs.open_tab();
-        assert_ne!(new_id, tabs.default_tab());
-        assert!(tabs.get(new_id).is_some());
-        assert_eq!(
-            tabs.ids().collect::<Vec<_>>(),
-            vec![tabs.default_tab(), new_id]
-        );
+    if snapshot
+        .allowed_origins
+        .as_ref()
+        .is_some_and(|allowed| !allowed.contains(&parsed.origin().ascii_serialization()))
+    {
+        return false;
     }
-
-    #[test]
-    fn open_tab_never_reuses_an_id_even_after_the_tab_that_had_it_closes() {
-        let mut tabs = TabManager::new(320.0, 200.0);
-        let first = tabs.open_tab();
-        assert!(tabs.close_tab(first));
-        let second = tabs.open_tab();
-        assert_ne!(
-            first, second,
-            "a closed tab's id must never be reissued to an unrelated later tab"
-        );
-    }
-
-    #[test]
-    fn close_tab_on_an_unknown_id_returns_false_and_changes_nothing() {
-        let mut tabs = TabManager::new(320.0, 200.0);
-        assert!(!tabs.close_tab(TabId::from_u64(999_999)));
-        assert_eq!(tabs.ids().count(), 1);
-    }
-
-    #[test]
-    fn close_tab_on_an_already_closed_id_returns_false_the_second_time() {
-        let mut tabs = TabManager::new(320.0, 200.0);
-        let id = tabs.open_tab();
-        assert!(tabs.close_tab(id));
-        assert!(!tabs.close_tab(id));
-    }
-
-    #[test]
-    fn closing_every_tab_including_the_default_is_allowed() {
-        let mut tabs = TabManager::new(320.0, 200.0);
-        let default = tabs.default_tab();
-        assert!(tabs.close_tab(default));
-        assert_eq!(tabs.ids().count(), 0);
-        // The default identity itself doesn't change -- it just no
-        // longer resolves to anything, the same failure mode any other
-        // stale TabId already has.
-        assert_eq!(tabs.default_tab(), default);
-        assert!(tabs.get(default).is_none());
-    }
-
-    #[test]
-    fn get_mut_on_an_unknown_id_is_none_not_a_panic() {
-        let mut tabs = TabManager::new(320.0, 200.0);
-        assert!(tabs.get_mut(TabId::from_u64(999_999)).is_none());
-    }
-
-    #[test]
-    fn a_newly_opened_tab_starts_at_the_current_window_size() {
-        let mut tabs = TabManager::new(320.0, 200.0);
-        tabs.set_window_size(640.0, 480.0);
-        let id = tabs.open_tab();
-        assert_eq!(tabs.get(id).unwrap().viewport_size(), (640.0, 480.0));
-    }
-
-    #[test]
-    fn tab_id_round_trips_through_as_u64_and_from_u64() {
-        let id = TabId::from_u64(42);
-        assert_eq!(TabId::from_u64(id.as_u64()), id);
-    }
-
-    #[test]
-    fn new_places_the_default_tab_under_the_default_context() {
-        let tabs = TabManager::new(320.0, 200.0);
-        assert_eq!(
-            tabs.context_of(tabs.default_tab()),
-            Some(tabs.default_context())
-        );
-        assert_eq!(
-            tabs.context_ids().collect::<Vec<_>>(),
-            vec![tabs.default_context()]
-        );
-    }
-
-    #[test]
-    fn open_tab_without_a_context_argument_still_uses_the_default_context() {
-        // The pre-context-existing entry point every OpenTab client
-        // message still calls (phase-16) must keep resolving exactly
-        // where it always has -- Phase 17's own "retains the current
-        // tab_id behavior" requirement.
-        let mut tabs = TabManager::new(320.0, 200.0);
-        let id = tabs.open_tab();
-        assert_eq!(tabs.context_of(id), Some(tabs.default_context()));
-    }
-
-    #[test]
-    fn create_context_returns_a_distinct_empty_context() {
-        let mut tabs = TabManager::new(320.0, 200.0);
-        let context = tabs.create_context();
-        assert_ne!(context, tabs.default_context());
-        assert_eq!(
-            tabs.context_ids().collect::<std::collections::HashSet<_>>(),
-            [tabs.default_context(), context].into_iter().collect()
-        );
-    }
-
-    #[test]
-    fn open_tab_in_context_places_the_new_tab_under_that_context_only() {
-        let mut tabs = TabManager::new(320.0, 200.0);
-        let context = tabs.create_context();
-        let id = tabs.open_tab_in_context(context).unwrap();
-        assert_eq!(tabs.context_of(id), Some(context));
-        assert_ne!(
-            tabs.context_of(id),
-            tabs.context_of(tabs.default_tab()),
-            "a tab opened in a new context must not resolve to the default context"
-        );
-        assert!(tabs.get(id).is_some());
-    }
-
-    #[test]
-    fn open_tab_in_context_on_an_unknown_context_returns_none_and_creates_no_tab() {
-        let mut tabs = TabManager::new(320.0, 200.0);
-        let before = tabs.ids().collect::<Vec<_>>();
-        assert_eq!(tabs.open_tab_in_context(BrowserContextId(999_999)), None);
-        assert_eq!(tabs.ids().collect::<Vec<_>>(), before);
-    }
-
-    #[test]
-    fn context_ids_are_never_reused_even_after_the_context_closes() {
-        let mut tabs = TabManager::new(320.0, 200.0);
-        let first = tabs.create_context();
-        assert!(tabs.close_context(first));
-        let second = tabs.create_context();
-        assert_ne!(
-            first, second,
-            "a closed context's id must never be reissued to an unrelated later context"
-        );
-    }
-
-    #[test]
-    fn close_context_closes_every_tab_under_it_but_leaves_other_contexts_alone() {
-        let mut tabs = TabManager::new(320.0, 200.0);
-        let context = tabs.create_context();
-        let a = tabs.open_tab_in_context(context).unwrap();
-        let b = tabs.open_tab_in_context(context).unwrap();
-        let default_tab = tabs.default_tab();
-
-        assert!(tabs.close_context(context));
-
-        assert!(tabs.get(a).is_none());
-        assert!(tabs.get(b).is_none());
-        assert!(tabs.context_of(a).is_none());
-        assert!(tabs.context_of(b).is_none());
-        assert!(
-            tabs.get(default_tab).is_some(),
-            "closing one context must not touch a tab under a different context"
-        );
-        assert!(!tabs.context_ids().any(|c| c == context));
-    }
-
-    #[test]
-    fn close_context_on_an_unknown_id_returns_false_and_changes_nothing() {
-        let mut tabs = TabManager::new(320.0, 200.0);
-        let before_tabs = tabs.ids().collect::<Vec<_>>();
-        assert!(!tabs.close_context(BrowserContextId(999_999)));
-        assert_eq!(tabs.ids().collect::<Vec<_>>(), before_tabs);
-    }
-
-    #[test]
-    fn close_tab_removes_it_from_its_contexts_tab_list_without_closing_the_context() {
-        let mut tabs = TabManager::new(320.0, 200.0);
-        let context = tabs.create_context();
-        let id = tabs.open_tab_in_context(context).unwrap();
-
-        assert!(tabs.close_tab(id));
-
-        assert!(tabs.context_of(id).is_none());
-        assert!(
-            tabs.context_ids().any(|c| c == context),
-            "closing a tab must not close the context that still exists (even if now empty)"
-        );
-    }
-
-    #[test]
-    fn context_of_is_none_for_a_tab_id_that_was_never_allocated() {
-        let tabs = TabManager::new(320.0, 200.0);
-        assert_eq!(tabs.context_of(TabId::from_u64(999_999)), None);
-    }
+    let Some(host) = parsed
+        .host_str()
+        .map(|host| host.trim_end_matches('.').to_ascii_lowercase())
+    else {
+        return false;
+    };
+    let has_credentials = !parsed.username().is_empty() || parsed.password().is_some();
+    parsed.set_fragment(None);
+    let canonical_url = parsed.to_string();
+    snapshot
+        .rules
+        .iter()
+        .filter(|(generation, _)| *generation == active_generation)
+        .any(|(_, rule)| match rule {
+            ExtensionNavigationBlockRule::ExactUrl(blocked) => {
+                !has_credentials && blocked == &canonical_url
+            }
+            ExtensionNavigationBlockRule::Host(blocked) => host_matches_block_rule(&host, blocked),
+            ExtensionNavigationBlockRule::PathPrefix {
+                host: blocked,
+                path_prefix,
+            } => {
+                host_matches_block_rule(&host, blocked)
+                    && (parsed.path() == path_prefix
+                        || (path_prefix.ends_with('/') && parsed.path().starts_with(path_prefix))
+                        || parsed
+                            .path()
+                            .strip_prefix(path_prefix)
+                            .is_some_and(|rest| rest.starts_with('/')))
+            }
+            ExtensionNavigationBlockRule::RedirectExactUrl { .. } => false,
+        })
 }
+
+/// The only request-modification effect: one exact same-origin rewrite from
+/// the immutable navigation-start snapshot. A blocked source takes precedence
+/// in the caller, and both source and target receive URL review before any
+/// connection to the target is opened.
+pub(crate) fn extension_navigation_rules_redirect_url(
+    snapshot: &ExtensionNavigationRuleSnapshot,
+    url: &str,
+) -> Option<String> {
+    let active_generation = match snapshot.permission.as_ref() {
+        Some(permission) => permission.intercept_generation(),
+        None => Some(0),
+    }?;
+    let mut parsed = Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return None;
+    }
+    if snapshot
+        .allowed_origins
+        .as_ref()
+        .is_some_and(|allowed| !allowed.contains(&parsed.origin().ascii_serialization()))
+    {
+        return None;
+    }
+    parsed.set_fragment(None);
+    let canonical_url = parsed.to_string();
+    snapshot
+        .rules
+        .iter()
+        .filter(|(generation, _)| *generation == active_generation)
+        .find_map(|(_, rule)| match rule {
+            ExtensionNavigationBlockRule::RedirectExactUrl {
+                source_url,
+                target_url,
+            } if source_url == &canonical_url => Some(target_url.clone()),
+            _ => None,
+        })
+}
+
+mod navigation_rules;
+use navigation_rules::*;
+
+#[cfg(test)]
+mod tests;

@@ -86,7 +86,8 @@ The reference frontend queries history availability for every listed/opened/navi
 
 **Follow-up completion:**
 
-- [ ] `frontend-reference` tab-strip UI
-- [ ] Tab groups (`TabGroup`, `CreateTabGroup`/etc., core-owned session state)
+- [x] `frontend-reference` tab-strip UI: per-tab frame cache, frontend-local selection, graphical strip, page-coordinate offset, and stdin controls
+- [x] Tab groups: core-owned `TabGroup`/`GroupId`, `TabSummary.group_id`, lifecycle IPC, frontend rendering, and MCP tools
+- [x] Background-tab relayout policy: eagerly reflow and frame every live tab for the shared physical viewport
+- [x] Per-tab back/forward history: default URL reloads through gatekeeper/fetch, explicit `HistorySnapshotMode::Snapshot` (`blueice-core --history-snapshots`) for retained displayable `Page`s, `GoBack`/`GoForward`/`GetHistoryState` IPC, frontend controls, MCP tools, and core/session tests proving isolation, fresh reloads, and unavailable-URL snapshot restoration
 - [ ] Add group memory priority/Sleep group, tab Live/Frozen/Hibernated/Dormant lifecycle, durable session catalog, and explicit dormant-tab activation/reload protocol
-- [ ] Revisit background-tab relayout policy once the frontend tab strip makes it observable

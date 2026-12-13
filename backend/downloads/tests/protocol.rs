@@ -1338,19 +1338,34 @@ fn removing_right_after_completion_never_races_the_job_cleanup() {
 #[test]
 fn removing_a_failed_transfer_also_deletes_its_leftover_partial_files() {
     let rig = Rig::with(|c| c.options.max_retries = 1);
-    rig.server.serve("/f.bin", Resource::new(body(MIB)));
+    // The probe only needs response headers. Close every response body before
+    // its first byte, so segment retries fail without racing a live download.
+    rig.server.serve(
+        "/f.bin",
+        Resource {
+            cut_body_after: Some(0),
+            cut_times: usize::MAX,
+            ..Resource::new(body(MIB))
+        },
+    );
     let mut client = rig.client();
     let id = client.start(&rig.url("/f.bin"), None, false).unwrap().id;
-    // Let the probe through, then make every segment request fail.
-    wait_for(&mut client, id, "the probe to have happened", |_| {
-        !rig.server.requests().is_empty()
-    });
-    rig.server
-        .update("/f.bin", |r| r.fail_statuses = vec![503; 500]);
     let failed = wait_state(&mut client, id, TransferState::Failed);
+    assert_eq!(failed.total_bytes, Some(MIB as u64));
+    assert_eq!(failed.completed_bytes, 0);
+    assert!(rig
+        .server
+        .requests()
+        .iter()
+        .any(|request| { request.status == 206 && request.range.as_deref() != Some("bytes=0-0") }));
     let dest = PathBuf::from(&failed.dest_path);
+    assert!(part_path(&dest).exists() && sidecar_path(&dest).exists());
+    assert!(!dest.exists());
     client.remove(id).unwrap();
+    assert_eq!(remote_code(client.get(id)), ErrorCode::NotFound);
+    assert!(client.list(None).unwrap().is_empty());
     assert!(!part_path(&dest).exists() && !sidecar_path(&dest).exists());
+    assert!(!dest.exists());
 }
 
 #[test]
@@ -1572,6 +1587,190 @@ fn a_subscriber_that_never_reads_cannot_stall_other_clients() {
 // ---- restarts and shutdown ----------------------------------------------
 
 #[test]
+fn opening_an_existing_download_folder_preserves_its_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let gate = FakeGatekeeper::clear_all();
+    let download_dir = TempDir::new();
+    let data_dir = TempDir::new();
+    std::fs::set_permissions(download_dir.path(), std::fs::Permissions::from_mode(0o750)).unwrap();
+    let manager = TransferManager::open(config_for(&download_dir, &data_dir, &gate)).unwrap();
+    assert_eq!(
+        std::fs::metadata(download_dir.path())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o750,
+        "selecting an existing user folder must not chmod it"
+    );
+    manager.shutdown();
+}
+
+#[test]
+fn opening_a_new_download_folder_creates_it_with_private_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let gate = FakeGatekeeper::clear_all();
+    let parent = TempDir::new();
+    let data_dir = TempDir::new();
+    let download_dir = parent.join("new/downloads");
+    let manager = TransferManager::open(ManagerConfig::new(
+        &download_dir,
+        data_dir.path(),
+        &gate.socket,
+    ))
+    .unwrap();
+    assert_eq!(
+        std::fs::metadata(&download_dir)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    manager.shutdown();
+}
+
+#[test]
+fn a_folder_change_keeps_completed_paused_and_unassigned_transfers_in_their_original_folder() {
+    let gate = FakeGatekeeper::clear_all();
+    let old_dir = TempDir::new();
+    let new_dir = TempDir::new();
+    let data_dir = TempDir::new();
+    let server = TestServer::start();
+    server.serve("/done.bin", Resource::new(body(1_000)));
+    server.serve("/big.bin", slow(2 * MIB));
+    server.serve("/queued.bin", Resource::new(body(2_000)));
+    let mut config = config_for(&old_dir, &data_dir, &gate);
+    config.max_concurrent = 1;
+    let first = TransferManager::open(config).unwrap();
+    let done = first
+        .start(&server.url("/done.bin"), None, false)
+        .unwrap()
+        .id;
+    wait_until(|| first.get(done).unwrap().state == TransferState::Completed);
+    let done_path = first.get(done).unwrap().dest_path;
+    let big = first
+        .start(&server.url("/big.bin"), None, false)
+        .unwrap()
+        .id;
+    wait_until(|| first.get(big).unwrap().completed_bytes > 64 * KIB as u64);
+    let big_path = first.get(big).unwrap().dest_path;
+    let queued = first
+        .start(&server.url("/queued.bin"), None, false)
+        .unwrap()
+        .id;
+    assert!(first.get(queued).unwrap().dest_path.is_empty());
+    first.shutdown();
+    drop(first);
+
+    let mut config = config_for(&new_dir, &data_dir, &gate);
+    config.previous_download_dirs = vec![old_dir.path().to_path_buf()];
+    let second = TransferManager::open(config).unwrap();
+    assert_eq!(second.get(done).unwrap().dest_path, done_path);
+    assert_eq!(second.get(done).unwrap().state, TransferState::Completed);
+    assert_eq!(second.get(big).unwrap().dest_path, big_path);
+    assert_eq!(second.get(big).unwrap().state, TransferState::Paused);
+    assert_eq!(second.get(queued).unwrap().state, TransferState::Paused);
+    assert!(
+        second.is_idle(),
+        "changing folders never auto-resumes history"
+    );
+    second.resume(queued).unwrap();
+    wait_until(|| second.get(queued).unwrap().state == TransferState::Completed);
+    assert_eq!(
+        PathBuf::from(second.get(queued).unwrap().dest_path),
+        std::fs::canonicalize(old_dir.path())
+            .unwrap()
+            .join("queued.bin")
+    );
+    second.resume(big).unwrap();
+    wait_until(|| second.get(big).unwrap().state == TransferState::Completed);
+    assert_eq!(std::fs::read(&big_path).unwrap(), body(2 * MIB));
+    let new = second
+        .start(&server.url("/done.bin"), None, false)
+        .unwrap()
+        .id;
+    assert!(new > queued);
+    wait_until(|| second.get(new).unwrap().state == TransferState::Completed);
+    assert_eq!(
+        PathBuf::from(second.get(new).unwrap().dest_path),
+        std::fs::canonicalize(new_dir.path())
+            .unwrap()
+            .join("done.bin")
+    );
+    assert_eq!(std::fs::read(&done_path).unwrap(), body(1_000));
+    second.shutdown();
+}
+
+#[test]
+fn a_stored_root_is_not_authorization_to_resume_outside_the_configured_folders() {
+    let gate = FakeGatekeeper::clear_all();
+    let old_dir = TempDir::new();
+    let new_dir = TempDir::new();
+    let data_dir = TempDir::new();
+    let server = TestServer::start();
+    server.serve("/done.bin", Resource::new(body(1_000)));
+    server.serve("/big.bin", slow(2 * MIB));
+    let first = TransferManager::open(config_for(&old_dir, &data_dir, &gate)).unwrap();
+    let completed = first
+        .start(&server.url("/done.bin"), None, false)
+        .unwrap()
+        .id;
+    wait_until(|| first.get(completed).unwrap().state == TransferState::Completed);
+    let id = first
+        .start(&server.url("/big.bin"), None, false)
+        .unwrap()
+        .id;
+    wait_until(|| first.get(id).unwrap().completed_bytes > 64 * KIB as u64);
+    first.shutdown();
+    drop(first);
+    let catalog = data_dir.join("transfers.json");
+    let before = std::fs::read(&catalog).unwrap();
+    let refusal = TransferManager::open(config_for(&new_dir, &data_dir, &gate))
+        .err()
+        .expect("an unapproved original folder must refuse startup");
+    assert_eq!(refusal.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(
+        std::fs::read(&catalog).unwrap(),
+        before,
+        "refusal preserves every history field"
+    );
+    assert!(
+        !new_dir.join("big.bin").exists(),
+        "refusal must not redirect an old transfer"
+    );
+    let mut config = config_for(&new_dir, &data_dir, &gate);
+    config.previous_download_dirs = vec![old_dir.path().to_path_buf()];
+    let approved = TransferManager::open(config).unwrap();
+    assert_eq!(
+        approved.get(completed).unwrap().state,
+        TransferState::Completed
+    );
+    assert_eq!(approved.get(id).unwrap().state, TransferState::Paused);
+    assert_eq!(
+        std::fs::read(approved.get(completed).unwrap().dest_path).unwrap(),
+        body(1_000)
+    );
+    approved.shutdown();
+}
+
+#[test]
+fn an_unavailable_historical_folder_refuses_startup_without_rewriting_the_catalog() {
+    let gate = FakeGatekeeper::clear_all();
+    let download_dir = TempDir::new();
+    let data_dir = TempDir::new();
+    let catalog = data_dir.join("transfers.json");
+    let bytes = br#"{"version":1,"next_id":1,"transfers":[]}"#;
+    std::fs::write(&catalog, bytes).unwrap();
+    let mut config = config_for(&download_dir, &data_dir, &gate);
+    config.previous_download_dirs = vec![download_dir.join("missing")];
+    assert!(TransferManager::open(config).is_err());
+    assert_eq!(std::fs::read(catalog).unwrap(), bytes);
+}
+
+#[test]
 fn a_new_process_sees_history_and_finds_interrupted_transfers_paused_never_auto_started() {
     let gate = FakeGatekeeper::clear_all();
     let download_dir = TempDir::new();
@@ -1585,11 +1784,14 @@ fn a_new_process_sees_history_and_finds_interrupted_transfers_paused_never_auto_
         .start(&server.url("/done.bin"), None, false)
         .unwrap()
         .id;
+    // Establish completed history before starting the transfer to interrupt.
+    // OS download metadata can delay completion after all bytes were fetched;
+    // waiting for a different transfer must not race the intended interruption.
+    wait_until(|| first.get(done).unwrap().state == TransferState::Completed);
     let big = first
         .start(&server.url("/big.bin"), None, false)
         .unwrap()
         .id;
-    wait_until(|| first.get(done).unwrap().state == TransferState::Completed);
     wait_until(|| {
         first
             .get(big)
@@ -1620,7 +1822,14 @@ fn a_new_process_sees_history_and_finds_interrupted_transfers_paused_never_auto_
         "opening persisted history leaves the interrupted transfer paused with no job to restart it"
     );
 
-    second.resume(big).unwrap();
+    let resumed = second.resume(big).unwrap();
+    assert!(
+        resumed.generation
+            > interrupted
+                .generation
+                .max(second.get(done).unwrap().generation),
+        "restarting must not rewind generations used by live clients"
+    );
     wait_until(|| second.get(big).unwrap().state == TransferState::Completed);
     assert_eq!(
         std::fs::read(second.get(big).unwrap().dest_path).unwrap(),
@@ -1792,4 +2001,303 @@ fn wait_until(mut condition: impl FnMut() -> bool) {
         assert!(Instant::now() < deadline, "timed out");
         thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+fn credential_target_resolution_is_owned_metadata_only_and_does_not_start_a_transfer() {
+    let rig = Rig::new();
+    let mut raw = UnixStream::connect(rig.socket()).unwrap();
+    write_downloads_request(
+        &mut raw,
+        Some(1),
+        &DownloadsRequest::Hello {
+            protocol_version: DOWNLOADS_PROTOCOL_VERSION,
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        read_downloads_reply(&mut raw).unwrap().1,
+        DownloadsReply::Hello { .. }
+    ));
+    write_downloads_request(
+        &mut raw,
+        Some(2),
+        &DownloadsRequest::ResolveCredentialTarget {
+            url: "sftp://a%2Bb%40c@[::1]:2222".into(),
+        },
+    )
+    .unwrap();
+    let (id, reply) = read_downloads_reply(&mut raw).unwrap();
+    assert_eq!(id, Some(2));
+    assert_eq!(
+        reply,
+        DownloadsReply::CredentialTarget {
+            scheme: "sftp".into(),
+            host: "[::1]".into(),
+            port: 2222,
+            username: "a+b@c".into()
+        }
+    );
+    let rejected = DownloadsRequest::ResolveCredentialTarget {
+        url: "ftps://alice:credential-marker@host/file".into(),
+    };
+    assert!(!format!("{rejected:?}").contains("credential-marker"));
+    write_downloads_request(&mut raw, Some(3), &rejected).unwrap();
+    let (id, reply) = read_downloads_reply(&mut raw).unwrap();
+    assert_eq!(id, Some(3));
+    assert!(matches!(
+        reply,
+        DownloadsReply::Error {
+            code: ErrorCode::InvalidRequest,
+            ..
+        }
+    ));
+    assert!(!format!("{reply:?}").contains("credential-marker"));
+    assert!(rig.manager.list(None).is_empty());
+}
+
+fn original_response_input(rig: &Rig, total: Option<u64>) -> (UnixStream, u64) {
+    use blueice_ipc::downloads::ResponseDownload;
+    let mut input = UnixStream::connect(rig.socket()).unwrap();
+    input
+        .set_read_timeout(Some(Duration::from_secs(4)))
+        .unwrap();
+    write_downloads_request(
+        &mut input,
+        Some(1),
+        &DownloadsRequest::Hello {
+            protocol_version: 1,
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        read_downloads_reply(&mut input).unwrap(),
+        (
+            Some(1),
+            DownloadsReply::Hello {
+                protocol_version: 1
+            }
+        )
+    ));
+    write_downloads_request(
+        &mut input,
+        Some(2),
+        &DownloadsRequest::StartResponse {
+            response: ResponseDownload {
+                url: rig.url("/one-shot"),
+                status: 201,
+                content_type: Some("application/octet-stream".into()),
+                content_disposition: Some("attachment; filename=original.bin".into()),
+                total_bytes: total,
+            },
+        },
+    )
+    .unwrap();
+    let (request, reply) = read_downloads_reply(&mut input).unwrap();
+    assert_eq!(request, Some(2));
+    let DownloadsReply::Started(info) = reply else {
+        panic!("expected original-response handoff: {reply:?}")
+    };
+    (input, info.id)
+}
+
+#[test]
+fn original_response_publishes_exact_binary_bytes_without_any_http_request() {
+    use blueice_ipc::downloads::write_response_chunk;
+    let rig = Rig::new();
+    let bytes = [0xff, 0, 0x80, 0xfe, 42];
+    let (mut input, id) = original_response_input(&rig, Some(bytes.len() as u64));
+    write_response_chunk(&mut input, &bytes[..2]).unwrap();
+    write_response_chunk(&mut input, &bytes[2..]).unwrap();
+    write_response_chunk(&mut input, &[]).unwrap();
+    let info = wait_state(&mut rig.client(), id, TransferState::Completed);
+    assert_eq!(info.completed_bytes, bytes.len() as u64);
+    assert_eq!(std::fs::read(&info.dest_path).unwrap(), bytes);
+    assert!(
+        rig.server.requests().is_empty(),
+        "an original response must never be probed or refetched"
+    );
+    assert_eq!(
+        rig.gate.requests().len(),
+        2,
+        "URL and file review still apply"
+    );
+    assert!(!part_path(std::path::Path::new(&info.dest_path)).exists());
+}
+
+#[test]
+fn original_response_disconnect_never_publishes_unknown_length_bytes() {
+    use blueice_ipc::downloads::write_response_chunk;
+    let rig = Rig::new();
+    let (mut input, id) = original_response_input(&rig, None);
+    write_response_chunk(&mut input, b"incomplete").unwrap();
+    drop(input);
+    let info = wait_state(&mut rig.client(), id, TransferState::Failed);
+    assert!(!std::path::Path::new(&info.dest_path).exists());
+    assert!(!part_path(std::path::Path::new(&info.dest_path)).exists());
+    assert!(rig.server.requests().is_empty());
+}
+
+#[test]
+fn original_response_cancel_releases_a_stalled_body_without_publication() {
+    let rig = Rig::new();
+    let (_input, id) = original_response_input(&rig, None);
+    let mut client = rig.client();
+    wait_state(&mut client, id, TransferState::Active);
+    let start = Instant::now();
+    let info = client.cancel(id).unwrap();
+    assert_eq!(info.state, TransferState::Cancelled);
+    assert!(start.elapsed() < Duration::from_secs(3));
+    assert!(!std::path::Path::new(&info.dest_path).exists());
+    assert!(!part_path(std::path::Path::new(&info.dest_path)).exists());
+    assert!(rig.server.requests().is_empty());
+}
+
+#[test]
+fn original_response_download_policy_refusal_never_creates_or_publishes_a_file() {
+    use blueice_ipc::gatekeeper::GatekeeperRequest;
+    let gate = FakeGatekeeper::start(|request| match request {
+        GatekeeperRequest::CheckDownload { .. } => GateReply::Reject {
+            reason: "test file refusal".into(),
+            category: "test-policy".into(),
+        },
+        _ => GateReply::Clear,
+    });
+    let rig = Rig::with_gate(gate, |_| {});
+    let (_input, id) = original_response_input(&rig, Some(5));
+    let info = wait_state(&mut rig.client(), id, TransferState::Blocked);
+    assert_eq!(info.blocked.unwrap().category, "test-policy");
+    assert!(!std::path::Path::new(&info.dest_path).exists());
+    assert!(!part_path(std::path::Path::new(&info.dest_path)).exists());
+    assert!(rig.server.requests().is_empty());
+    assert!(rig.manager.resume(id).is_err());
+}
+
+#[test]
+fn original_response_length_mismatch_never_publishes_partial_or_extra_bytes() {
+    use blueice_ipc::downloads::write_response_chunk;
+    for (total, bytes) in [
+        (5, b"short".as_slice().get(..2).unwrap()),
+        (1, b"extra".as_slice()),
+    ] {
+        let rig = Rig::new();
+        let (mut input, id) = original_response_input(&rig, Some(total));
+        write_response_chunk(&mut input, bytes).unwrap();
+        write_response_chunk(&mut input, &[]).unwrap();
+        let info = wait_state(&mut rig.client(), id, TransferState::Failed);
+        assert!(!std::path::Path::new(&info.dest_path).exists());
+        assert!(!part_path(std::path::Path::new(&info.dest_path)).exists());
+        assert!(rig.manager.resume(id).is_err());
+        assert!(rig.server.requests().is_empty());
+    }
+}
+
+#[test]
+fn original_response_known_and_streamed_sizes_obey_the_limit_without_replay() {
+    use blueice_ipc::downloads::write_response_chunk;
+    for total in [Some(5), None] {
+        let rig = Rig::with(|config| config.options.max_total_bytes = Some(4));
+        let (mut input, id) = original_response_input(&rig, total);
+        if total.is_none() {
+            write_response_chunk(&mut input, b"large").unwrap();
+            write_response_chunk(&mut input, &[]).unwrap();
+        }
+        let info = wait_state(&mut rig.client(), id, TransferState::Failed);
+        assert!(info.last_error.unwrap().contains("limit"));
+        assert!(!std::path::Path::new(&info.dest_path).exists());
+        assert!(!part_path(std::path::Path::new(&info.dest_path)).exists());
+        assert!(rig.server.requests().is_empty());
+    }
+}
+
+#[test]
+fn original_response_interrupted_record_restarts_failed_without_resume_or_partial_file() {
+    let rig = Rig::new();
+    let (_input, id) = original_response_input(&rig, None);
+    let info = wait_state(&mut rig.client(), id, TransferState::Active);
+    assert!(
+        rig.manager.pause(id).is_err(),
+        "one-shot original requests cannot be paused"
+    );
+    rig.manager.shutdown();
+    let catalog = rig.data_dir.join("transfers.json");
+    let mut stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&catalog).unwrap()).unwrap();
+    let entry = stored["transfers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|entry| entry["info"]["id"] == id)
+        .unwrap();
+    assert_eq!(entry["info"]["original_response"], true);
+    entry["info"]["state"] = "active".into();
+    entry["info"]["last_error"] = serde_json::Value::Null;
+    std::fs::write(&catalog, serde_json::to_vec(&stored).unwrap()).unwrap();
+    std::fs::write(
+        part_path(std::path::Path::new(&info.dest_path)),
+        b"interrupted original bytes",
+    )
+    .unwrap();
+    let reopened = TransferManager::open(ManagerConfig::new(
+        rig.download_dir.path(),
+        rig.data_dir.path(),
+        &rig.gate.socket,
+    ))
+    .unwrap();
+    let restored = reopened.get(id).unwrap();
+    let resume = reopened.resume(id);
+    reopened.shutdown();
+    assert_eq!(restored.state, TransferState::Failed);
+    assert!(resume.is_err());
+    assert!(!part_path(std::path::Path::new(&info.dest_path)).exists());
+    assert!(rig.server.requests().is_empty());
+}
+
+#[test]
+fn original_response_queued_cancel_closes_its_owned_input() {
+    use std::io::Read;
+    let rig = Rig::with(|config| config.max_concurrent = 1);
+    let (_active_input, active) = original_response_input(&rig, None);
+    let mut client = rig.client();
+    wait_state(&mut client, active, TransferState::Active);
+    let (mut queued_input, queued) = original_response_input(&rig, None);
+    wait_state(&mut client, queued, TransferState::Queued);
+    queued_input
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    let cancelled = client.cancel(queued).unwrap();
+    let closed = queued_input.read(&mut [0]);
+    client.cancel(active).unwrap();
+    assert_eq!(cancelled.state, TransferState::Cancelled);
+    assert_eq!(
+        closed.unwrap(),
+        0,
+        "queued cancellation must retire the original response connection"
+    );
+    assert!(rig.server.requests().is_empty());
+}
+
+#[test]
+fn original_response_shutdown_closes_queued_input_and_cannot_resume() {
+    use std::io::Read;
+    let rig = Rig::with(|config| config.max_concurrent = 1);
+    let (_active_input, active) = original_response_input(&rig, None);
+    let mut client = rig.client();
+    wait_state(&mut client, active, TransferState::Active);
+    let (mut queued_input, queued) = original_response_input(&rig, None);
+    wait_state(&mut client, queued, TransferState::Queued);
+    queued_input
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    rig.manager.shutdown();
+    let closed = queued_input.read(&mut [0]);
+    let interrupted = rig.manager.get(queued).unwrap();
+    assert_eq!(interrupted.state, TransferState::Failed);
+    assert!(rig.manager.resume(queued).is_err());
+    assert_eq!(
+        closed.unwrap(),
+        0,
+        "shutdown must retire queued original response connections"
+    );
+    assert!(rig.server.requests().is_empty());
 }

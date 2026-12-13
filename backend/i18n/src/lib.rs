@@ -42,12 +42,20 @@ pub const SUPPORTED_LOCALES: &[&str] = &["en", "zh-TW"];
 
 fn resource_text(locale: &str, namespace: &str) -> Option<&'static str> {
     match (locale, namespace) {
+        ("en", "assistant") => Some(include_str!("../locales/en/assistant.ftl")),
         ("en", "credits") => Some(include_str!("../locales/en/credits.ftl")),
         ("en", "downloads") => Some(include_str!("../locales/en/downloads.ftl")),
         ("en", "frontend") => Some(include_str!("../locales/en/frontend.ftl")),
+        ("en", "gatekeeper-settings") => {
+            Some(include_str!("../locales/en/gatekeeper-settings.ftl"))
+        }
+        ("zh-TW", "assistant") => Some(include_str!("../locales/zh-TW/assistant.ftl")),
         ("zh-TW", "credits") => Some(include_str!("../locales/zh-TW/credits.ftl")),
         ("zh-TW", "downloads") => Some(include_str!("../locales/zh-TW/downloads.ftl")),
         ("zh-TW", "frontend") => Some(include_str!("../locales/zh-TW/frontend.ftl")),
+        ("zh-TW", "gatekeeper-settings") => {
+            Some(include_str!("../locales/zh-TW/gatekeeper-settings.ftl"))
+        }
         // Test-only fixtures for the two defensive panics in
         // `bundle_for` below, which no real bundled `.ftl` file should
         // ever trigger -- these exist purely so those panics are
@@ -227,6 +235,76 @@ mod tests {
         "note-resume-unsafe",
         "segments-heading",
     ];
+    /// The `about:assistant` page (`phase-7-local-ai/PLAN.md`).
+    const ASSISTANT_KEYS: &[&str] = &[
+        "assistant-title",
+        "assistant-empty",
+        "assistant-unavailable",
+        "assistant-note",
+        "kind-summary",
+        "kind-organized",
+        "label-source",
+        "label-request",
+        "label-failed",
+        "settings-heading",
+        "settings-none",
+        "settings-missing",
+        "settings-invalid",
+        "settings-file",
+        "settings-apply",
+        "settings-backend",
+        "backend-none",
+        "backend-loopback",
+        "backend-candle",
+        "backend-both",
+        "settings-loopback",
+        "settings-candle-model",
+        "settings-candle-tokenizer",
+        "settings-candle-context",
+        "settings-idle",
+        "settings-memory",
+        "settings-memory-none",
+        "settings-nice",
+    ];
+    const GATEKEEPER_SETTINGS_KEYS: &[&str] = &[
+        "title",
+        "intro",
+        "ruleset-version",
+        "model-review",
+        "model-active",
+        "model-inactive",
+        "baseline-rules-heading",
+        "workflow-heading",
+        "category",
+        "conditions",
+        "trigger",
+        "custom-blocklist-heading",
+        "mandatory",
+        "adjustable",
+        "add-host-label",
+        "add-host-button",
+        "remove-host-button",
+        "custom-blocklist-empty",
+        "custom-phrases-heading",
+        "add-phrase-label",
+        "add-phrase-button",
+        "remove-phrase-button",
+        "custom-phrases-empty",
+        "custom-extensions-heading",
+        "add-extension-label",
+        "add-extension-button",
+        "remove-extension-button",
+        "custom-extensions-empty",
+        "custom-popup-phrases-heading",
+        "add-popup-phrase-label",
+        "add-popup-phrase-button",
+        "remove-popup-phrase-button",
+        "custom-popup-phrases-empty",
+        "locked-note",
+        "unavailable",
+        "saved",
+        "invalid",
+    ];
 
     #[test]
     fn every_supported_locale_defines_every_key_the_default_locale_does() {
@@ -238,6 +316,8 @@ mod tests {
             ("credits", CREDITS_KEYS),
             ("frontend", FRONTEND_KEYS),
             ("downloads", DOWNLOADS_KEYS),
+            ("assistant", ASSISTANT_KEYS),
+            ("gatekeeper-settings", GATEKEEPER_SETTINGS_KEYS),
         ] {
             for locale in SUPPORTED_LOCALES {
                 let bundle = bundle_for(locale, namespace)

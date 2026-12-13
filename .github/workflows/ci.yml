@@ -224,10 +224,18 @@ jobs:
         run: >-
           cargo test -p blueice-bluejs --test node_differential
           intl_locale_data_matrix_matches_node -- --ignored
+      - name: Phase 6 human-evidence verifier
+        run: python3 -m unittest discover -s development/browser_core/phase-6-ai-agent-integration-demo -p test_verify_human_evidence.py
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Rustfmt
         run: cargo fmt --all -- --check
+      # The in-process `candle` backend is behind a cargo feature that no
+      # default build enables, so it is built, linted, and tested explicitly.
+      - name: candle backend (feature build)
+        run: |
+          cargo clippy -p blueice-ai-assistant --features candle --all-targets -- -D warnings
+          cargo test -p blueice-ai-assistant --features candle
 
   coverage:
     name: Coverage
@@ -281,7 +289,7 @@ jobs:
         run: |
           set -o pipefail
           cargo llvm-cov --workspace \
-            --ignore-filename-regex 'extension/src/main\.rs$|frontend-reference/src/main\.rs$|mcp-server/src/main\.rs$|mcp-server/src/server\.rs$' \
+            --ignore-filename-regex 'extension/src/main\.rs$|frontend-reference/src/main\.rs$|mcp-server/src/main\.rs$|mcp-server/src/server\.rs$|ai-assistant/src/bin/blueice-ai-assistant\.rs$' \
             --failure-mode all \
             --fail-under-lines 90 \
             --summary-only \

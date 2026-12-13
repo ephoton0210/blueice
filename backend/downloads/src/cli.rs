@@ -15,21 +15,23 @@ use blueice_ipc::local_socket::{bind_private_listener, ensure_private_socket_dir
 use std::io::{self, Read};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-pub const USAGE: &str = "usage: blueice-downloads [--socket PATH] [--download-dir DIR] [--data-dir DIR] [--gatekeeper-socket PATH] [--max-concurrent N] [--sftp-known-hosts PATH] [--sftp-private-key PATH]";
+pub const USAGE: &str = "usage: blueice-downloads [--socket PATH] [--download-dir DIR] [--previous-download-dir DIR] [--data-dir DIR] [--gatekeeper-socket PATH] [--max-concurrent N] [--sftp-known-hosts PATH] [--sftp-private-key PATH] [--exit-on-stdin-eof]";
 pub const CREDENTIAL_USAGE: &str = "usage: blueice-downloads credential set <sftp-password|sftp-key-passphrase|ftps-password> --host HOST --username USER [--port PORT] [--socket PATH] --secret-stdin";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Args {
     pub socket: PathBuf,
     pub download_dir: PathBuf,
+    pub previous_download_dirs: Vec<PathBuf>,
     pub data_dir: PathBuf,
     pub gatekeeper_socket: PathBuf,
     pub max_concurrent: usize,
     pub sftp_known_hosts: Option<PathBuf>,
     pub sftp_private_key: Option<PathBuf>,
+    pub exit_on_stdin_eof: bool,
 }
 
 /// A credential write deliberately kept outside the MCP tool surface. The
@@ -56,11 +58,13 @@ impl Default for Args {
         Args {
             socket: default_downloads_socket_path(),
             download_dir: default_download_dir(),
+            previous_download_dirs: Vec::new(),
             data_dir: default_data_dir(),
             gatekeeper_socket: default_gatekeeper_socket_path(),
             max_concurrent: 3,
             sftp_known_hosts: None,
             sftp_private_key: None,
+            exit_on_stdin_eof: false,
         }
     }
 }
@@ -77,8 +81,16 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String
                 .ok_or_else(|| format!("{name} needs a value\n{USAGE}"))
         };
         match flag.as_str() {
+            "--exit-on-stdin-eof" => parsed.exit_on_stdin_eof = true,
             "--socket" => parsed.socket = PathBuf::from(value("--socket")?),
             "--download-dir" => parsed.download_dir = PathBuf::from(value("--download-dir")?),
+            "--previous-download-dir" => {
+                let directory = PathBuf::from(value("--previous-download-dir")?);
+                if parsed.previous_download_dirs.len() == 32 {
+                    return Err("at most 32 historical download folders are supported".into());
+                }
+                parsed.previous_download_dirs.push(directory);
+            }
             "--data-dir" => parsed.data_dir = PathBuf::from(value("--data-dir")?),
             "--gatekeeper-socket" => {
                 parsed.gatekeeper_socket = PathBuf::from(value("--gatekeeper-socket")?)
@@ -243,11 +255,29 @@ pub fn run(args: Args) -> io::Result<()> {
     let mut config =
         ManagerConfig::new(&args.download_dir, &args.data_dir, &args.gatekeeper_socket);
     config.max_concurrent = args.max_concurrent;
+    config.previous_download_dirs = args.previous_download_dirs;
     config.options.sftp_known_hosts = args.sftp_known_hosts;
     config.options.sftp_private_key = args.sftp_private_key;
     let manager = TransferManager::open(config)?;
 
-    serve(listener, manager.clone(), Arc::new(AtomicBool::new(false)));
+    let stop = Arc::new(AtomicBool::new(false));
+    if args.exit_on_stdin_eof {
+        let owner_stop = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            let mut buffer = [0u8; 256];
+            let mut input = io::stdin().lock();
+            loop {
+                match input.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+            owner_stop.store(true, Ordering::SeqCst);
+        });
+    }
+    serve(listener, manager.clone(), stop);
 
     manager.shutdown();
     let _ = std::fs::remove_file(&args.socket);
@@ -294,11 +324,13 @@ mod tests {
             Args {
                 socket: "/s".into(),
                 download_dir: "/d".into(),
+                previous_download_dirs: Vec::new(),
                 data_dir: "/data".into(),
                 gatekeeper_socket: "/g".into(),
                 max_concurrent: 5,
                 sftp_known_hosts: None,
-                sftp_private_key: None
+                sftp_private_key: None,
+                exit_on_stdin_eof: false,
             }
         );
     }
@@ -311,6 +343,25 @@ mod tests {
                 .sftp_known_hosts,
             Some(PathBuf::from("/keys/known_hosts"))
         );
+    }
+
+    #[test]
+    fn historical_download_folders_require_explicit_bounded_startup_arguments() {
+        assert_eq!(
+            parse(&[
+                "--previous-download-dir",
+                "/old",
+                "--previous-download-dir",
+                "/older"
+            ])
+            .unwrap()
+            .previous_download_dirs,
+            vec![PathBuf::from("/old"), PathBuf::from("/older")]
+        );
+        assert!(parse(&["--previous-download-dir"]).is_err());
+        let args =
+            (0..33).flat_map(|_| ["--previous-download-dir".to_string(), "/old".to_string()]);
+        assert!(parse_args(args).unwrap_err().contains("at most 32"));
     }
 
     #[test]

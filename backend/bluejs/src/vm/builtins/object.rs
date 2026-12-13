@@ -412,6 +412,9 @@ impl Vm {
         &mut self,
         object: ObjectId,
     ) -> Result<bool, RuntimeError> {
+        if self.heap.drag_index_count(object)?.is_some() {
+            return Ok(false);
+        }
         if self.heap.proxy(object)?.is_some() {
             return self.proxy_prevent_extensions(object);
         }
