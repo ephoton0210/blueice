@@ -11,6 +11,7 @@
 mod ai_snapshot;
 pub mod assistant_client;
 pub mod assistant_page;
+pub mod automation_service;
 pub mod compiler_ipc;
 pub mod compiler_service;
 pub mod credits;

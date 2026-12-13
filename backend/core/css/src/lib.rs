@@ -21,6 +21,11 @@
 //! - [`cascade`] -- combine one or more stylesheets (in [`Origin`]
 //!   order) with a `blueice_dom::Document` into a per-element
 //!   [`ComputedStyle`] map, ready for `blueice-layout` once it exists.
+//! - [`select`] -- a `querySelectorAll`-shaped entry point for a caller
+//!   that needs to resolve a selector against a live document directly
+//!   (e.g. `blueice-engine`'s automation-service locator resolution,
+//!   `phase-17-automation-devtools-and-ajax/PLAN.md`), rather than as
+//!   part of the cascade.
 
 mod animation;
 mod calc;
@@ -62,7 +67,7 @@ pub use font_features::{
 pub use font_face::{face_descriptors, font_faces, FaceDescriptors, FontFaceRule, FontSource};
 pub use parser::{ContainerQuery, Declaration, Rule};
 pub use selector::{
-    matches, matches_pseudo_element, with_scope, ComplexSelector, Compound, PseudoElement, SelectorKey,
+    matches, matches_pseudo_element, select, with_scope, ComplexSelector, Compound, PseudoElement, SelectorKey,
     SimpleSelector,
     Specificity,
 };

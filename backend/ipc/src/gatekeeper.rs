@@ -465,6 +465,18 @@ mod tests {
     }
 
     #[test]
+    fn socket_uid_matches_an_independent_process() {
+        let output = std::process::Command::new("id").arg("-u").output().unwrap();
+        assert!(output.status.success());
+        let uid = std::str::from_utf8(&output.stdout)
+            .unwrap()
+            .trim()
+            .parse::<u32>()
+            .unwrap();
+        assert_eq!(current_uid(), uid);
+    }
+
+    #[test]
     fn default_gatekeeper_socket_path_is_distinct_from_the_rendezvous_socket_path() {
         // Same per-user-temp-dir convention `blueice-launcher` uses for
         // its own rendezvous socket, but a different filename -- must

@@ -50,6 +50,7 @@
 //! around the loop again," never as a disconnect (every *other* read
 //! error still means disconnect, exactly as before gating existed).
 
+use crate::automation_service::AutomationRequests;
 use crate::downloads_page::{downloads_html, is_downloads_url, DownloadsView};
 use crate::gatekeeper_client::{self, NavOutcome};
 use crate::navigation_request::BrowserNavigation;
@@ -306,6 +307,7 @@ pub fn revoke_optional_and_wait_for_cleanup(
 pub struct CoreSessionRequests<'a> {
     pub script: Option<&'a ScriptRequestReceiver>,
     pub debugger: Option<&'a DebuggerRequestReceiver>,
+    pub automation: Option<AutomationRequests<'a>>,
     /// The compiler listener's worker-to-session hand-off plus the sealed
     /// core-owned catalog. Neither field is present in the ordinary browser
     /// session, and the listener never receives the catalog itself.
@@ -497,6 +499,7 @@ pub fn run_session_with_script_requests_and_direct_page_host<S: Read + Write + R
         CoreSessionRequests {
             script: script_requests,
             debugger: None,
+            automation: None,
             compiler: None,
             extension: None,
             extension_events: None,
@@ -532,6 +535,7 @@ pub fn run_session_with_script_requests_and_inline_page_executor<S: Read + Write
         CoreSessionRequests {
             script: script_requests,
             debugger: None,
+            automation: None,
             compiler: None,
             extension: None,
             extension_events: None,
@@ -566,6 +570,7 @@ pub fn run_session_with_script_and_debugger_requests<S: Read + Write + ReadTimeo
         CoreSessionRequests {
             script: script_requests,
             debugger: debugger_requests,
+            automation: None,
             compiler: None,
             extension: None,
             extension_events: None,

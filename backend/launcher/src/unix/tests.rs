@@ -144,6 +144,73 @@ fn assistant_service() -> Arc<assistant_settings_service::AssistantSettingsServi
     )
 }
 
+#[test]
+fn socket_uid_matches_an_independent_process() {
+    let output = std::process::Command::new("id").arg("-u").output().unwrap();
+    assert!(output.status.success());
+    let uid = std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .trim()
+        .parse::<u32>()
+        .unwrap();
+    assert_eq!(blueice_ipc::local_socket::current_uid(), uid);
+}
+
+#[test]
+fn rendezvous_socket_dir_prefers_xdg_runtime_dir_when_set() {
+    // SAFETY: no other test in this crate reads or writes `XDG_RUNTIME_DIR`,
+    // and this crate's own binaries never run in-process during unit tests.
+    let previous = std::env::var_os("XDG_RUNTIME_DIR");
+    unsafe {
+        std::env::set_var("XDG_RUNTIME_DIR", "/tmp/blueice-xdg-test-runtime-dir");
+    }
+    let dir = rendezvous_socket_dir();
+    match previous {
+        Some(value) => unsafe { std::env::set_var("XDG_RUNTIME_DIR", value) },
+        None => unsafe { std::env::remove_var("XDG_RUNTIME_DIR") },
+    }
+    assert_eq!(
+        dir,
+        PathBuf::from("/tmp/blueice-xdg-test-runtime-dir").join("blueice")
+    );
+}
+
+#[test]
+fn sibling_core_binary_sits_next_to_the_launcher_binary() {
+    let exe = PathBuf::from("/some/target/debug/blueice-launcher");
+    assert_eq!(
+        sibling_core_binary(&exe),
+        PathBuf::from("/some/target/debug/blueice-core")
+    );
+}
+
+#[test]
+fn sibling_core_binary_steps_out_of_a_deps_directory_for_integration_tests() {
+    let exe = PathBuf::from("/some/target/debug/deps/broker_end_to_end-abc123");
+    assert_eq!(
+        sibling_core_binary(&exe),
+        PathBuf::from("/some/target/debug/blueice-core")
+    );
+}
+
+#[test]
+fn unique_internal_socket_path_stays_short_enough_for_af_unix() {
+    assert!(unique_internal_socket_path().to_string_lossy().len() < 100);
+    assert!(unique_internal_script_socket_path().to_string_lossy().len() < 100);
+}
+
+#[test]
+fn unique_internal_socket_path_differs_across_multiple_calls_in_the_same_process() {
+    // A cutover calls `SpawnedCore::spawn` a second time within the
+    // same launcher process (v1 at startup, v2 during cutover) --
+    // PID alone would collide, so this must also vary per call.
+    assert_ne!(unique_internal_socket_path(), unique_internal_socket_path());
+    assert_ne!(
+        unique_internal_script_socket_path(),
+        unique_internal_script_socket_path()
+    );
+}
+
 fn unique_compiler_mcp_test_path(label: &str) -> PathBuf {
     PathBuf::from("/tmp").join(format!(
         "blueice-launcher-compiler-mcp-{label}-{}-{}.sock",
