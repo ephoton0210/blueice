@@ -58,7 +58,14 @@ fn changes_clear_of_shadow_trees(doc: &Document, changes: &Changes) -> bool {
         let mut top = node;
         while let Some(n) = at {
             if hosts.contains(&n) {
-                say(node, if n == node { "is a shadow host" } else { "sits under a shadow host" });
+                say(
+                    node,
+                    if n == node {
+                        "is a shadow host"
+                    } else {
+                        "sits under a shadow host"
+                    },
+                );
                 return false;
             }
             top = n;
@@ -66,7 +73,10 @@ fn changes_clear_of_shadow_trees(doc: &Document, changes: &Changes) -> bool {
         }
         // A node outside the tree (just detached) cannot be placed: the full cascade.
         if top != document {
-            say(node, "is outside the document's tree (in a shadow tree, or detached)");
+            say(
+                node,
+                "is outside the document's tree (in a shadow tree, or detached)",
+            );
             return false;
         }
     }

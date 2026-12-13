@@ -250,7 +250,12 @@ impl CollectorWorkspace {
             self.work.push(id);
         }
     }
-    fn key_live(&self, objects: &crate::prop_map::ObjectMap<Object>, young: bool, key: ObjectId) -> bool {
+    fn key_live(
+        &self,
+        objects: &crate::prop_map::ObjectMap<Object>,
+        young: bool,
+        key: ObjectId,
+    ) -> bool {
         objects
             .get(&key)
             .is_some_and(|object| (young && !object.young) || self.marked.contains(&key))

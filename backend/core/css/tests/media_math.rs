@@ -8,7 +8,13 @@
 use blueice_css::{matches_media, MediaEnvironment};
 
 fn at(width: f64, query: &str) -> bool {
-    matches_media(query, &MediaEnvironment { width, ..MediaEnvironment::default() })
+    matches_media(
+        query,
+        &MediaEnvironment {
+            width,
+            ..MediaEnvironment::default()
+        },
+    )
 }
 
 #[test]
@@ -20,5 +26,8 @@ fn a_calc_bound_is_evaluated_like_a_length() {
     let narrow = "(width < calc(1rem * 2 + 15rem + 2rem + 31rem))"; // 800px
     assert!(!at(1280.0, narrow));
     assert!(at(700.0, narrow));
-    assert!(at(900.0, "(min-width: 500px) and (width <= max(800px, 1000px))"));
+    assert!(at(
+        900.0,
+        "(min-width: 500px) and (width <= max(800px, 1000px))"
+    ));
 }

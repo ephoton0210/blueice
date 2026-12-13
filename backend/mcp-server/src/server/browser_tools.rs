@@ -300,7 +300,8 @@ impl BlueIceMcpServer {
         &self,
         Parameters(GetPageParams { tab_id }): Parameters<GetPageParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let screenshot = blocking(self.core.clone(), move |conn| conn.screenshot_png(tab_id)).await?;
+        let screenshot =
+            blocking(self.core.clone(), move |conn| conn.screenshot_png(tab_id)).await?;
 
         match screenshot {
             Some((bytes, resolved_tab_id, generation, frame_source)) => {

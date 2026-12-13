@@ -48,7 +48,8 @@ fn visit(
                 Some(Value::Keyword(k)) if k == "size" || k == "inline-size"
             );
             if is_container && !sizes.contains_key(&node) {
-                let context = LengthContext { zero_advance: 0.0,
+                let context = LengthContext {
+                    zero_advance: 0.0,
                     font_size: style.font_size_px,
                     root_font_size: environment.2,
                     viewport_width: environment.0,
@@ -74,14 +75,10 @@ fn visit(
                         0.0
                     }
                 };
-                let horizontal = side("padding-left")
-                    + side("padding-right")
-                    + border("left")
-                    + border("right");
-                let vertical = side("padding-top")
-                    + side("padding-bottom")
-                    + border("top")
-                    + border("bottom");
+                let horizontal =
+                    side("padding-left") + side("padding-right") + border("left") + border("right");
+                let vertical =
+                    side("padding-top") + side("padding-bottom") + border("top") + border("bottom");
                 sizes.insert(
                     node,
                     (

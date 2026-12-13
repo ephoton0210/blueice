@@ -552,7 +552,10 @@ mod tests {
         let bytes = changes.encode();
         assert_eq!(super::super::Changes::decode(&bytes), Some(changes.clone()));
         for cut in 0..bytes.len() {
-            assert!(super::super::Changes::decode(&bytes[..cut]).is_none(), "cut {cut}");
+            assert!(
+                super::super::Changes::decode(&bytes[..cut]).is_none(),
+                "cut {cut}"
+            );
         }
         let overflowed = super::super::Changes {
             overflow: true,

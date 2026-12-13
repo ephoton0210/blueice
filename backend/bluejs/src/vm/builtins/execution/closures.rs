@@ -405,7 +405,8 @@ impl Vm {
         let caller_bindings = std::mem::replace(&mut self.bindings, frame_bindings);
         let binding_metadata = std::mem::replace(&mut self.binding_metadata, frame_metadata);
         let caller_cells = std::mem::replace(&mut self.cells, prepared_maps.take_cells());
-        self.saved_caller_frames.push((caller_bindings, caller_cells));
+        self.saved_caller_frames
+            .push((caller_bindings, caller_cells));
         let dynamic_eval_bindings = std::mem::take(&mut self.dynamic_eval_bindings);
         let mut dynamic_eval_outer_bindings = std::mem::take(&mut self.dynamic_eval_outer_bindings);
         dynamic_eval_outer_bindings.push(dynamic_eval_bindings);

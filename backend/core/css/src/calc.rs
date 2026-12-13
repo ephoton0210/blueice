@@ -37,7 +37,10 @@ impl Calc {
         match self {
             Calc::Number(_) | Calc::Percent(_) => {}
             Calc::Length(length) => f(length),
-            Calc::Sum(a, b) | Calc::Difference(a, b) | Calc::Product(a, b) | Calc::Quotient(a, b) => {
+            Calc::Sum(a, b)
+            | Calc::Difference(a, b)
+            | Calc::Product(a, b)
+            | Calc::Quotient(a, b) => {
                 a.map_lengths(f);
                 b.map_lengths(f);
             }
@@ -305,7 +308,8 @@ mod tests {
     use crate::tokenizer::tokenize;
 
     fn ctx() -> LengthContext {
-        LengthContext { zero_advance: 0.0,
+        LengthContext {
+            zero_advance: 0.0,
             font_size: 20.0,
             root_font_size: 16.0,
             viewport_width: 1000.0,

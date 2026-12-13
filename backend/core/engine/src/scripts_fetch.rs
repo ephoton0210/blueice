@@ -243,11 +243,7 @@ pub(crate) fn webpack_chunk_urls(scripts: &[(Url, String)], html: &str) -> Vec<U
         let mut rest = text.as_str();
         while let Some(at) = rest.find("/element.js\":[\"") {
             let before = &rest[..at];
-            let dir = before
-                .rsplit('/')
-                .next()
-                .unwrap_or("")
-                .to_string();
+            let dir = before.rsplit('/').next().unwrap_or("").to_string();
             let after = &rest[at + 16..];
             if let (Some(open), Some(close)) = (after.find('['), after.find("]]")) {
                 if open < close
@@ -338,7 +334,11 @@ fn module_seeds(doc: &blueice_dom::Document, base: &Url) -> Vec<Url> {
 pub(crate) fn import_map(doc: &blueice_dom::Document, base: &Url) -> Vec<(String, Url)> {
     use blueice_dom::{NodeData, NodeId};
     fn walk(doc: &blueice_dom::Document, node: NodeId, base: &Url, out: &mut Vec<(String, Url)>) {
-        if let NodeData::Element { tag_name, attributes } = doc.data(node) {
+        if let NodeData::Element {
+            tag_name,
+            attributes,
+        } = doc.data(node)
+        {
             let importmap = tag_name == "script"
                 && attributes
                     .iter()
@@ -353,7 +353,9 @@ pub(crate) fn import_map(doc: &blueice_dom::Document, base: &Url) -> Vec<(String
                 if let Ok(serde_json::Value::Object(root)) = serde_json::from_str(&text) {
                     if let Some(serde_json::Value::Object(imports)) = root.get("imports") {
                         for (name, address) in imports {
-                            let Some(address) = address.as_str() else { continue };
+                            let Some(address) = address.as_str() else {
+                                continue;
+                            };
                             if let Ok(url) = base.join(address) {
                                 if matches!(url.scheme(), "http" | "https") {
                                     out.push((name.clone(), url));
@@ -678,9 +680,18 @@ mod tests {
         let base = Url::parse("https://h.example/p").unwrap();
         let map = import_map(&doc, &base);
         let target = |spec: &str| mapped_specifier(&map, spec).map(|u| u.to_string());
-        assert_eq!(target("react").as_deref(), Some("https://cdn.example/react-1.js"));
-        assert_eq!(target("react-dom/client").as_deref(), Some("https://h.example/assets/rdc.js"));
-        assert_eq!(target("lib/a/b.js").as_deref(), Some("https://cdn.example/lib/a/b.js"));
+        assert_eq!(
+            target("react").as_deref(),
+            Some("https://cdn.example/react-1.js")
+        );
+        assert_eq!(
+            target("react-dom/client").as_deref(),
+            Some("https://h.example/assets/rdc.js")
+        );
+        assert_eq!(
+            target("lib/a/b.js").as_deref(),
+            Some("https://cdn.example/lib/a/b.js")
+        );
         assert_eq!(target("vue"), None);
         // Relative and absolute specifiers are never the map's business here.
         assert_eq!(target("./react"), None);

@@ -276,7 +276,10 @@ pub fn cascade_with_containers(
     let quirks = doc.quirks_mode().then(|| parse(QUIRKS_STYLESHEET_SOURCE));
     let mut with_quirks: Vec<(Origin, &[Rule])> = stylesheets.to_vec();
     if let Some(quirks) = &quirks {
-        let at = with_quirks.iter().rposition(|(o, _)| *o == Origin::Ua).map_or(0, |i| i + 1);
+        let at = with_quirks
+            .iter()
+            .rposition(|(o, _)| *o == Origin::Ua)
+            .map_or(0, |i| i + 1);
         with_quirks.insert(at, (Origin::Ua, quirks));
     }
     let index = RuleIndex::build(&with_quirks);
@@ -354,7 +357,10 @@ fn container_query_holds(query: &crate::parser::ContainerQuery, chain: &Containe
     let mut link = chain.as_deref();
     while let Some(candidate) = link {
         let named = query.name.as_ref().is_none_or(|wanted| {
-            candidate.names.iter().any(|n| n.eq_ignore_ascii_case(wanted))
+            candidate
+                .names
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(wanted))
         });
         if named && (candidate.block || !query.needs_block) {
             return match candidate.size {
@@ -372,7 +378,11 @@ fn container_query_holds(query: &crate::parser::ContainerQuery, chain: &Containe
 /// Replaces the container query units in `value` with pixels of the nearest container that
 /// has the axis (inline for `cqw`/`cqi`, block for `cqh`/`cqb`, each independently for
 /// `cqmin`/`cqmax`). A unit with no such container takes the viewport's side instead.
-fn resolve_container_units(value: &mut Value, chain: &ContainerChain, environment: &Environment<'_>) {
+fn resolve_container_units(
+    value: &mut Value,
+    chain: &ContainerChain,
+    environment: &Environment<'_>,
+) {
     use crate::value::{viewport_units, Length};
     let axis = |block: bool| -> Option<f64> {
         let mut link = chain.as_deref();
@@ -396,7 +406,14 @@ fn resolve_container_units(value: &mut Value, chain: &ContainerChain, environmen
                 let inline = axis(false).unwrap_or(environment.viewport_width);
                 let block = axis(true).unwrap_or(environment.viewport_height);
                 let smaller = matches!(length, Length::Cqmin(_));
-                (n, Some(if smaller { inline.min(block) } else { inline.max(block) }))
+                (
+                    n,
+                    Some(if smaller {
+                        inline.min(block)
+                    } else {
+                        inline.max(block)
+                    }),
+                )
             }
             _ => return,
         };
@@ -852,7 +869,8 @@ fn compute_style_for(
     let mut style = ComputedStyle::initial();
     style.custom = custom;
 
-    let font_context = LengthContext { zero_advance: 0.0,
+    let font_context = LengthContext {
+        zero_advance: 0.0,
         font_size: parent.font_size_px,
         root_font_size,
         viewport_width: environment.viewport_width,
@@ -891,7 +909,11 @@ fn compute_style_for(
                 }
             })
             // `initial` returns the property to its initial value, not to the parent's.
-            .or_else(|| (!reset.contains(property)).then(|| fallback.clone()).flatten())
+            .or_else(|| {
+                (!reset.contains(property))
+                    .then(|| fallback.clone())
+                    .flatten()
+            })
     };
     style.font_family = inherited_keyword("font-family", &parent.font_family);
     style.font_style = inherited_keyword("font-style", &parent.font_style);
@@ -912,9 +934,15 @@ fn compute_style_for(
     // A length (`1.5em`, `150%`) is worked out against this element's own font size and
     // inherited as pixels; a bare number stays a factor of each descendant's size.
     style.line_height = match winners.get("line-height") {
-        Some(Value::Length(crate::value::Length::Em(n))) => Some(Value::Length(crate::value::Length::Px(n * style.font_size_px))),
-        Some(Value::Length(crate::value::Length::Rem(n))) => Some(Value::Length(crate::value::Length::Px(n * root_font_size))),
-        Some(Value::Percentage(p)) => Some(Value::Length(crate::value::Length::Px(p / 100.0 * style.font_size_px))),
+        Some(Value::Length(crate::value::Length::Em(n))) => Some(Value::Length(
+            crate::value::Length::Px(n * style.font_size_px),
+        )),
+        Some(Value::Length(crate::value::Length::Rem(n))) => {
+            Some(Value::Length(crate::value::Length::Px(n * root_font_size)))
+        }
+        Some(Value::Percentage(p)) => Some(Value::Length(crate::value::Length::Px(
+            p / 100.0 * style.font_size_px,
+        ))),
         Some(other) => Some(other.clone()),
         None => parent.line_height.clone(),
     };
@@ -944,7 +972,9 @@ fn compute_style_for(
 
     match oblique_angle {
         Some(Some(angle)) => {
-            style.other.insert("-blueice-oblique-angle".to_string(), Value::Number(angle));
+            style
+                .other
+                .insert("-blueice-oblique-angle".to_string(), Value::Number(angle));
         }
         Some(None) => {
             style.other.remove("-blueice-oblique-angle");
@@ -968,7 +998,10 @@ fn compute_style_for(
 /// The angle in degrees of `oblique <angle>` (tokens of a `font-style` value).
 fn oblique_angle(tokens: &[crate::tokenizer::Token]) -> Option<f64> {
     use crate::tokenizer::Token;
-    let words: Vec<&Token> = tokens.iter().filter(|t| !matches!(t, Token::Whitespace)).collect();
+    let words: Vec<&Token> = tokens
+        .iter()
+        .filter(|t| !matches!(t, Token::Whitespace))
+        .collect();
     match words.as_slice() {
         [Token::Ident(word), Token::Dimension(n, unit)] if word.eq_ignore_ascii_case("oblique") => {
             let degrees = match unit.to_ascii_lowercase().as_str() {
@@ -1208,16 +1241,31 @@ mod tests {
             assert_eq!(styles[&p].color, want, "{css}");
         };
         // declared order is the layer order, even when a layer's rules come later
-        check("@layer a, b; @layer b { p { color: blue } } @layer a { #x { color: red } }", blue);
-        check("@layer b { p { color: blue } } @layer a { p { color: red } }", red);
+        check(
+            "@layer a, b; @layer b { p { color: blue } } @layer a { #x { color: red } }",
+            blue,
+        );
+        check(
+            "@layer b { p { color: blue } } @layer a { p { color: red } }",
+            red,
+        );
         // a layer reopened keeps its first place
         check("@layer a { p { color: red } } @layer b { p { color: blue } } @layer a { p { color: red } }", blue);
         // important: the earlier layer wins, and layered beats unlayered
         check("@layer a, b; @layer a { p { color: red !important } } @layer b { p { color: blue !important } }", red);
-        check("@layer a { p { color: red !important } } p { color: blue !important }", red);
+        check(
+            "@layer a { p { color: red !important } } p { color: blue !important }",
+            red,
+        );
         // nested and anonymous layers
-        check("@layer outer { @layer inner { p { color: red } } } p { color: blue }", blue);
-        check("@layer { p { color: red } } @layer { p { color: blue } }", blue);
+        check(
+            "@layer outer { @layer inner { p { color: red } } } p { color: blue }",
+            blue,
+        );
+        check(
+            "@layer { p { color: red } } @layer { p { color: blue } }",
+            blue,
+        );
     }
 
     #[test]
@@ -1365,7 +1413,10 @@ mod tests {
         let styles = cascade(&doc, &[(Origin::Author, &author)]);
         let mask = format!("{:?}", styles[&icon].other.get("mask-image"));
         assert!(mask.contains("real.svg"), "{mask}");
-        assert!(!styles[&icon].other.contains_key("background-image") || format!("{:?}", styles[&icon].other.get("background-image")).contains("none"));
+        assert!(
+            !styles[&icon].other.contains_key("background-image")
+                || format!("{:?}", styles[&icon].other.get("background-image")).contains("none")
+        );
     }
 
     #[test]
@@ -1376,8 +1427,14 @@ mod tests {
         let ua = ua_stylesheet();
         let styles = cascade(&doc, &[(Origin::Ua, &ua)]);
         let other = &styles[&button].other;
-        assert_eq!(other.get("padding-left"), Some(&Value::Length(crate::value::Length::Px(6.0))));
-        assert_eq!(other.get("border-top-width"), Some(&Value::Length(crate::value::Length::Px(2.0))));
+        assert_eq!(
+            other.get("padding-left"),
+            Some(&Value::Length(crate::value::Length::Px(6.0)))
+        );
+        assert_eq!(
+            other.get("border-top-width"),
+            Some(&Value::Length(crate::value::Length::Px(2.0)))
+        );
         assert!(other.contains_key("border-top-left-radius"));
     }
 
@@ -1387,20 +1444,40 @@ mod tests {
         // the div inherits from the host, the slotted span from the slot (so also the host).
         let mut doc = Document::new();
         let root = doc.root();
-        let host = elem(&mut doc, root, "my-card", &[("style", "color: rgb(255,0,0)")]);
+        let host = elem(
+            &mut doc,
+            root,
+            "my-card",
+            &[("style", "color: rgb(255,0,0)")],
+        );
         let span = elem(&mut doc, host, "span", &[("slot", "x")]);
-        let shadow = doc.create_node(NodeData::Element { tag_name: "#fragment".into(), attributes: vec![] });
+        let shadow = doc.create_node(NodeData::Element {
+            tag_name: "#fragment".into(),
+            attributes: vec![],
+        });
         let div = elem(&mut doc, shadow, "div", &[]);
         let slot = elem(&mut doc, div, "slot", &[("name", "x")]);
         doc.attach_shadow(host, shadow);
-        let author = parse("slot { display: contents } :host { padding-left: 7px } div { margin-left: 3px }");
+        let author = parse(
+            "slot { display: contents } :host { padding-left: 7px } div { margin-left: 3px }",
+        );
         let styles = cascade(&doc, &[(Origin::Author, &author)]);
         let red = Color::Rgba(255, 0, 0, 255);
         assert_eq!(styles[&div].color, red);
         assert_eq!(styles[&slot].color, red);
-        assert_eq!(styles[&span].color, red, "a slotted node inherits through its slot");
-        assert_eq!(styles[&div].other.get("margin-left"), Some(&Value::Length(crate::value::Length::Px(3.0))));
-        assert_eq!(styles[&host].other.get("padding-left"), Some(&Value::Length(crate::value::Length::Px(7.0))), ":host reaches the host");
+        assert_eq!(
+            styles[&span].color, red,
+            "a slotted node inherits through its slot"
+        );
+        assert_eq!(
+            styles[&div].other.get("margin-left"),
+            Some(&Value::Length(crate::value::Length::Px(3.0)))
+        );
+        assert_eq!(
+            styles[&host].other.get("padding-left"),
+            Some(&Value::Length(crate::value::Length::Px(7.0))),
+            ":host reaches the host"
+        );
     }
 
     #[test]
@@ -1409,7 +1486,10 @@ mod tests {
         let root = doc.root();
         let outside = elem(&mut doc, root, "div", &[]);
         let host = elem(&mut doc, root, "my-card", &[]);
-        let shadow = doc.create_node(NodeData::Element { tag_name: "#fragment".into(), attributes: vec![] });
+        let shadow = doc.create_node(NodeData::Element {
+            tag_name: "#fragment".into(),
+            attributes: vec![],
+        });
         let inside = elem(&mut doc, shadow, "div", &[]);
         doc.attach_shadow(host, shadow);
         let mut author = parse("div { margin-left: 3px } :host { padding-left: 7px }");
@@ -1418,9 +1498,19 @@ mod tests {
         }
         let styles = cascade(&doc, &[(Origin::Author, &author)]);
         let px = |n: &NodeId, prop: &str| styles[n].other.get(prop).cloned();
-        assert_eq!(px(&inside, "margin-left"), Some(Value::Length(crate::value::Length::Px(3.0))));
-        assert_eq!(px(&outside, "margin-left"), None, "a shadow tree's `div` rule is not the page's");
-        assert_eq!(px(&host, "padding-left"), Some(Value::Length(crate::value::Length::Px(7.0))));
+        assert_eq!(
+            px(&inside, "margin-left"),
+            Some(Value::Length(crate::value::Length::Px(3.0)))
+        );
+        assert_eq!(
+            px(&outside, "margin-left"),
+            None,
+            "a shadow tree's `div` rule is not the page's"
+        );
+        assert_eq!(
+            px(&host, "padding-left"),
+            Some(Value::Length(crate::value::Length::Px(7.0)))
+        );
     }
 
     #[test]
@@ -1430,7 +1520,10 @@ mod tests {
         let mut doc = Document::new();
         let root = doc.root();
         let host = elem(&mut doc, root, "mdn-button", &[("class", "button")]);
-        let shadow = doc.create_node(NodeData::Element { tag_name: "#fragment".into(), attributes: vec![] });
+        let shadow = doc.create_node(NodeData::Element {
+            tag_name: "#fragment".into(),
+            attributes: vec![],
+        });
         let inner = elem(&mut doc, shadow, "button", &[("class", "button")]);
         doc.attach_shadow(host, shadow);
         let mut author = parse(".button { padding-left: 9px } :host { margin-left: 3px } :host(.button) { margin-right: 4px }");
@@ -1439,7 +1532,10 @@ mod tests {
         }
         let styles = cascade(&doc, &[(Origin::Author, &author)]);
         assert!(styles[&inner].other.contains_key("padding-left"));
-        assert!(!styles[&host].other.contains_key("padding-left"), "a plain selector is not about the host");
+        assert!(
+            !styles[&host].other.contains_key("padding-left"),
+            "a plain selector is not about the host"
+        );
         assert!(styles[&host].other.contains_key("margin-left"));
         assert!(styles[&host].other.contains_key("margin-right"));
     }
@@ -1464,7 +1560,9 @@ mod tests {
         let h1 = styles
             .keys()
             .copied()
-            .find(|n| matches!(doc.data(*n), NodeData::Element { tag_name, .. } if tag_name == "h1"))
+            .find(
+                |n| matches!(doc.data(*n), NodeData::Element { tag_name, .. } if tag_name == "h1"),
+            )
             .unwrap();
         assert!(styles[&h1].other.contains_key("margin-top"));
     }
@@ -1481,8 +1579,14 @@ mod tests {
         let author = parse("p:first-child { margin-left: 4px } span:empty { margin-left: 5px }");
         let styles = cascade(&doc, &[(Origin::Author, &author)]);
         assert_eq!(styles[&note].display, "none");
-        assert!(styles[&first].other.contains_key("margin-left"), "the comment is not a first child");
-        assert!(styles[&empty].other.contains_key("margin-left"), "a comment does not make an element non-empty");
+        assert!(
+            styles[&first].other.contains_key("margin-left"),
+            "the comment is not a first child"
+        );
+        assert!(
+            styles[&empty].other.contains_key("margin-left"),
+            "a comment does not make an element non-empty"
+        );
     }
 
     #[test]
@@ -1524,14 +1628,21 @@ mod tests {
         let root = doc.root();
         let outer = elem(&mut doc, root, "div", &[]);
         let button = elem(&mut doc, outer, "button", &[]);
-        let author = parse("div { font: italic 700 20px/30px Georgia, serif } button { font: inherit }");
+        let author =
+            parse("div { font: italic 700 20px/30px Georgia, serif } button { font: inherit }");
         let ua = ua_stylesheet();
         let styles = cascade(&doc, &[(Origin::Ua, &ua), (Origin::Author, &author)]);
         assert_eq!(styles[&button].font_size_px, 20.0);
-        assert_eq!(styles[&button].font_family.as_deref(), Some("georgia,serif"));
+        assert_eq!(
+            styles[&button].font_family.as_deref(),
+            Some("georgia,serif")
+        );
         assert_eq!(styles[&button].font_style.as_deref(), Some("italic"));
         assert!(styles[&button].is_bold());
-        assert_eq!(styles[&button].line_height, Some(Value::Length(crate::value::Length::Px(30.0))));
+        assert_eq!(
+            styles[&button].line_height,
+            Some(Value::Length(crate::value::Length::Px(30.0)))
+        );
     }
 
     #[test]
@@ -1560,14 +1671,23 @@ mod tests {
              p { font-weight: 700; font: italic bold 12px/20px 'Helvetica Neue', serif }",
         );
         let styles = cascade(&doc, &[(Origin::Author, &author)]);
-        assert_eq!(styles[&a].font_family.as_deref(), Some("sourcesansproregular,arial,sans-serif"));
+        assert_eq!(
+            styles[&a].font_family.as_deref(),
+            Some("sourcesansproregular,arial,sans-serif")
+        );
         assert_eq!(styles[&a].font_size_px, 24.0);
         assert_eq!(styles[&a].line_height, Some(Value::Number(1.625)));
-        assert_eq!(styles[&b].font_family.as_deref(), Some("helvetica neue,serif"));
+        assert_eq!(
+            styles[&b].font_family.as_deref(),
+            Some("helvetica neue,serif")
+        );
         assert_eq!(styles[&b].font_size_px, 12.0);
         assert_eq!(styles[&b].font_style.as_deref(), Some("italic"));
         assert!(styles[&b].is_bold());
-        assert_eq!(styles[&b].line_height, Some(Value::Length(crate::value::Length::Px(20.0))));
+        assert_eq!(
+            styles[&b].line_height,
+            Some(Value::Length(crate::value::Length::Px(20.0)))
+        );
     }
 
     #[test]
@@ -1711,15 +1831,30 @@ mod tests {
         );
         let styles = cascade(&doc, &[(Origin::Author, &author)]);
         let px = |n: NodeId, p: &str| styles[&n].other.get(p).cloned();
-        assert_eq!(px(ltr, "margin-left"), Some(Value::Length(Length::Px(10.0))));
-        assert_eq!(px(ltr, "padding-right"), Some(Value::Length(Length::Px(3.0))));
+        assert_eq!(
+            px(ltr, "margin-left"),
+            Some(Value::Length(Length::Px(10.0)))
+        );
+        assert_eq!(
+            px(ltr, "padding-right"),
+            Some(Value::Length(Length::Px(3.0)))
+        );
         assert_eq!(px(ltr, "margin-right"), None);
         // the span inherits its parent's right-to-left direction
-        assert_eq!(px(child, "margin-right"), Some(Value::Length(Length::Px(10.0))));
-        assert_eq!(px(child, "padding-left"), Some(Value::Length(Length::Px(3.0))));
+        assert_eq!(
+            px(child, "margin-right"),
+            Some(Value::Length(Length::Px(10.0)))
+        );
+        assert_eq!(
+            px(child, "padding-left"),
+            Some(Value::Length(Length::Px(3.0)))
+        );
         assert_eq!(px(child, "margin-left"), None);
         // a two-value shorthand is start then end
-        assert_eq!(px(rtl, "margin-right"), Some(Value::Length(Length::Px(1.0))));
+        assert_eq!(
+            px(rtl, "margin-right"),
+            Some(Value::Length(Length::Px(1.0)))
+        );
         assert_eq!(px(rtl, "margin-left"), Some(Value::Length(Length::Px(2.0))));
     }
 
@@ -1979,11 +2114,20 @@ mod tests {
         // WebKit's quirks.css: `form { margin-bottom: 1em }`; Hacker News' footer relies on it.
         let page = "<form style='font-size: 20px'>x</form>";
         let quirky = style_of(page, "", "form");
-        assert_eq!(quirky.other.get("margin-bottom"), Some(&Value::Length(Length::Em(1.0))));
+        assert_eq!(
+            quirky.other.get("margin-bottom"),
+            Some(&Value::Length(Length::Em(1.0)))
+        );
         let standard = style_of(&format!("<!doctype html>{page}"), "", "form");
-        assert_ne!(standard.other.get("margin-bottom"), Some(&Value::Length(Length::Em(1.0))));
+        assert_ne!(
+            standard.other.get("margin-bottom"),
+            Some(&Value::Length(Length::Em(1.0)))
+        );
         let authored = style_of(page, "form { margin-bottom: 3px }", "form");
-        assert_eq!(authored.other.get("margin-bottom"), Some(&Value::Length(Length::Px(3.0))));
+        assert_eq!(
+            authored.other.get("margin-bottom"),
+            Some(&Value::Length(Length::Px(3.0)))
+        );
     }
 
     fn style_of(html: &str, css: &str, tag: &str) -> ComputedStyle {
@@ -2011,16 +2155,40 @@ mod tests {
     fn an_oblique_font_style_keeps_its_angle_and_is_slanted() {
         let angle = |css: &str| {
             let s = style_of("<p>x</p><span>y</span>", css, "p");
-            (s.font_style.clone(), s.is_italic(), s.other.get("-blueice-oblique-angle").cloned())
+            (
+                s.font_style.clone(),
+                s.is_italic(),
+                s.other.get("-blueice-oblique-angle").cloned(),
+            )
         };
-        assert_eq!(angle("p { font-style: oblique 10deg }"), (Some("oblique".into()), true, Some(Value::Number(10.0))));
-        assert_eq!(angle("p { font-style: oblique -20deg }").2, Some(Value::Number(-20.0)));
-        assert_eq!(angle("p { font-style: oblique }"), (Some("oblique".into()), true, None));
+        assert_eq!(
+            angle("p { font-style: oblique 10deg }"),
+            (Some("oblique".into()), true, Some(Value::Number(10.0)))
+        );
+        assert_eq!(
+            angle("p { font-style: oblique -20deg }").2,
+            Some(Value::Number(-20.0))
+        );
+        assert_eq!(
+            angle("p { font-style: oblique }"),
+            (Some("oblique".into()), true, None)
+        );
         assert_eq!(angle("p { font-style: italic }").2, None);
         // Inherited from a parent, and replaced by a later keyword.
-        let child = |css: &str| style_of("<div><p>x</p></div>", css, "p").other.get("-blueice-oblique-angle").cloned();
-        assert_eq!(child("div { font-style: oblique 8deg }"), Some(Value::Number(8.0)));
-        assert_eq!(child("div { font-style: oblique 8deg } p { font-style: italic }"), None);
+        let child = |css: &str| {
+            style_of("<div><p>x</p></div>", css, "p")
+                .other
+                .get("-blueice-oblique-angle")
+                .cloned()
+        };
+        assert_eq!(
+            child("div { font-style: oblique 8deg }"),
+            Some(Value::Number(8.0))
+        );
+        assert_eq!(
+            child("div { font-style: oblique 8deg } p { font-style: italic }"),
+            None
+        );
     }
 
     #[test]
@@ -2030,8 +2198,13 @@ mod tests {
             "div { font-variation-settings: \"wght\" 650, \"wdth\" 80; font-optical-sizing: none; font-stretch: 75% }",
             "p",
         );
-        assert!(matches!(p.other.get("font-variation-settings"), Some(Value::Unparsed(t)) if t.contains(&crate::tokenizer::Token::QuotedString("wdth".into()))));
-        assert_eq!(p.other.get("font-optical-sizing"), Some(&Value::Keyword("none".into())));
+        assert!(
+            matches!(p.other.get("font-variation-settings"), Some(Value::Unparsed(t)) if t.contains(&crate::tokenizer::Token::QuotedString("wdth".into())))
+        );
+        assert_eq!(
+            p.other.get("font-optical-sizing"),
+            Some(&Value::Keyword("none".into()))
+        );
         assert_eq!(p.other.get("font-stretch"), Some(&Value::Percentage(75.0)));
     }
     fn px(n: f64) -> Value {
@@ -2336,9 +2509,7 @@ mod tests {
     }
 
     fn container_page(css: &str) -> (Document, NodeId, NodeId) {
-        let doc = blueice_html::parse(
-            "<div id=c><section id=mid><p id=t>x</p></section></div>",
-        );
+        let doc = blueice_html::parse("<div id=c><section id=mid><p id=t>x</p></section></div>");
         let find = |id: &str| {
             all_elements(&doc).into_iter()
                 .find(|n| matches!(doc.data(*n), NodeData::Element { attributes, .. } if attributes.iter().any(|(k, v)| k == "id" && v == id)))
@@ -2359,7 +2530,8 @@ mod tests {
         for (_, size) in sizes {
             map.insert(c, *size);
         }
-        let styles = cascade_with_containers(&doc, &[(Origin::Author, &rules)], 1000.0, 800.0, &map);
+        let styles =
+            cascade_with_containers(&doc, &[(Origin::Author, &rules)], 1000.0, 800.0, &map);
         (styles, t)
     }
 
@@ -2404,7 +2576,11 @@ mod tests {
             &[("c", (400.0, 100.0))],
         );
         assert_ne!(styles[&t].color, Color::Rgba(255, 0, 0, 255));
-        assert_eq!(styles[&t].other["height"], px(80.0), "cqh falls back to the viewport");
+        assert_eq!(
+            styles[&t].other["height"],
+            px(80.0),
+            "cqh falls back to the viewport"
+        );
     }
 
     #[test]
@@ -2414,10 +2590,13 @@ mod tests {
             &[("c", (400.0, 100.0))],
         );
         assert_eq!(styles[&t].color, Color::Rgba(255, 0, 0, 255));
-        assert_eq!(styles[&t].other["height"], Value::Calc(crate::Calc::Sum(
-            Box::new(crate::Calc::Length(Length::Px(10.0))),
-            Box::new(crate::Calc::Length(Length::Px(1.0))),
-        )));
+        assert_eq!(
+            styles[&t].other["height"],
+            Value::Calc(crate::Calc::Sum(
+                Box::new(crate::Calc::Length(Length::Px(10.0))),
+                Box::new(crate::Calc::Length(Length::Px(1.0))),
+            ))
+        );
     }
 
     #[test]
@@ -2436,20 +2615,27 @@ mod tests {
         let mut map = ContainerSizes::new();
         map.insert(outer, (800.0, 0.0));
         map.insert(inner, (100.0, 0.0));
-        let styles = cascade_with_containers(&doc, &[(Origin::Author, &rules)], 1000.0, 800.0, &map);
+        let styles =
+            cascade_with_containers(&doc, &[(Origin::Author, &rules)], 1000.0, 800.0, &map);
         assert_eq!(styles[&t].color, Color::Rgba(255, 0, 0, 255));
     }
 
     #[test]
     fn the_container_itself_is_not_matched_by_its_own_query() {
         let doc = blueice_html::parse("<div id=c>x</div>");
-        let c = all_elements(&doc).into_iter()
-            .find(|n| matches!(doc.data(*n), NodeData::Element { tag_name, .. } if tag_name == "div"))
+        let c = all_elements(&doc)
+            .into_iter()
+            .find(
+                |n| matches!(doc.data(*n), NodeData::Element { tag_name, .. } if tag_name == "div"),
+            )
             .unwrap();
-        let rules = parse("div { container-type: size } @container (min-width: 1px) { div { color: #ff0000 } }");
+        let rules = parse(
+            "div { container-type: size } @container (min-width: 1px) { div { color: #ff0000 } }",
+        );
         let mut map = ContainerSizes::new();
         map.insert(c, (400.0, 100.0));
-        let styles = cascade_with_containers(&doc, &[(Origin::Author, &rules)], 1000.0, 800.0, &map);
+        let styles =
+            cascade_with_containers(&doc, &[(Origin::Author, &rules)], 1000.0, 800.0, &map);
         assert_ne!(styles[&c].color, Color::Rgba(255, 0, 0, 255));
     }
 
@@ -2506,10 +2692,20 @@ mod tests {
         }
         let changes = doc.take_changes();
         assert!(cascade_incremental_report_with_containers(
-            &doc, &sheets, 1280.0, 720.0, &sizes, &mut styles, &changes, &mut Vec::new()
+            &doc,
+            &sheets,
+            1280.0,
+            720.0,
+            &sizes,
+            &mut styles,
+            &changes,
+            &mut Vec::new()
         ));
         let full = cascade_with_containers(&doc, &sheets, 1280.0, 720.0, &sizes);
-        assert_eq!(styles[&p], full[&p], "the changed element, inside its container");
+        assert_eq!(
+            styles[&p], full[&p],
+            "the changed element, inside its container"
+        );
         assert_eq!(styles[&p].color, red, "still inside the container's query");
         assert_eq!(styles[&i], full[&i]);
         assert_eq!(styles, full);
@@ -2519,20 +2715,29 @@ mod tests {
     fn containers_that_no_rule_asks_about_do_not_stop_an_incremental_restyle() {
         // A container only matters to a style through `@container` rules and cq units; a page
         // that has the property (GitHub's hero does) but neither restyles as any other page.
-        let mut doc = blueice_html::parse("<div id=c style=\"container-type:inline-size\"><p>x</p></div>");
+        let mut doc =
+            blueice_html::parse("<div id=c style=\"container-type:inline-size\"><p>x</p></div>");
         let ua = ua_stylesheet();
         let author = parse("p.k { color: #00ff00 } p { width: 10px }");
         let sheets: [(Origin, &[Rule]); 2] = [(Origin::Ua, &ua), (Origin::Author, &author)];
         let mut styles = cascade(&doc, &sheets);
         doc.take_changes();
-        let p = all_elements(&doc).into_iter()
+        let p = all_elements(&doc)
+            .into_iter()
             .find(|n| matches!(doc.data(*n), NodeData::Element { tag_name, .. } if tag_name == "p"))
             .unwrap();
         if let NodeData::Element { attributes, .. } = doc.data_mut(p) {
             attributes.push(("class".to_string(), "k".to_string()));
         }
         let changes = doc.take_changes();
-        assert!(cascade_incremental(&doc, &sheets, 1280.0, 720.0, &mut styles, &changes));
+        assert!(cascade_incremental(
+            &doc,
+            &sheets,
+            1280.0,
+            720.0,
+            &mut styles,
+            &changes
+        ));
         let full = cascade(&doc, &sheets);
         assert_eq!(styles[&p], full[&p], "the same style a full cascade gives");
         assert_eq!(styles[&p].color, Color::Rgba(0, 255, 0, 255));
@@ -2546,7 +2751,10 @@ mod tests {
         let wrap = elem(&mut doc, root, "div", &[("id", "wrap")]);
         let host = elem(&mut doc, wrap, "my-card", &[]);
         let p = elem(&mut doc, root, "p", &[]);
-        let shadow = doc.create_node(NodeData::Element { tag_name: "#fragment".into(), attributes: vec![] });
+        let shadow = doc.create_node(NodeData::Element {
+            tag_name: "#fragment".into(),
+            attributes: vec![],
+        });
         let inner = elem(&mut doc, shadow, "span", &[]);
         doc.attach_shadow(host, shadow);
         let _ = inner;
@@ -2571,7 +2779,14 @@ mod tests {
         doc.take_changes();
         add_class(&mut doc, p);
         let changes = doc.take_changes();
-        assert!(cascade_incremental(&doc, &sheets, 1280.0, 720.0, &mut styles, &changes));
+        assert!(cascade_incremental(
+            &doc,
+            &sheets,
+            1280.0,
+            720.0,
+            &mut styles,
+            &changes
+        ));
         let full = cascade(&doc, &sheets);
         assert_eq!(styles[&p], full[&p]);
         assert_eq!(styles[&p].color, Color::Rgba(0, 255, 0, 255));
@@ -2593,7 +2808,11 @@ mod tests {
             assert!(
                 !cascade_incremental(&doc, &sheets, 1280.0, 720.0, &mut styles, &changes),
                 "{}",
-                if pick == 0 { "the host" } else { "its ancestor" }
+                if pick == 0 {
+                    "the host"
+                } else {
+                    "its ancestor"
+                }
             );
         }
     }
@@ -2609,6 +2828,13 @@ mod tests {
         doc.take_changes();
         add_class(&mut doc, span);
         let changes = doc.take_changes();
-        assert!(!cascade_incremental(&doc, &sheets, 1280.0, 720.0, &mut styles, &changes));
+        assert!(!cascade_incremental(
+            &doc,
+            &sheets,
+            1280.0,
+            720.0,
+            &mut styles,
+            &changes
+        ));
     }
 }

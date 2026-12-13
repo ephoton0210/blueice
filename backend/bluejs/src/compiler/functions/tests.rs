@@ -234,7 +234,10 @@ fn a_lookup_that_finds_nothing_is_recorded_and_one_that_resolves_is_not() {
     });
     compiler.prune_guards.push(std::rc::Rc::clone(&guard));
     assert_eq!(compiler.resolve("found"), Some(0));
-    assert!(guard.not_found.borrow().is_empty(), "a name that resolves is never a miss");
+    assert!(
+        guard.not_found.borrow().is_empty(),
+        "a name that resolves is never a miss"
+    );
     assert_eq!(compiler.resolve("somewhere_else"), None);
     assert_eq!(compiler.resolve("somewhere_else"), None);
     assert_eq!(
@@ -307,7 +310,11 @@ fn build(
     let (built, missed) = compiler.build_function(function, false, None, false, options, mentions);
     let (code, _) = built.expect("the function compiles");
     (
-        code.bindings.iter().take(code.captures.len()).map(|b| b.name.clone()).collect(),
+        code.bindings
+            .iter()
+            .take(code.captures.len())
+            .map(|b| b.name.clone())
+            .collect(),
         missed,
     )
 }
@@ -319,7 +326,11 @@ fn a_function_captures_only_what_it_mentions_and_its_guard_stays_quiet() {
     let function = first_function(&program);
     let mentions = crate::ast::function_mentions(function);
     let (captured, missed) = build(&compiler, function, Some(&mentions));
-    assert_eq!(captured, vec!["x".to_string()], "y is not mentioned, so not captured");
+    assert_eq!(
+        captured,
+        vec!["x".to_string()],
+        "y is not mentioned, so not captured"
+    );
     assert!(!missed);
     // Unpruned, both come through, in name order.
     let (all, missed) = build(&compiler, function, None);
@@ -336,7 +347,10 @@ fn a_name_the_analysis_left_out_but_the_code_uses_is_noticed_after_the_build() {
     let wrong = crate::ast::function_mentions(first_function(&uses_y));
     let (captured, missed) = build(&compiler, first_function(&uses_x), Some(&wrong));
     assert_eq!(captured, vec!["y".to_string()]);
-    assert!(missed, "the function looked up `x`, which the creator could see and it left out");
+    assert!(
+        missed,
+        "the function looked up `x`, which the creator could see and it left out"
+    );
 }
 
 #[test]

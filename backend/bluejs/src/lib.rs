@@ -61,6 +61,7 @@ mod parser;
 mod primitive;
 mod program_abi;
 mod program_debug;
+mod prop_map;
 mod property;
 mod regex_backrefs;
 mod regex_canonicalize;
@@ -69,7 +70,6 @@ mod regex_group_names;
 #[doc(hidden)]
 pub mod regex_worker;
 mod regexp;
-mod prop_map;
 mod slot_map;
 mod source_encoding;
 mod string;

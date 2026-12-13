@@ -539,7 +539,10 @@ pub(super) fn trace_parse_failure(kind: &str, source: &str, message: &str) {
             static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let _ = std::fs::create_dir_all(&dir);
-            let _ = std::fs::write(std::path::Path::new(&dir).join(format!("parse_failure_{n}.js")), source);
+            let _ = std::fs::write(
+                std::path::Path::new(&dir).join(format!("parse_failure_{n}.js")),
+                source,
+            );
         }
     }
 }

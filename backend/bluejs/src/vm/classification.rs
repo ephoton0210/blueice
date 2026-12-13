@@ -56,10 +56,9 @@ impl Vm {
             .call_names
             .binary_search_by_key(&at, |(call_offset, _)| *call_offset)
         {
-            Ok(index) => RuntimeError::TypeError(format!(
-                "{} is not a function",
-                code.call_names[index].1
-            )),
+            Ok(index) => {
+                RuntimeError::TypeError(format!("{} is not a function", code.call_names[index].1))
+            }
             Err(_) => error,
         }
     }

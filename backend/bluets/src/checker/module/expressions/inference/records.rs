@@ -128,8 +128,8 @@ impl<'a> ModuleChecker<'a> {
                 };
                 (name, close)
             } else if tokens[index].kind == TokenKind::String {
-                let name = unescaped_property_name(&tokens[index].text)
-                    .unwrap_or(&tokens[index].text);
+                let name =
+                    unescaped_property_name(&tokens[index].text).unwrap_or(&tokens[index].text);
                 (name.to_string(), index)
             } else {
                 (tokens[index].text.clone(), index)

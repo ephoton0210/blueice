@@ -23,7 +23,9 @@
 //! page's own frame and turned into the vertical box's frame, so turning that frame back leaves
 //! it as it was written. Form controls are always such boxes.
 
-use crate::block::{layout_block_level, layout_flow, Constraint, Forced, Margin, PendingAbs, Placed};
+use crate::block::{
+    layout_block_level, layout_flow, Constraint, Forced, Margin, PendingAbs, Placed,
+};
 use crate::ctx::{Combine, Ctx, Writing};
 use crate::fragment::{Fragment, FragmentKind, TextOrient};
 use blueice_dom::NodeId;
@@ -70,10 +72,26 @@ struct Turn {
 impl Turn {
     fn of(mode: Writing) -> Turn {
         match mode {
-            Writing::VerticalRl => Turn { block_reverse: true, line_reverse: true, inline_reverse: false },
-            Writing::VerticalLr => Turn { block_reverse: false, line_reverse: true, inline_reverse: false },
-            Writing::SidewaysLr => Turn { block_reverse: false, line_reverse: false, inline_reverse: true },
-            Writing::Horizontal => Turn { block_reverse: false, line_reverse: false, inline_reverse: false },
+            Writing::VerticalRl => Turn {
+                block_reverse: true,
+                line_reverse: true,
+                inline_reverse: false,
+            },
+            Writing::VerticalLr => Turn {
+                block_reverse: false,
+                line_reverse: true,
+                inline_reverse: false,
+            },
+            Writing::SidewaysLr => Turn {
+                block_reverse: false,
+                line_reverse: false,
+                inline_reverse: true,
+            },
+            Writing::Horizontal => Turn {
+                block_reverse: false,
+                line_reverse: false,
+                inline_reverse: false,
+            },
         }
     }
 
@@ -130,7 +148,11 @@ pub(crate) fn layout_vertical_flow(
                     definite_height: Some(content_width),
                 },
             );
-            Flow { children: table.children, extent: table.width, pending_abs: table.pending_abs }
+            Flow {
+                children: table.children,
+                extent: table.width,
+                pending_abs: table.pending_abs,
+            }
         }
         crate::ctx::Display::Flex
         | crate::ctx::Display::InlineFlex
@@ -150,11 +172,19 @@ pub(crate) fn layout_vertical_flow(
             } else {
                 crate::flex::layout_flex(ctx, node, &input)
             };
-            Flow { children: laid.children, extent: laid.extent, pending_abs: laid.pending_abs }
+            Flow {
+                children: laid.children,
+                extent: laid.extent,
+                pending_abs: laid.pending_abs,
+            }
         }
         _ => {
             let laid = layout_flow(ctx, node, room, None, true, true, &[]);
-            Flow { children: laid.children, extent: laid.extent, pending_abs: laid.pending_abs }
+            Flow {
+                children: laid.children,
+                extent: laid.extent,
+                pending_abs: laid.pending_abs,
+            }
         }
     };
     let height = content_height.unwrap_or_else(|| flow.extent.clamp(0.0, room));
@@ -175,7 +205,11 @@ pub(crate) fn layout_vertical_flow(
             PendingAbs { node: p.node, x, y }
         })
         .collect();
-    VerticalFlow { children, height, pending_abs }
+    VerticalFlow {
+        children,
+        height,
+        pending_abs,
+    }
 }
 
 /// Whether `c` stands upright in a vertical line under `text-orientation: mixed`.
@@ -198,20 +232,32 @@ pub(crate) fn upright_length(
     features: blueice_font::FeaturesId,
 ) -> f64 {
     // The font's vertical layout for the run as a whole: pair kerning and proportional widths.
-    if let Some(glyphs) = blueice_font::vertical_glyphs(text, bold, italic, face, features, size as f32) {
+    if let Some(glyphs) =
+        blueice_font::vertical_glyphs(text, bold, italic, face, features, size as f32)
+    {
         return glyphs.iter().map(|g| f64::from(g.advance)).sum();
     }
     text.chars()
-        .map(|c| match blueice_font::font_for_char_in(c, bold, italic, face) {
-            blueice_font::Glyphs::Static(font) => blueice_font::vertical_cell(font, c)
-                .map_or_else(
-                    || blueice_font::measure_text_width_in(&c.to_string(), size, bold, italic, face),
-                    |cell| f64::from(cell.advance) * size,
-                ),
-            blueice_font::Glyphs::Variable(_) => {
-                blueice_font::measure_text_width_in(&c.to_string(), size, bold, italic, face)
-            }
-        })
+        .map(
+            |c| match blueice_font::font_for_char_in(c, bold, italic, face) {
+                blueice_font::Glyphs::Static(font) => blueice_font::vertical_cell(font, c)
+                    .map_or_else(
+                        || {
+                            blueice_font::measure_text_width_in(
+                                &c.to_string(),
+                                size,
+                                bold,
+                                italic,
+                                face,
+                            )
+                        },
+                        |cell| f64::from(cell.advance) * size,
+                    ),
+                blueice_font::Glyphs::Variable(_) => {
+                    blueice_font::measure_text_width_in(&c.to_string(), size, bold, italic, face)
+                }
+            },
+        )
         .sum()
 }
 
@@ -239,12 +285,31 @@ fn content_room(ctx: &Ctx<'_>, child: &Fragment) -> (f64, f64) {
 /// box) into the page's frame. The parent's content box is `block` thick across the lines and
 /// `length` long down them; `line` says it is a line box, inside which the frame is turned the
 /// way lines are, not the way blocks are.
-fn rotate(ctx: &Ctx<'_>, children: &mut Vec<Fragment>, block: f64, length: f64, line: bool, turn: Turn) {
-    let reverse = if line { turn.line_reverse } else { turn.block_reverse };
+fn rotate(
+    ctx: &Ctx<'_>,
+    children: &mut Vec<Fragment>,
+    block: f64,
+    length: f64,
+    line: bool,
+    turn: Turn,
+) {
+    let reverse = if line {
+        turn.line_reverse
+    } else {
+        turn.block_reverse
+    };
     let mut out = Vec::with_capacity(children.len());
     for mut child in std::mem::take(children) {
-        let across = if reverse { block - (child.y + child.height) } else { child.y };
-        let along = if turn.inline_reverse { length - (child.x + child.width) } else { child.x };
+        let across = if reverse {
+            block - (child.y + child.height)
+        } else {
+            child.y
+        };
+        let along = if turn.inline_reverse {
+            length - (child.x + child.width)
+        } else {
+            child.x
+        };
         let (run, thick) = (child.width, child.height);
         // What is inside the child is turned relative to the child's own content box.
         let (inner_block, inner_length, inner_line) = match &child.kind {
@@ -260,10 +325,23 @@ fn rotate(ctx: &Ctx<'_>, children: &mut Vec<Fragment>, block: f64, length: f64, 
             child.turned_back = false;
         } else if let FragmentKind::Text(text) = &child.kind {
             let text = text.clone();
-            out.extend(split_runs(ctx, &child, &text, (along, run, thick, across), turn));
+            out.extend(split_runs(
+                ctx,
+                &child,
+                &text,
+                (along, run, thick, across),
+                turn,
+            ));
             continue;
         }
-        rotate(ctx, &mut child.children, inner_block, inner_length, inner_line, turn);
+        rotate(
+            ctx,
+            &mut child.children,
+            inner_block,
+            inner_length,
+            inner_line,
+            turn,
+        );
         child.x = across;
         child.y = along;
         child.width = thick;
@@ -352,7 +430,11 @@ fn split_runs(
     runs.into_iter()
         .map(|(text, orient)| {
             // A single run is the whole fragment, so its length is exactly the layout's.
-            let w = if count == 1 { run } else { measure(&text, orient) };
+            let w = if count == 1 {
+                run
+            } else {
+                measure(&text, orient)
+            };
             let y = if ccw { cursor - w } else { cursor };
             cursor = if ccw { y } else { cursor + w };
             Fragment {
@@ -377,11 +459,16 @@ pub(crate) fn block_extent(ctx: &Ctx<'_>, node: NodeId, mode: Writing) -> f64 {
     let style = ctx.style(node);
     let (padding, border) = (style.padding(0.0), style.border(0.0));
     let pb_v = padding.vertical() + border.vertical();
-    let room = style
-        .px("height", ctx.viewport_height)
-        .map_or((ctx.viewport_height - pb_v).max(1.0), |h| {
-            if style.is_border_box() { (h - pb_v).max(0.0) } else { h }
-        });
+    let room = style.px("height", ctx.viewport_height).map_or(
+        (ctx.viewport_height - pb_v).max(1.0),
+        |h| {
+            if style.is_border_box() {
+                (h - pb_v).max(0.0)
+            } else {
+                h
+            }
+        },
+    );
     let previous = ctx.writing.replace(mode);
     let previous_room = ctx.orth_room.replace(ctx.orth_room.get());
     let flow = layout_flow(ctx, node, room, None, true, true, &[]);
@@ -394,7 +481,12 @@ pub(crate) fn block_extent(ctx: &Ctx<'_>, node: NodeId, mode: Writing) -> f64 {
 /// width its own style asks for or the room the vertical box leaves across the page, and then
 /// turned into the frame the vertical box is laid out in, so that turning that frame back sets
 /// it right again.
-pub(crate) fn layout_orthogonal(ctx: &Ctx<'_>, node: NodeId, c: &Constraint, forced: Forced) -> Placed {
+pub(crate) fn layout_orthogonal(
+    ctx: &Ctx<'_>,
+    node: NodeId,
+    c: &Constraint,
+    forced: Forced,
+) -> Placed {
     let outer = ctx.writing.get();
     let turn = Turn::of(outer);
     ctx.writing.set(Writing::Horizontal);
@@ -407,7 +499,10 @@ pub(crate) fn layout_orthogonal(ctx: &Ctx<'_>, node: NodeId, c: &Constraint, for
         ctx,
         node,
         &inner,
-        Forced { width: forced.height, height: forced.width },
+        Forced {
+            width: forced.height,
+            height: forced.width,
+        },
     );
     let (page_width, page_height) = (placed.fragment.width, placed.fragment.height);
     let style = ctx.style_of_fragment(&placed.fragment);
@@ -416,12 +511,23 @@ pub(crate) fn layout_orthogonal(ctx: &Ctx<'_>, node: NodeId, c: &Constraint, for
     let length = (page_height - pad.top - pad.bottom - border.top - border.bottom).max(0.0);
     placed.fragment.width = page_height;
     placed.fragment.height = page_width;
-    unrotate(ctx, &mut placed.fragment.children, block, length, false, turn);
+    unrotate(
+        ctx,
+        &mut placed.fragment.children,
+        block,
+        length,
+        false,
+        turn,
+    );
     ctx.writing.set(outer);
     // The page's margins on the sides the turned frame names differently.
     let (left, right) = (placed.margin_left, placed.margin_right);
     let (top, bottom) = (placed.margin_top.value(), placed.margin_bottom.value());
-    let (turned_left, turned_right) = if turn.inline_reverse { (bottom, top) } else { (top, bottom) };
+    let (turned_left, turned_right) = if turn.inline_reverse {
+        (bottom, top)
+    } else {
+        (top, bottom)
+    };
     let (turned_top, turned_bottom) = match (turn.block_reverse, turn.inline_reverse) {
         (true, _) => (right, left),
         (false, true) => (left, right),
@@ -436,8 +542,16 @@ pub(crate) fn layout_orthogonal(ctx: &Ctx<'_>, node: NodeId, c: &Constraint, for
         .into_iter()
         .map(|p| PendingAbs {
             node: p.node,
-            x: if turn.inline_reverse { page_height - p.y } else { p.y },
-            y: if turn.block_reverse { page_width - p.x } else { p.x },
+            x: if turn.inline_reverse {
+                page_height - p.y
+            } else {
+                p.y
+            },
+            y: if turn.block_reverse {
+                page_width - p.x
+            } else {
+                p.x
+            },
         })
         .collect();
     placed.preferred_width = placed.fragment.width;
@@ -448,8 +562,19 @@ pub(crate) fn layout_orthogonal(ctx: &Ctx<'_>, node: NodeId, c: &Constraint, for
 
 /// The inverse of [`rotate`]: `children`, in the page's frame and relative to their parent's
 /// content box that is `block` wide and `length` tall, put into the turned frame.
-fn unrotate(ctx: &Ctx<'_>, children: &mut [Fragment], block: f64, length: f64, line: bool, turn: Turn) {
-    let reverse = if line { turn.line_reverse } else { turn.block_reverse };
+fn unrotate(
+    ctx: &Ctx<'_>,
+    children: &mut [Fragment],
+    block: f64,
+    length: f64,
+    line: bool,
+    turn: Turn,
+) {
+    let reverse = if line {
+        turn.line_reverse
+    } else {
+        turn.block_reverse
+    };
     for child in children.iter_mut() {
         let (x, y, w, h) = (child.x, child.y, child.width, child.height);
         let (inner_block, inner_length, inner_line) = match &child.kind {
@@ -464,9 +589,20 @@ fn unrotate(ctx: &Ctx<'_>, children: &mut [Fragment], block: f64, length: f64, l
                 )
             }
         };
-        unrotate(ctx, &mut child.children, inner_block, inner_length, inner_line, turn);
+        unrotate(
+            ctx,
+            &mut child.children,
+            inner_block,
+            inner_length,
+            inner_line,
+            turn,
+        );
         child.y = if reverse { block - (x + w) } else { x };
-        child.x = if turn.inline_reverse { length - (y + h) } else { y };
+        child.x = if turn.inline_reverse {
+            length - (y + h)
+        } else {
+            y
+        };
         child.width = h;
         child.height = w;
         child.baseline = None;
@@ -544,24 +680,46 @@ mod tests {
         assert!(!t.is_empty());
         for (_, orient, x, y, w, h) in &t {
             assert_eq!(*orient, TextOrient::Sideways, "Latin lies on its side");
-            assert!(*x >= 0.0 && x + w <= 100.0 + 0.01, "inside the box across: {x} {w}");
-            assert!(*y >= 0.0 && y + h <= 300.0 + 0.01, "inside the box along: {y} {h}");
+            assert!(
+                *x >= 0.0 && x + w <= 100.0 + 0.01,
+                "inside the box across: {x} {w}"
+            );
+            assert!(
+                *y >= 0.0 && y + h <= 300.0 + 0.01,
+                "inside the box along: {y} {h}"
+            );
         }
         // "aaa bbb ccc ddd eee fff" is about 150px of text, so it is one column of six words
         assert_eq!(t.len(), 6);
         assert!(t.iter().all(|r| r.2 == t[0].2), "all in one column");
         assert_eq!(t[0].3, 0.0, "starts at the top");
-        assert!(t.windows(2).all(|w| w[1].3 > w[0].3), "each word is below the one before");
+        assert!(
+            t.windows(2).all(|w| w[1].3 > w[0].3),
+            "each word is below the one before"
+        );
     }
 
     #[test]
     fn a_text_run_is_as_long_down_the_page_as_it_is_wide_across_a_horizontal_page() {
-        let vertical = body("<div>hello</div>", "div { writing-mode: vertical-rl; width: 60px; height: 200px }");
+        let vertical = body(
+            "<div>hello</div>",
+            "div { writing-mode: vertical-rl; width: 60px; height: 200px }",
+        );
         let horizontal = body("<div>hello</div>", "div { width: 200px }");
         let v = &texts(div(&vertical))[0];
         let h = &texts(div(&horizontal))[0];
-        assert!((v.5 - h.4).abs() < 0.01, "length down == length across: {} vs {}", v.5, h.4);
-        assert!((v.4 - h.5).abs() < 0.01, "column width == line height: {} vs {}", v.4, h.5);
+        assert!(
+            (v.5 - h.4).abs() < 0.01,
+            "length down == length across: {} vs {}",
+            v.5,
+            h.4
+        );
+        assert!(
+            (v.4 - h.5).abs() < 0.01,
+            "column width == line height: {} vs {}",
+            v.4,
+            h.5
+        );
     }
 
     #[test]
@@ -578,10 +736,16 @@ mod tests {
             columns
         };
         let rl = lines("vertical-rl");
-        assert!(rl.windows(2).all(|w| w[0] > w[1]), "each line is left of the one before: {rl:?}");
+        assert!(
+            rl.windows(2).all(|w| w[0] > w[1]),
+            "each line is left of the one before: {rl:?}"
+        );
         assert!(rl[0] + 20.0 > 199.0, "the first line is at the right edge");
         let lr = lines("vertical-lr");
-        assert!(lr.windows(2).all(|w| w[0] < w[1]), "each line is right of the one before: {lr:?}");
+        assert!(
+            lr.windows(2).all(|w| w[0] < w[1]),
+            "each line is right of the one before: {lr:?}"
+        );
         assert!(lr[0] < 1.0, "the first line is at the left edge");
     }
 
@@ -593,10 +757,16 @@ mod tests {
         );
         let t = texts(div(&f));
         assert_eq!(t.len(), 2, "{t:?}");
-        assert_eq!((t[0].0.as_str(), t[0].1), ("\u{65e5}\u{672c}\u{8a9e}", TextOrient::Upright));
+        assert_eq!(
+            (t[0].0.as_str(), t[0].1),
+            ("\u{65e5}\u{672c}\u{8a9e}", TextOrient::Upright)
+        );
         assert_eq!((t[1].0.as_str(), t[1].1), ("abc", TextOrient::Sideways));
         assert_eq!(t[0].3, 0.0);
-        assert!((t[1].3 - (t[0].3 + t[0].5)).abs() < 0.01, "abc follows 日本語 down the line");
+        assert!(
+            (t[1].3 - (t[0].3 + t[0].5)).abs() < 0.01,
+            "abc follows 日本語 down the line"
+        );
         // an upright run is three characters tall, one em each
         assert!((t[0].5 - 48.0).abs() < 1.0, "{}", t[0].5);
     }
@@ -612,11 +782,18 @@ mod tests {
 
     #[test]
     fn an_auto_height_vertical_box_is_as_tall_as_its_longest_line() {
-        let f = body("<div>hello</div>", "div { writing-mode: vertical-rl; width: 60px }");
+        let f = body(
+            "<div>hello</div>",
+            "div { writing-mode: vertical-rl; width: 60px }",
+        );
         let d = div(&f);
         let run = texts(d)[0].5;
         assert_eq!(d.width, 60.0);
-        assert!((d.height - run).abs() < 0.01, "height {} is the line's length {run}", d.height);
+        assert!(
+            (d.height - run).abs() < 0.01,
+            "height {} is the line's length {run}",
+            d.height
+        );
     }
 
     #[test]
@@ -627,7 +804,10 @@ mod tests {
         );
         let t = texts(div(&f));
         assert!(t.len() >= 2, "twelve characters do not fit in 100px: {t:?}");
-        assert!(t.iter().all(|r| r.3 + r.5 <= 100.01), "no line is longer than the box");
+        assert!(
+            t.iter().all(|r| r.3 + r.5 <= 100.01),
+            "no line is longer than the box"
+        );
     }
 
     #[test]
@@ -645,7 +825,12 @@ mod tests {
             "div { writing-mode: vertical-rl; width: 100px; height: 200px; padding: 0 30px 0 0; box-sizing: border-box }",
         );
         let t = &texts(div(&f))[0];
-        assert!(t.2 + t.4 <= 70.01, "the column ends 30px short of the right edge: {} + {}", t.2, t.4);
+        assert!(
+            t.2 + t.4 <= 70.01,
+            "the column ends 30px short of the right edge: {} + {}",
+            t.2,
+            t.4
+        );
     }
 
     /// Every fragment under `f` as `(node tag or kind, x, y, width, height)` in the coordinates
@@ -670,8 +855,13 @@ mod tests {
     #[test]
     fn a_replaced_element_in_a_vertical_box_keeps_its_page_size() {
         let f = body("<div class=v>a<img width=40 height=20>b</div>", VBOX);
-        let found = boxes(div(&f)).into_iter().any(|b| (b.2, b.3) == (40.0, 20.0));
-        assert!(found, "an image 40 wide and 20 tall is 40 wide and 20 tall on the page");
+        let found = boxes(div(&f))
+            .into_iter()
+            .any(|b| (b.2, b.3) == (40.0, 20.0));
+        assert!(
+            found,
+            "an image 40 wide and 20 tall is 40 wide and 20 tall on the page"
+        );
     }
 
     #[test]
@@ -687,8 +877,15 @@ mod tests {
         // "abc" is as wide across the page as it is when written horizontally
         let flat = body("<div>abc</div>", "div { width: 200px }");
         let w = texts(div(&flat))[0].4;
-        assert!((horizontal[0].4 - w).abs() < 0.01, "{} vs {w}", horizontal[0].4);
-        assert!(horizontal[0].5 < 40.0, "and one line high, not as long as the word");
+        assert!(
+            (horizontal[0].4 - w).abs() < 0.01,
+            "{} vs {w}",
+            horizontal[0].4
+        );
+        assert!(
+            horizontal[0].5 < 40.0,
+            "and one line high, not as long as the word"
+        );
     }
 
     #[test]
@@ -698,12 +895,18 @@ mod tests {
             VBOX,
         );
         let t = texts(div(&f));
-        assert!(t.len() >= 6 && t.iter().all(|r| r.1 == TextOrient::Horizontal), "{t:?}");
+        assert!(
+            t.len() >= 6 && t.iter().all(|r| r.1 == TextOrient::Horizontal),
+            "{t:?}"
+        );
         // wrapped in 120px: several rows, each starting at the same x, stacked downward
         let mut rows: Vec<f64> = t.iter().map(|r| r.3).collect();
         rows.dedup();
         assert!(rows.len() >= 2, "more than one row: {rows:?}");
-        assert!(rows.windows(2).all(|w| w[1] > w[0]), "rows go down the page: {rows:?}");
+        assert!(
+            rows.windows(2).all(|w| w[1] > w[0]),
+            "rows go down the page: {rows:?}"
+        );
         assert!(t.iter().all(|r| r.2 + r.4 <= 300.01), "inside the box");
         let right = t.iter().map(|r| r.2 + r.4).fold(0.0, f64::max);
         assert!((100.0..=300.01).contains(&right));
@@ -715,7 +918,9 @@ mod tests {
             "<div class=v style='position:relative'>text<span style='position:absolute;left:10px;top:20px;width:30px;height:35px;background:red'></span></div>",
             VBOX,
         );
-        let found = boxes(div(&f)).into_iter().any(|b| b == (10.0, 20.0, 30.0, 35.0));
+        let found = boxes(div(&f))
+            .into_iter()
+            .any(|b| b == (10.0, 20.0, 30.0, 35.0));
         assert!(found, "{:?}", boxes(div(&f)));
     }
 
@@ -725,18 +930,30 @@ mod tests {
             "<div class=v><div style='float:left;width:50px;height:30px'></div>text</div>",
             VBOX,
         );
-        let float = boxes(div(&f)).into_iter().find(|b| (b.2, b.3) == (50.0, 30.0)).expect("the float");
+        let float = boxes(div(&f))
+            .into_iter()
+            .find(|b| (b.2, b.3) == (50.0, 30.0))
+            .expect("the float");
         assert_eq!(float.1, 0.0, "at the top of the box");
-        assert!(float.0 + 50.0 > 299.0, "in the first column, which is at the right");
+        assert!(
+            float.0 + 50.0 > 299.0,
+            "in the first column, which is at the right"
+        );
     }
 
     #[test]
     fn a_table_in_a_vertical_box_runs_its_columns_down_the_page() {
-        let f = body("<div class=v><table><tr><td>aa</td><td>bb</td></tr></table></div>", VBOX);
+        let f = body(
+            "<div class=v><table><tr><td>aa</td><td>bb</td></tr></table></div>",
+            VBOX,
+        );
         let t = texts(div(&f));
         let (a, b) = (&t[0], &t[1]);
         assert_eq!((a.0.as_str(), b.0.as_str()), ("aa", "bb"));
-        assert!(b.3 > a.3 + 10.0, "the second cell is below the first: {a:?} {b:?}");
+        assert!(
+            b.3 > a.3 + 10.0,
+            "the second cell is below the first: {a:?} {b:?}"
+        );
         assert!((a.2 - b.2).abs() < 1.0, "in the same column of the page");
     }
 
@@ -746,26 +963,42 @@ mod tests {
             "<div class=v><div style='display:flex'><i style='display:block;width:20px;height:30px'></i><i style='display:block;width:20px;height:30px'></i></div></div>",
             VBOX,
         );
-        let items: Vec<_> = boxes(div(&f)).into_iter().filter(|b| (b.2, b.3) == (20.0, 30.0)).collect();
+        let items: Vec<_> = boxes(div(&f))
+            .into_iter()
+            .filter(|b| (b.2, b.3) == (20.0, 30.0))
+            .collect();
         assert_eq!(items.len(), 2, "{items:?}");
-        assert!(items[1].1 > items[0].1 + 19.0, "the second item is below the first: {items:?}");
+        assert!(
+            items[1].1 > items[0].1 + 19.0,
+            "the second item is below the first: {items:?}"
+        );
     }
 
     #[test]
     fn sideways_lr_runs_up_the_page_and_stacks_its_lines_from_the_left() {
-        let css = "div { writing-mode: sideways-lr; width: 200px; height: 80px; line-height: 20px }";
+        let css =
+            "div { writing-mode: sideways-lr; width: 200px; height: 80px; line-height: 20px }";
         let f = body(&format!("<div>{LATIN}</div>"), css);
         let t = texts(div(&f));
         assert!(t.iter().all(|r| r.1 == TextOrient::SidewaysCcw), "{t:?}");
         // each line starts at the bottom of the box and its words climb
         let first_line: Vec<_> = t.iter().filter(|r| r.2 == t[0].2).collect();
         assert!(first_line.len() >= 2);
-        assert!(first_line.windows(2).all(|w| w[1].3 < w[0].3), "each word is above the one before");
+        assert!(
+            first_line.windows(2).all(|w| w[1].3 < w[0].3),
+            "each word is above the one before"
+        );
         let bottom = first_line[0].3 + first_line[0].5;
-        assert!((bottom - 80.0).abs() < 0.01, "the line starts at the bottom: {bottom}");
+        assert!(
+            (bottom - 80.0).abs() < 0.01,
+            "the line starts at the bottom: {bottom}"
+        );
         let mut columns: Vec<f64> = t.iter().map(|r| r.2).collect();
         columns.dedup();
-        assert!(columns.len() >= 2 && columns.windows(2).all(|w| w[1] > w[0]), "lines go rightward: {columns:?}");
+        assert!(
+            columns.len() >= 2 && columns.windows(2).all(|w| w[1] > w[0]),
+            "lines go rightward: {columns:?}"
+        );
         assert!(columns[0] < 1.0, "the first line is at the left edge");
     }
 
@@ -776,7 +1009,11 @@ mod tests {
             "div { writing-mode: sideways-lr; width: 100px; height: 200px; padding: 0 0 15px 0; box-sizing: border-box }",
         );
         let t = &texts(div(&f))[0];
-        assert!((t.3 + t.5 - 185.0).abs() < 0.01, "starts 15px above the bottom: {}", t.3 + t.5);
+        assert!(
+            (t.3 + t.5 - 185.0).abs() < 0.01,
+            "starts 15px above the bottom: {}",
+            t.3 + t.5
+        );
     }
 
     #[test]
@@ -788,7 +1025,10 @@ mod tests {
         let t = texts(div(&f));
         assert!(t.iter().all(|r| r.1 == TextOrient::Horizontal), "{t:?}");
         let flat = body("<div>abc</div>", "div { width: 200px }");
-        assert!((t[0].4 - texts(div(&flat))[0].4).abs() < 0.01, "as wide as it is written");
+        assert!(
+            (t[0].4 - texts(div(&flat))[0].4).abs() < 0.01,
+            "as wide as it is written"
+        );
     }
 
     #[test]
@@ -800,7 +1040,11 @@ mod tests {
         let t = texts(div(&f));
         let year = t.iter().find(|r| r.0 == "2026").expect("the digits");
         assert_eq!(year.1, TextOrient::Combined);
-        assert!((year.5 - 16.0).abs() < 0.01, "one em long, not four digits: {}", year.5);
+        assert!(
+            (year.5 - 16.0).abs() < 0.01,
+            "one em long, not four digits: {}",
+            year.5
+        );
         // and the line is as long as 平成 plus one em
         let era = t.iter().find(|r| r.0 == "\u{5e73}\u{6210}").unwrap();
         assert!((year.3 - (era.3 + era.5)).abs() < 0.01);
@@ -818,7 +1062,10 @@ mod tests {
         assert_eq!(combined[0].0, "12 34");
         assert!((combined[0].5 - 16.0).abs() < 0.01, "one em long");
         let year = t.iter().find(|r| r.0 == "\u{5e74}").unwrap();
-        assert!((year.3 - (combined[0].3 + 16.0)).abs() < 0.01, "the next character follows the cell directly");
+        assert!(
+            (year.3 - (combined[0].3 + 16.0)).abs() < 0.01,
+            "the next character follows the cell directly"
+        );
     }
 
     #[test]
@@ -829,19 +1076,32 @@ mod tests {
         let runs: Vec<(&str, TextOrient)> = t.iter().map(|r| (r.0.as_str(), r.1)).collect();
         assert_eq!(
             runs,
-            [("\u{7b2c}", TextOrient::Upright), ("12", TextOrient::Combined), ("\u{6708}", TextOrient::Upright)]
+            [
+                ("\u{7b2c}", TextOrient::Upright),
+                ("12", TextOrient::Combined),
+                ("\u{6708}", TextOrient::Upright)
+            ]
         );
         let f = body("<div>\u{7b2c}123\u{6708}</div>", css);
         let t = texts(div(&f));
-        assert!(t.iter().any(|r| r.0 == "123" && r.1 == TextOrient::Sideways), "{t:?}");
+        assert!(
+            t.iter()
+                .any(|r| r.0 == "123" && r.1 == TextOrient::Sideways),
+            "{t:?}"
+        );
         // a single digit is combined too, which stands it upright
         let f = body("<div>\u{7b2c}5\u{6708}</div>", css);
-        assert!(texts(div(&f)).iter().any(|r| r.0 == "5" && r.1 == TextOrient::Combined));
+        assert!(texts(div(&f))
+            .iter()
+            .any(|r| r.0 == "5" && r.1 == TextOrient::Combined));
     }
 
     #[test]
     fn without_text_combine_upright_digits_lie_down() {
-        let f = body("<div>12</div>", "div { writing-mode: vertical-rl; width: 60px; height: 300px }");
+        let f = body(
+            "<div>12</div>",
+            "div { writing-mode: vertical-rl; width: 60px; height: 300px }",
+        );
         assert_eq!(texts(div(&f))[0].1, TextOrient::Sideways);
     }
 
@@ -851,7 +1111,10 @@ mod tests {
             "<div class=v>\u{65e5}<input value=\"abc\" style=\"width:60px\">\u{672c}</div>",
             VBOX,
         );
-        let flat = body("<div style='width:400px'><input value=\"abc\" style=\"width:60px\"></div>", "");
+        let flat = body(
+            "<div style='width:400px'><input value=\"abc\" style=\"width:60px\"></div>",
+            "",
+        );
         let control = |f: &Fragment| -> (f64, f64) {
             fn find(f: &Fragment) -> Option<(f64, f64)> {
                 if matches!(f.kind, FragmentKind::NativeControl { .. }) {
@@ -862,9 +1125,15 @@ mod tests {
             find(f).expect("the control")
         };
         let (v, h) = (control(&f), control(&flat));
-        assert!((v.0 - h.0).abs() < 0.5 && (v.1 - h.1).abs() < 0.5, "{v:?} vs {h:?}");
+        assert!(
+            (v.0 - h.0).abs() < 0.5 && (v.1 - h.1).abs() < 0.5,
+            "{v:?} vs {h:?}"
+        );
         let t = texts(div(&f));
-        assert!(t.iter().any(|r| r.0 == "\u{672c}"), "the text after the control is still there: {t:?}");
+        assert!(
+            t.iter().any(|r| r.0 == "\u{672c}"),
+            "the text after the control is still there: {t:?}"
+        );
         let (before, after) = (
             t.iter().find(|r| r.0 == "\u{65e5}").unwrap(),
             t.iter().find(|r| r.0 == "\u{672c}").unwrap(),
@@ -872,7 +1141,11 @@ mod tests {
         // on a vertical line a horizontal box takes room along the line by its height; its width
         // reaches across the column
         let gap = after.3 - (before.3 + before.5);
-        assert!(gap >= h.1 - 0.5 && gap < h.1 + 12.0, "the control takes its {} of height: {t:?}", h.1);
+        assert!(
+            gap >= h.1 - 0.5 && gap < h.1 + 12.0,
+            "the control takes its {} of height: {t:?}",
+            h.1
+        );
         assert!(h.0 <= v.0 + 0.5, "and still its {} across", h.0);
     }
 
@@ -880,30 +1153,46 @@ mod tests {
     fn a_vertical_rl_box_in_a_vertical_lr_box_stacks_its_own_lines_from_its_own_right() {
         let inner = "<p style='writing-mode:vertical-rl;width:150px;height:120px'>aaa bbb ccc ddd eee fff ggg hhh</p>";
         let f = body(
-            &format!("<div style='writing-mode:vertical-lr;width:300px;height:200px'>{inner}</div>"),
+            &format!(
+                "<div style='writing-mode:vertical-lr;width:300px;height:200px'>{inner}</div>"
+            ),
             "",
         );
         let t = texts(div(&f));
         let first = &t[0];
-        assert!(first.2 + first.4 > 149.0, "the first column is at the right of the 150px box: {first:?}");
+        assert!(
+            first.2 + first.4 > 149.0,
+            "the first column is at the right of the 150px box: {first:?}"
+        );
         let mut columns: Vec<f64> = t.iter().map(|r| r.2).collect();
         columns.dedup();
-        assert!(columns.len() >= 2 && columns.windows(2).all(|w| w[1] < w[0]), "later lines go left: {columns:?}");
+        assert!(
+            columns.len() >= 2 && columns.windows(2).all(|w| w[1] < w[0]),
+            "later lines go left: {columns:?}"
+        );
         // and the box itself sits at the left of the outer one, where lr puts its first block
         let p = &div(&f).children[0];
         assert_eq!(p.x, 0.0);
         // the other way round
         let inner = "<p style='writing-mode:vertical-lr;width:150px;height:120px'>aaa bbb ccc ddd eee fff ggg hhh</p>";
         let f = body(
-            &format!("<div style='writing-mode:vertical-rl;width:300px;height:200px'>{inner}</div>"),
+            &format!(
+                "<div style='writing-mode:vertical-rl;width:300px;height:200px'>{inner}</div>"
+            ),
             "",
         );
         let t = texts(div(&f));
         let first = &t[0];
-        assert!(first.2 >= 150.0 - 0.01 && first.2 < 170.0, "the lr box is at the right, its first column at its left: {first:?}");
+        assert!(
+            first.2 >= 150.0 - 0.01 && first.2 < 170.0,
+            "the lr box is at the right, its first column at its left: {first:?}"
+        );
         let mut columns: Vec<f64> = t.iter().map(|r| r.2).collect();
         columns.dedup();
-        assert!(columns.windows(2).all(|w| w[1] > w[0]), "its lines go right: {columns:?}");
+        assert!(
+            columns.windows(2).all(|w| w[1] > w[0]),
+            "its lines go right: {columns:?}"
+        );
     }
 
     #[test]
@@ -927,7 +1216,11 @@ mod tests {
             "the second item starts one item height ({item_height}) below the first: {a} {b}"
         );
         // and each item is as wide across the page as it is written (100px)
-        let widths: Vec<f64> = boxes(div(&f)).iter().filter(|b| (b.2 - 100.0).abs() < 0.01).map(|b| b.2).collect();
+        let widths: Vec<f64> = boxes(div(&f))
+            .iter()
+            .filter(|b| (b.2 - 100.0).abs() < 0.01)
+            .map(|b| b.2)
+            .collect();
         assert!(widths.len() >= 2, "{:?}", boxes(div(&f)));
     }
 
@@ -946,7 +1239,10 @@ mod tests {
         );
         let t = texts(div(&grid));
         let (a, b) = (&t[0], &t[1]);
-        assert!(b.3 >= a.3 + 49.0, "the second column of the grid starts below the first: {a:?} {b:?}");
+        assert!(
+            b.3 >= a.3 + 49.0,
+            "the second column of the grid starts below the first: {a:?} {b:?}"
+        );
     }
 
     #[test]
@@ -957,7 +1253,10 @@ mod tests {
         let float = &f.children[0];
         let mut columns: Vec<f64> = texts(float).iter().map(|r| r.2).collect();
         columns.dedup();
-        assert!(columns.len() >= 3, "wraps into several columns: {columns:?}");
+        assert!(
+            columns.len() >= 3,
+            "wraps into several columns: {columns:?}"
+        );
         assert!(
             (float.width - 20.0 * columns.len() as f64).abs() < 0.01,
             "{} wide for {} columns of 20px",
@@ -1022,7 +1321,8 @@ mod tests {
         assert_eq!(f.children[0].y, 0.0);
         assert_eq!(f.children[1].y, f.children[0].height);
         assert_eq!(f.children[2].y, f.children[1].y + 80.0);
-        assert!(texts(&f.children[0]).iter().all(|t| t.1 == TextOrient::Horizontal));
+        assert!(texts(&f.children[0])
+            .iter()
+            .all(|t| t.1 == TextOrient::Horizontal));
     }
 }
-

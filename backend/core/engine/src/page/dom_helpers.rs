@@ -286,7 +286,12 @@ pub(crate) fn find_fragment_bounds(
             let (left, top) = (a.x.min(b.x), a.y.min(b.y));
             let right = (a.x + a.width).max(b.x + b.width);
             let bottom = (a.y + a.height).max(b.y + b.height);
-            blueice_ipc::Bounds { x: left, y: top, width: right - left, height: bottom - top }
+            blueice_ipc::Bounds {
+                x: left,
+                y: top,
+                width: right - left,
+                height: bottom - top,
+            }
         })
 }
 

@@ -24,7 +24,10 @@ fn message(source: &str) -> String {
 fn a_call_through_a_name_or_a_member_chain_is_named() {
     assert_eq!(message("let f; f();"), "f is not a function");
     assert_eq!(message("let f = 3; f();"), "f is not a function");
-    assert_eq!(message("let o = {}; o.missing();"), "o.missing is not a function");
+    assert_eq!(
+        message("let o = {}; o.missing();"),
+        "o.missing is not a function"
+    );
     assert_eq!(
         message("let a = { b: {} }; a.b.c();"),
         "a.b.c is not a function"
@@ -35,10 +38,7 @@ fn a_call_through_a_name_or_a_member_chain_is_named() {
 
 #[test]
 fn computed_members_and_other_callees_get_a_generic_description() {
-    assert_eq!(
-        message("let a = [1]; a[0]();"),
-        "a[...] is not a function"
-    );
+    assert_eq!(message("let a = [1]; a[0]();"), "a[...] is not a function");
     assert_eq!(
         message("let g = () => 1; g()();"),
         "(intermediate value) is not a function"
@@ -64,7 +64,10 @@ fn a_callback_a_builtin_rejects_is_not_blamed_on_the_builtin() {
     // `map` is a function; it is the callback that is not. The message must not say
     // "arr.map is not a function".
     let text = message("[1].map(undefined);");
-    assert!(!text.contains("arr.map") && !text.contains("map is not a function"), "{text}");
+    assert!(
+        !text.contains("arr.map") && !text.contains("map is not a function"),
+        "{text}"
+    );
     assert!(text.contains("callable"), "{text}");
 }
 

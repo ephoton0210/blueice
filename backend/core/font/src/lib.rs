@@ -52,9 +52,9 @@ mod opentype;
 mod shape;
 mod variable;
 pub use opentype::{
-    control_char_widths,
-    char_advances, face_supports_feature, is_complex, register_features, shape_for_drawing, shape_text, starts_rtl,
-    vertical_cell, vertical_glyph, vertical_glyphs, DrawGlyph, FeaturesId, VerticalCell, VerticalGlyph,
+    char_advances, control_char_widths, face_supports_feature, is_complex, register_features,
+    shape_for_drawing, shape_text, starts_rtl, vertical_cell, vertical_glyph, vertical_glyphs,
+    DrawGlyph, FeaturesId, VerticalCell, VerticalGlyph,
 };
 pub use shape::{is_mark, mirrored, shape_with, vertical_form, visual_order};
 pub use variable::{Axis, VarInstance, Variation};
@@ -272,7 +272,12 @@ pub fn bundled_font_bytes(name: &str) -> Option<&'static [u8]> {
         "dejavusansoblique" | "dejavusansitalic" => FONT_ITALIC,
         "dejavusansboldoblique" | "dejavusansbolditalic" => FONT_BOLD_ITALIC,
         "notosanstc" | "notosanstcregular" => FONT_CJK_FALLBACK,
-        other => return SCRIPT_FACES.iter().find(|f| f.names.contains(&other)).map(|f| f.bytes),
+        other => {
+            return SCRIPT_FACES
+                .iter()
+                .find(|f| f.names.contains(&other))
+                .map(|f| f.bytes)
+        }
     })
 }
 
@@ -387,12 +392,7 @@ impl Glyphs {
 
 /// [`font_for_char`] with a page's own face tried first: `face` if it has a glyph for `c`,
 /// otherwise whatever the bundled fonts would use.
-pub fn font_for_char_in(
-    c: char,
-    bold: bool,
-    italic: bool,
-    face: Option<web::WebFontId>,
-) -> Glyphs {
+pub fn font_for_char_in(c: char, bold: bool, italic: bool, face: Option<web::WebFontId>) -> Glyphs {
     if let Some(font) = face.and_then(|id| web::font_for(id, c)) {
         return font;
     }
@@ -416,7 +416,14 @@ pub fn measure_text_width_in(
     italic: bool,
     face: Option<web::WebFontId>,
 ) -> f64 {
-    measure_text_width_features(text, font_size_px, bold, italic, face, FeaturesId::default())
+    measure_text_width_features(
+        text,
+        font_size_px,
+        bold,
+        italic,
+        face,
+        FeaturesId::default(),
+    )
 }
 
 /// [`measure_text_width_in`] with the OpenType features the text asks for. Text is as wide as the
@@ -447,7 +454,11 @@ pub fn measure_text_width_features(
         // A face's `size-adjust` can change after text in it was measured.
         face.map_or(1.0, web::size_adjust).to_bits(),
     );
-    if let Some(known) = WIDTHS.lock().ok().and_then(|m| m.as_ref().and_then(|m| m.get(&key).copied())) {
+    if let Some(known) = WIDTHS
+        .lock()
+        .ok()
+        .and_then(|m| m.as_ref().and_then(|m| m.get(&key).copied()))
+    {
         return known;
     }
     let width = measure_uncached(text, font_size_px, bold, italic, face, features);
@@ -499,7 +510,9 @@ pub fn shape_in(
     italic: bool,
     face: Option<web::WebFontId>,
 ) -> std::borrow::Cow<'_, str> {
-    shape_with(text, |c| font_for_char_in(c, bold, italic, face).has_glyph(c))
+    shape_with(text, |c| {
+        font_for_char_in(c, bold, italic, face).has_glyph(c)
+    })
 }
 
 /// Whether `font` is a bundled face that exists in Regular only (the CJK face and the script
@@ -508,8 +521,13 @@ pub fn is_regular_only_fallback(font: Glyphs) -> bool {
     let Glyphs::Static(f) = font else {
         return false;
     };
-    fonts().cjk_fallback.get().is_some_and(|c| std::ptr::eq(c, f))
-        || SCRIPT_FONTS.iter().any(|slot| slot.get().is_some_and(|c| std::ptr::eq(c, f)))
+    fonts()
+        .cjk_fallback
+        .get()
+        .is_some_and(|c| std::ptr::eq(c, f))
+        || SCRIPT_FONTS
+            .iter()
+            .any(|slot| slot.get().is_some_and(|c| std::ptr::eq(c, f)))
 }
 
 /// A glyph bitmap made bold by smearing it `smear` pixels sideways and slanted by shearing it
@@ -579,7 +597,10 @@ pub fn normal_line_height_in(font_size_px: f64, face: Option<web::WebFontId>) ->
     let font_size_px = adjusted_size(font_size_px, face);
     let metrics = font.horizontal_line_metrics(font_size_px as f32)?;
     let gap = f64::from(metrics.line_gap).max(system::extra_line_gap(id) * font_size_px);
-    let (a, d) = (f64::from(metrics.ascent).round(), f64::from(-metrics.descent).round());
+    let (a, d) = (
+        f64::from(metrics.ascent).round(),
+        f64::from(-metrics.descent).round(),
+    );
     Some(a + d + gap.round())
 }
 
@@ -606,7 +627,11 @@ pub fn ascent_descent_in(
                     }
                     let height = normal_line_height_in(font_size_px, face).unwrap_or(a + d);
                     let half = (d - d.floor() - 0.5).abs() < 1e-6;
-                    let descent = if half { d.ceil() } else { (d * 64.0 - 1e-6).ceil() / 64.0 };
+                    let descent = if half {
+                        d.ceil()
+                    } else {
+                        (d * 64.0 - 1e-6).ceil() / 64.0
+                    };
                     (height - descent, descent)
                 }
                 None => (size * 0.93, size * 0.24),
@@ -759,12 +784,21 @@ mod tests {
             ("\u{DC3}\u{DD2}\u{D82}\u{DC4}\u{DBD}", "Sinhala"),
             ("\u{E2A}\u{E27}\u{E31}\u{E2A}\u{E14}\u{E35}", "Thai"),
             ("\u{E9A}\u{EAD}\u{E81}\u{EB5}", "Lao"),
-            ("\u{1019}\u{103C}\u{1014}\u{103A}\u{1019}\u{102C}", "Myanmar"),
+            (
+                "\u{1019}\u{103C}\u{1014}\u{103A}\u{1019}\u{102C}",
+                "Myanmar",
+            ),
             ("\u{1781}\u{17D2}\u{1798}\u{17C2}\u{179A}", "Khmer"),
             ("\u{1200}\u{1201}\u{1202}\u{1240}\u{1260}", "Ethiopic"),
-            ("\u{F56}\u{F7C}\u{F51}\u{F0B}\u{F66}\u{F90}\u{F51}", "Tibetan"),
+            (
+                "\u{F56}\u{F7C}\u{F51}\u{F0B}\u{F66}\u{F90}\u{F51}",
+                "Tibetan",
+            ),
             ("\u{13E3}\u{13B3}\u{13A9}", "Cherokee"),
-            ("\u{1823}\u{1829}\u{1829}\u{182D}\u{1823}\u{182F}", "Mongolian"),
+            (
+                "\u{1823}\u{1829}\u{1829}\u{182D}\u{1823}\u{182F}",
+                "Mongolian",
+            ),
             ("\u{78B}\u{7A8}\u{788}\u{7AC}\u{780}\u{7A8}", "Thaana"),
             ("\u{723}\u{718}\u{72A}\u{71D}\u{71D}\u{710}", "Syriac"),
             ("\u{A997}\u{A9AE}", "Javanese"),
@@ -781,7 +815,10 @@ mod tests {
                 if script != "Lao" {
                     assert!(!std::ptr::eq(f, dejavu), "{script}: not drawn by DejaVu");
                 }
-                assert!(!std::ptr::eq(f, cjk_fallback()), "{script}: not drawn by the CJK face");
+                assert!(
+                    !std::ptr::eq(f, cjk_fallback()),
+                    "{script}: not drawn by the CJK face"
+                );
             }
             let glyphs = shape_for_drawing(text, false, false, None, 24.0, false)
                 .unwrap_or_else(|| panic!("{script} is shaped"));
@@ -792,8 +829,20 @@ mod tests {
             let _ = glyphs;
         }
         // Devanagari conjunct स्त is one glyph, and the vowel sign े is placed on the letter
-        let glyphs = shape_for_drawing("\u{928}\u{92E}\u{938}\u{94D}\u{924}\u{947}", false, false, None, 24.0, false).unwrap();
-        assert!(glyphs.len() < 6, "{} glyphs for six code points", glyphs.len());
+        let glyphs = shape_for_drawing(
+            "\u{928}\u{92E}\u{938}\u{94D}\u{924}\u{947}",
+            false,
+            false,
+            None,
+            24.0,
+            false,
+        )
+        .unwrap();
+        assert!(
+            glyphs.len() < 6,
+            "{} glyphs for six code points",
+            glyphs.len()
+        );
         // the names a stylesheet's local() knows them by
         assert!(bundled_font_bytes("Noto Sans Devanagari").is_some());
         assert!(bundled_font_bytes("NotoSansThai-Regular").is_some());
@@ -806,9 +855,15 @@ mod tests {
         };
         let separate = width("A", FeaturesId::default()) + width("V", FeaturesId::default());
         let kerned = width("AV", FeaturesId::default());
-        assert!(kerned < separate - 0.5, "the pair is tucked together: {kerned} vs {separate}");
+        assert!(
+            kerned < separate - 0.5,
+            "the pair is tucked together: {kerned} vs {separate}"
+        );
         let off = register_features(&[(*b"kern", 0)]);
-        assert!((width("AV", off) - separate).abs() < 0.01, "kerning off is the sum of the letters");
+        assert!(
+            (width("AV", off) - separate).abs() < 0.01,
+            "kerning off is the sum of the letters"
+        );
         // the same set registered again is the same set
         assert_eq!(register_features(&[(*b"kern", 0)]), off);
         assert_eq!(register_features(&[]), FeaturesId::default());

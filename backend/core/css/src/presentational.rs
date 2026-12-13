@@ -36,7 +36,10 @@ pub(crate) fn hints(doc: &Document, node: NodeId) -> Vec<Declaration> {
     };
     let tag = tag_name.as_str();
     let cell = matches!(tag, "td" | "th");
-    let table_part = matches!(tag, "table" | "tr" | "td" | "th" | "thead" | "tbody" | "tfoot");
+    let table_part = matches!(
+        tag,
+        "table" | "tr" | "td" | "th" | "thead" | "tbody" | "tfoot"
+    );
     let mut css = String::new();
 
     if let Some(align) = attr("align") {
@@ -53,13 +56,11 @@ pub(crate) fn hints(doc: &Document, node: NodeId) -> Vec<Declaration> {
                 }
             }
             "div" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "caption" | "tr" | "td"
-            | "th" | "thead" | "tbody" | "tfoot" | "col" | "colgroup" => {
-                match align.as_str() {
-                    "center" | "middle" => css.push_str("text-align:center;"),
-                    "left" | "right" | "justify" => css.push_str(&format!("text-align:{align};")),
-                    _ => {}
-                }
-            }
+            | "th" | "thead" | "tbody" | "tfoot" | "col" | "colgroup" => match align.as_str() {
+                "center" | "middle" => css.push_str("text-align:center;"),
+                "left" | "right" | "justify" => css.push_str(&format!("text-align:{align};")),
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -74,7 +75,10 @@ pub(crate) fn hints(doc: &Document, node: NodeId) -> Vec<Declaration> {
     if cell && attr("nowrap").is_some() {
         css.push_str("white-space:nowrap;");
     }
-    if matches!(tag, "body" | "table" | "tr" | "td" | "th" | "thead" | "tbody" | "tfoot") {
+    if matches!(
+        tag,
+        "body" | "table" | "tr" | "td" | "th" | "thead" | "tbody" | "tfoot"
+    ) {
         if let Some(color) = attr("bgcolor").and_then(legacy_color) {
             css.push_str(&format!("background-color:{color};"));
         }
@@ -129,7 +133,11 @@ pub(crate) fn hints(doc: &Document, node: NodeId) -> Vec<Declaration> {
 }
 
 fn positive_integer(value: &str) -> Option<u32> {
-    value.trim().parse::<u32>().ok().filter(|n| (1..=10_000).contains(n))
+    value
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|n| (1..=10_000).contains(n))
 }
 
 /// The value of `name` on the nearest `<table>` above `node`.
@@ -236,24 +244,44 @@ mod tests {
     }
 
     fn table_cell(attrs: &str) -> ComputedStyle {
-        style_of(&format!("<table><tr><td {attrs}>x</td></tr></table>"), "", "td")
+        style_of(
+            &format!("<table><tr><td {attrs}>x</td></tr></table>"),
+            "",
+            "td",
+        )
     }
 
     #[test]
     fn align_on_a_cell_or_block_is_text_align() {
-        assert_eq!(table_cell("align=center").text_align.as_deref(), Some("center"));
-        assert_eq!(table_cell("align=right").text_align.as_deref(), Some("right"));
-        assert_eq!(table_cell("align=middle").text_align.as_deref(), Some("center"));
         assert_eq!(
-            style_of("<p align=right>x</p>", "", "p").text_align.as_deref(),
+            table_cell("align=center").text_align.as_deref(),
+            Some("center")
+        );
+        assert_eq!(
+            table_cell("align=right").text_align.as_deref(),
             Some("right")
         );
         assert_eq!(
-            style_of("<div align=CENTER>x</div>", "", "div").text_align.as_deref(),
+            table_cell("align=middle").text_align.as_deref(),
+            Some("center")
+        );
+        assert_eq!(
+            style_of("<p align=right>x</p>", "", "p")
+                .text_align
+                .as_deref(),
+            Some("right")
+        );
+        assert_eq!(
+            style_of("<div align=CENTER>x</div>", "", "div")
+                .text_align
+                .as_deref(),
             Some("center")
         );
         // An unknown word stands for nothing.
-        assert_ne!(table_cell("align=sideways").text_align.as_deref(), Some("sideways"));
+        assert_ne!(
+            table_cell("align=sideways").text_align.as_deref(),
+            Some("sideways")
+        );
     }
 
     #[test]
@@ -271,13 +299,19 @@ mod tests {
         assert!(cell.other.contains_key("background-color"));
         // The legacy form without the `#`.
         let bare = table_cell("bgcolor=00ff00");
-        assert_eq!(bare.other["background-color"], table_cell("bgcolor=#00ff00").other["background-color"]);
+        assert_eq!(
+            bare.other["background-color"],
+            table_cell("bgcolor=#00ff00").other["background-color"]
+        );
     }
 
     #[test]
     fn a_cells_width_and_height_attributes_are_lengths() {
         assert_eq!(table_cell("width=120").other["width"], px(120.0));
-        assert_eq!(table_cell("width=25%").other["width"], Value::Percentage(25.0));
+        assert_eq!(
+            table_cell("width=25%").other["width"],
+            Value::Percentage(25.0)
+        );
         assert_eq!(table_cell("height=40").other["height"], px(40.0));
         assert!(!table_cell("width=auto").other.contains_key("width"));
     }
@@ -289,7 +323,11 @@ mod tests {
         assert_eq!(table.other["border-spacing"], px(3.0));
         let cell = style_of(html, "", "td");
         for side in ["top", "right", "bottom", "left"] {
-            assert_eq!(cell.other[&format!("padding-{side}")], px(7.0), "padding-{side}");
+            assert_eq!(
+                cell.other[&format!("padding-{side}")],
+                px(7.0),
+                "padding-{side}"
+            );
         }
         // A cell in a nested table answers to its own table, not the outer one.
         let nested = style_of(
@@ -313,10 +351,21 @@ mod tests {
 
     #[test]
     fn a_table_aligned_center_gets_auto_side_margins_and_left_or_right_floats() {
-        let centered = style_of("<table align=center><tr><td>x</td></tr></table>", "", "table");
+        let centered = style_of(
+            "<table align=center><tr><td>x</td></tr></table>",
+            "",
+            "table",
+        );
         assert_eq!(centered.other["margin-left"], Value::Keyword("auto".into()));
-        assert_eq!(centered.other["margin-right"], Value::Keyword("auto".into()));
-        let floated = style_of("<table align=right><tr><td>x</td></tr></table>", "", "table");
+        assert_eq!(
+            centered.other["margin-right"],
+            Value::Keyword("auto".into())
+        );
+        let floated = style_of(
+            "<table align=right><tr><td>x</td></tr></table>",
+            "",
+            "table",
+        );
         assert_eq!(floated.other["float"], Value::Keyword("right".into()));
     }
 
@@ -324,7 +373,10 @@ mod tests {
     fn font_color_face_and_size() {
         let font = style_of("<font color=#336699 face=Arial size=5>x</font>", "", "font");
         assert_eq!(font.color, crate::value::Color::Rgba(0x33, 0x66, 0x99, 255));
-        assert!(font.font_family.as_deref().is_some_and(|f| f.contains("arial")));
+        assert!(font
+            .font_family
+            .as_deref()
+            .is_some_and(|f| f.contains("arial")));
         assert!(font.font_size_px > 16.0);
     }
 

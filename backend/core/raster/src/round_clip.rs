@@ -62,7 +62,11 @@ impl Corners {
         let corners = [
             ((rect.x, rect.y), (rect.x + tl.0, rect.y + tl.1), tl),
             ((right - tr.0, rect.y), (right - tr.0, rect.y + tr.1), tr),
-            ((right - br.0, bottom - br.1), (right - br.0, bottom - br.1), br),
+            (
+                (right - br.0, bottom - br.1),
+                (right - br.0, bottom - br.1),
+                br,
+            ),
             ((rect.x, bottom - bl.1), (rect.x + bl.0, bottom - bl.1), bl),
         ];
         let mut saved = Vec::new();
@@ -75,7 +79,10 @@ impl Corners {
             let x1 = (left + radius.0).ceil() as i64;
             let y1 = (top + radius.1).ceil() as i64;
             let (x0, y0) = (x0.max(0), y0.max(0));
-            let (x1, y1) = (x1.min(i64::from(pixmap.width)), y1.min(i64::from(pixmap.height)));
+            let (x1, y1) = (
+                x1.min(i64::from(pixmap.width)),
+                y1.min(i64::from(pixmap.height)),
+            );
             if x1 <= x0 || y1 <= y0 {
                 continue;
             }
@@ -107,12 +114,14 @@ impl Corners {
                     if inside >= 1.0 {
                         continue;
                     }
-                    let at = (((corner.y + row) * i64::from(pixmap.width) + corner.x + column) * 4) as usize;
+                    let at = (((corner.y + row) * i64::from(pixmap.width) + corner.x + column) * 4)
+                        as usize;
                     let from = ((row * corner.width + column) * 4) as usize;
                     for channel in 0..4 {
                         let before = f64::from(corner.saved[from + channel]);
                         let now = f64::from(pixmap.pixels[at + channel]);
-                        pixmap.pixels[at + channel] = (before + (now - before) * inside).round() as u8;
+                        pixmap.pixels[at + channel] =
+                            (before + (now - before) * inside).round() as u8;
                     }
                 }
             }
@@ -133,8 +142,10 @@ impl Corner {
                 let dy = sy - self.centre.1;
                 // The corner is on the outer side of the centre on both axes; on the inner side
                 // of either axis the box is straight.
-                let beyond_x = (dx < 0.0) == (self.x as f64 + self.width as f64 / 2.0 < self.centre.0);
-                let beyond_y = (dy < 0.0) == (self.y as f64 + self.height as f64 / 2.0 < self.centre.1);
+                let beyond_x =
+                    (dx < 0.0) == (self.x as f64 + self.width as f64 / 2.0 < self.centre.0);
+                let beyond_y =
+                    (dy < 0.0) == (self.y as f64 + self.height as f64 / 2.0 < self.centre.1);
                 let out = beyond_x
                     && beyond_y
                     && (dx / self.radius.0).powi(2) + (dy / self.radius.1).powi(2) > 1.0;

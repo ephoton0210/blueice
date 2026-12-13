@@ -370,12 +370,15 @@ impl ScriptWorker {
             }
             Backend::Process(link) => {
                 if let Some(fonts) = handoff.fonts {
-                    if wire::write_frame(&mut link.stream, &ToChild::Fonts(fonts).encode()).is_err() {
+                    if wire::write_frame(&mut link.stream, &ToChild::Fonts(fonts).encode()).is_err()
+                    {
                         link.failed = true;
                     }
                 }
                 if let Some(sheets) = handoff.sheets {
-                    if wire::write_frame(&mut link.stream, &ToChild::Sheets(sheets).encode()).is_err() {
+                    if wire::write_frame(&mut link.stream, &ToChild::Sheets(sheets).encode())
+                        .is_err()
+                    {
                         link.failed = true;
                     }
                 }
@@ -507,12 +510,14 @@ impl ScriptWorker {
 
     /// Asks a process worker for its document as it is now, with what changed in
     /// it since the page last had it. The worker must be idle.
-    pub fn fetch_document(&mut self, page: &dyn PageQueries) -> Option<(Document, blueice_dom::Changes)> {
+    pub fn fetch_document(
+        &mut self,
+        page: &dyn PageQueries,
+    ) -> Option<(Document, blueice_dom::Changes)> {
         let Backend::Process(link) = &mut self.backend else {
             return None;
         };
-        if link.failed
-            || wire::write_frame(&mut link.stream, &ToChild::FetchDoc.encode()).is_err()
+        if link.failed || wire::write_frame(&mut link.stream, &ToChild::FetchDoc.encode()).is_err()
         {
             link.failed = true;
             return None;
@@ -525,7 +530,10 @@ impl ScriptWorker {
                     if std::env::var("BI_DIAG").is_ok() && started.elapsed().as_millis() > 10 {
                         eprintln!("DIAG fetch_document waited {:?}", started.elapsed());
                     }
-                    return match (Document::decode(&doc), blueice_dom::Changes::decode(&changes)) {
+                    return match (
+                        Document::decode(&doc),
+                        blueice_dom::Changes::decode(&changes),
+                    ) {
                         (Some(doc), Some(changes)) => {
                             link.synced_revision = doc.revision();
                             Some((doc, changes))
@@ -551,15 +559,19 @@ impl ScriptWorker {
     }
 
     /// Handles one thing the process said; returns the turn's result if that was it.
-    fn process_event(link: &mut ProcessLink, event: Event, page: &dyn PageQueries) -> Option<ChildDone> {
+    fn process_event(
+        link: &mut ProcessLink,
+        event: Event,
+        page: &dyn PageQueries,
+    ) -> Option<ChildDone> {
         match event {
             Event::Message(FromChild::Done(done)) => Some(*done),
             Event::Message(FromChild::Query(query)) => {
                 let began = Instant::now();
                 let answer = match query {
-                    Query::Computed { node, property } => Answer::Text(
-                        page.computed(NodeId::from_u64(node), &property),
-                    ),
+                    Query::Computed { node, property } => {
+                        Answer::Text(page.computed(NodeId::from_u64(node), &property))
+                    }
                     Query::Image(node) => Answer::Image(page.image(NodeId::from_u64(node))),
                 };
                 let reply = ToChild::Answer(AnswerWire(answer));
@@ -603,7 +615,14 @@ impl ScriptWorker {
                 .into_iter()
                 .map(|(src, image)| {
                     let natural = image.natural();
-                    (src, Arc::new(crate::images::LoadedImage { image, natural, sprite: None }))
+                    (
+                        src,
+                        Arc::new(crate::images::LoadedImage {
+                            image,
+                            natural,
+                            sprite: None,
+                        }),
+                    )
                 })
                 .collect(),
             loaded_fonts: done.loaded_fonts,

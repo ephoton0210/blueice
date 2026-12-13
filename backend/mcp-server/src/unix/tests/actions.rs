@@ -435,7 +435,10 @@ fn a_scroll_record_says_how_far_the_page_really_moved_so_scripts_and_page_ends_s
         [Some(20.0), Some(180.0), Some(0.0)]
     );
     assert_eq!(record.requested_px, 60.0);
-    assert_eq!(record.moved_px, 200.0, "the page's own scroll counts: it is where the page ended up");
+    assert_eq!(
+        record.moved_px, 200.0,
+        "the page's own scroll counts: it is where the page ended up"
+    );
     assert_eq!(record.final_scroll_y, 200.0);
 }
 

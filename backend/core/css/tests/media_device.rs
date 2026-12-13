@@ -9,11 +9,17 @@
 use blueice_css::{matches_media, MediaEnvironment};
 
 fn yes(query: &str) {
-    assert!(matches_media(query, &MediaEnvironment::default()), "{query} should match");
+    assert!(
+        matches_media(query, &MediaEnvironment::default()),
+        "{query} should match"
+    );
 }
 
 fn no(query: &str) {
-    assert!(!matches_media(query, &MediaEnvironment::default()), "{query} should not match");
+    assert!(
+        !matches_media(query, &MediaEnvironment::default()),
+        "{query} should not match"
+    );
 }
 
 #[test]

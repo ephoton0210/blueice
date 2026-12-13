@@ -103,8 +103,11 @@ impl Page {
                     let chosen = crate::images::choose_img_source(attributes, &env)
                         .filter(|(url, _)| self.linked_images.contains_key(url))
                         .or_else(|| {
-                            crate::images::choose_img_source(attributes, &crate::images::ImgEnv::DEFAULT)
-                                .filter(|(url, _)| self.linked_images.contains_key(url))
+                            crate::images::choose_img_source(
+                                attributes,
+                                &crate::images::ImgEnv::DEFAULT,
+                            )
+                            .filter(|(url, _)| self.linked_images.contains_key(url))
                         })
                         .or_else(|| img_source(attributes).map(|s| (s, 1.0)));
                     if let Some((loaded, density)) =
@@ -112,7 +115,10 @@ impl Page {
                     {
                         images.content.insert(node, loaded.image.clone());
                         // A picture's natural size is its pixels over its density.
-                        sizes.push((node, (loaded.natural.0 / density, loaded.natural.1 / density)));
+                        sizes.push((
+                            node,
+                            (loaded.natural.0 / density, loaded.natural.1 / density),
+                        ));
                     }
                 } else if tag_name == "canvas" {
                     let dim = |name: &str, default: f64| {
@@ -145,7 +151,8 @@ impl Page {
                     if let Some(loaded) = blueice_css::background_layers(tokens)
                         .into_iter()
                         .find_map(|layer| {
-                            blueice_css::url_of(layer).and_then(|u| self.linked_images.get(u.trim()))
+                            blueice_css::url_of(layer)
+                                .and_then(|u| self.linked_images.get(u.trim()))
                         })
                     {
                         images.background.insert(node, loaded.image.clone());
@@ -160,11 +167,14 @@ impl Page {
                     if let Some(loaded) = blueice_css::background_layers(tokens)
                         .into_iter()
                         .find_map(|layer| {
-                            blueice_css::url_of(layer).and_then(|u| self.linked_images.get(u.trim()))
+                            blueice_css::url_of(layer)
+                                .and_then(|u| self.linked_images.get(u.trim()))
                         })
                     {
                         if let Some(tint) = background_tint(style) {
-                            images.background.insert(node, Arc::new(tinted(&loaded.image, tint)));
+                            images
+                                .background
+                                .insert(node, Arc::new(tinted(&loaded.image, tint)));
                             masked.push(node);
                         }
                     }
@@ -175,22 +185,41 @@ impl Page {
             }
         }
         // The boxes made for `::before` and `::after` have pictures of their own too.
-        let pseudo: Vec<NodeId> = self.styles.keys().copied().filter(|&id| blueice_css::is_pseudo_node(id)).collect();
+        let pseudo: Vec<NodeId> = self
+            .styles
+            .keys()
+            .copied()
+            .filter(|&id| blueice_css::is_pseudo_node(id))
+            .collect();
         for node in pseudo {
-            let Some(style) = self.styles.get(&node) else { continue };
+            let Some(style) = self.styles.get(&node) else {
+                continue;
+            };
             if let Some(Value::Unparsed(tokens)) = style.other.get("background-image") {
-                if let Some(loaded) = blueice_css::background_layers(tokens).into_iter().find_map(|layer| {
-                    blueice_css::url_of(layer).and_then(|u| self.linked_images.get(u.trim()))
-                }) {
+                if let Some(loaded) =
+                    blueice_css::background_layers(tokens)
+                        .into_iter()
+                        .find_map(|layer| {
+                            blueice_css::url_of(layer)
+                                .and_then(|u| self.linked_images.get(u.trim()))
+                        })
+                {
                     images.background.insert(node, loaded.image.clone());
                 }
             }
             if let Some(Value::Unparsed(tokens)) = style.other.get("mask-image") {
-                if let Some(loaded) = blueice_css::background_layers(tokens).into_iter().find_map(|layer| {
-                    blueice_css::url_of(layer).and_then(|u| self.linked_images.get(u.trim()))
-                }) {
+                if let Some(loaded) =
+                    blueice_css::background_layers(tokens)
+                        .into_iter()
+                        .find_map(|layer| {
+                            blueice_css::url_of(layer)
+                                .and_then(|u| self.linked_images.get(u.trim()))
+                        })
+                {
                     if let Some(tint) = background_tint(style) {
-                        images.background.insert(node, Arc::new(tinted(&loaded.image, tint)));
+                        images
+                            .background
+                            .insert(node, Arc::new(tinted(&loaded.image, tint)));
                         masked.push(node);
                     }
                 }
@@ -198,7 +227,9 @@ impl Page {
         }
         for node in masked {
             if let Some(style) = self.styles.get_mut(&node) {
-                style.other.insert("-blueice-masked".to_string(), Value::Number(1.0));
+                style
+                    .other
+                    .insert("-blueice-masked".to_string(), Value::Number(1.0));
             }
         }
         for (node, (w, h)) in sizes {
@@ -211,13 +242,19 @@ impl Page {
         }
         // Boxes with more than one background layer: each picture by its place in the list.
         for (node, style) in &self.styles {
-            let Some(Value::List(layers)) = style.other.get("-blueice-background-layers") else { continue };
+            let Some(Value::List(layers)) = style.other.get("-blueice-background-layers") else {
+                continue;
+            };
             for (index, layer) in layers.iter().enumerate() {
                 let Value::List(parts) = layer else { continue };
-                let Some(Value::Unparsed(tokens)) = parts.first() else { continue };
+                let Some(Value::Unparsed(tokens)) = parts.first() else {
+                    continue;
+                };
                 let loaded = blueice_css::background_layers(tokens)
                     .into_iter()
-                    .find_map(|l| blueice_css::url_of(l).and_then(|u| self.linked_images.get(u.trim())));
+                    .find_map(|l| {
+                        blueice_css::url_of(l).and_then(|u| self.linked_images.get(u.trim()))
+                    });
                 if let Some(loaded) = loaded {
                     images.layers.insert((*node, index), loaded.image.clone());
                 }
@@ -248,7 +285,11 @@ impl Page {
         }
         let rendered = render_svg_source(&markup, natural).map(Arc::new);
         if rendered.is_none() && std::env::var_os("BI_DIAG").is_some() {
-            eprintln!("inline svg not drawn ({} bytes): {}", markup.len(), &markup[..markup.len().min(400)]);
+            eprintln!(
+                "inline svg not drawn ({} bytes): {}",
+                markup.len(),
+                &markup[..markup.len().min(400)]
+            );
         }
         self.svg_renders.insert(key, rendered.clone());
         rendered
@@ -257,13 +298,17 @@ impl Page {
 
 /// The `lang` of the document element (the page's language, which picks its generic fonts).
 fn document_language(doc: &blueice_dom::Document) -> Option<String> {
-    doc.children(doc.root()).find_map(|html| match doc.data(html) {
-        blueice_dom::NodeData::Element { tag_name, attributes } if tag_name == "html" => attributes
-            .iter()
-            .find(|(k, _)| k == "lang")
-            .map(|(_, v)| v.trim().to_string()),
-        _ => None,
-    })
+    doc.children(doc.root())
+        .find_map(|html| match doc.data(html) {
+            blueice_dom::NodeData::Element {
+                tag_name,
+                attributes,
+            } if tag_name == "html" => attributes
+                .iter()
+                .find(|(k, _)| k == "lang")
+                .map(|(_, v)| v.trim().to_string()),
+            _ => None,
+        })
 }
 
 #[cfg(test)]
@@ -324,7 +369,10 @@ mod tests {
             [pixels.pixels[i], pixels.pixels[i + 1], pixels.pixels[i + 2]]
         };
         // Inside the logo, away from the faded corner: the base group's orange.
-        assert_eq!(at((boxes[0].0 + 40.0) as u32, (boxes[0].1 + 18.0) as u32), [0xFF, 0x5F, 0x08]);
+        assert_eq!(
+            at((boxes[0].0 + 40.0) as u32, (boxes[0].1 + 18.0) as u32),
+            [0xFF, 0x5F, 0x08]
+        );
     }
 
     #[test]
@@ -411,7 +459,8 @@ mod tests {
         // 10px-wide file at 10/200 of a pixel a pixel... so the candidate that fills 200px is the
         // widest, and its natural size is the `sizes` width).
         let mut page = Page::new(400.0, 300.0);
-        page.pending_linked_images.insert("small.svg".to_string(), loaded(RED_SVG));
+        page.pending_linked_images
+            .insert("small.svg".to_string(), loaded(RED_SVG));
         page.load_html_str(
             "<body style='margin:0'><img sizes='50vw' srcset='small.svg 10w' src='small.svg'></body>",
             None,
@@ -424,8 +473,12 @@ mod tests {
     #[test]
     fn an_img_with_a_density_descriptor_is_that_many_times_smaller() {
         let mut page = Page::new(400.0, 300.0);
-        page.pending_linked_images.insert("two.svg".to_string(), loaded(RED_SVG));
-        page.load_html_str("<body style='margin:0'><img srcset='two.svg 2x'></body>", None);
+        page.pending_linked_images
+            .insert("two.svg".to_string(), loaded(RED_SVG));
+        page.load_html_str(
+            "<body style='margin:0'><img srcset='two.svg 2x'></body>",
+            None,
+        );
         let sizes: Vec<_> = image_commands(&page).iter().map(|r| (r.2, r.3)).collect();
         // The display is one-to-one, so the only candidate is taken at its own density: 2x.
         assert_eq!(sizes, vec![(5.0, 3.0)]);
@@ -539,8 +592,16 @@ mod tests {
             None,
         );
         let pixel = |x, y| page.render_visible().get_pixel(x, y);
-        assert_eq!(pixel(3, 3), [0, 0, 255, 255], "inside the picture the colour shows");
-        assert_eq!(pixel(25, 25), [255, 255, 255, 255], "outside it nothing does");
+        assert_eq!(
+            pixel(3, 3),
+            [0, 0, 255, 255],
+            "inside the picture the colour shows"
+        );
+        assert_eq!(
+            pixel(25, 25),
+            [255, 255, 255, 255],
+            "outside it nothing does"
+        );
     }
 
     #[test]
@@ -553,8 +614,16 @@ mod tests {
             None,
         );
         let pixel = |x, y| page.render_visible().get_pixel(x, y);
-        assert_eq!(pixel(3, 3), [0, 0, 255, 255], "inside the picture the colour shows");
-        assert_eq!(pixel(25, 25), [255, 255, 255, 255], "outside it nothing does");
+        assert_eq!(
+            pixel(3, 3),
+            [0, 0, 255, 255],
+            "inside the picture the colour shows"
+        );
+        assert_eq!(
+            pixel(25, 25),
+            [255, 255, 255, 255],
+            "outside it nothing does"
+        );
         // A plain background picture on a generated box is drawn as well.
         let mut page = Page::new(400.0, 300.0);
         page.load_html_str(
@@ -570,15 +639,26 @@ mod tests {
         // below both.
         let mut page = Page::new(400.0, 300.0);
         let red = format!("data:image/svg+xml;utf8,{RED_SVG}");
-        let blue = format!("data:image/svg+xml;utf8,{}", RED_SVG.replace("#ff0000", "#0000ff"));
+        let blue = format!(
+            "data:image/svg+xml;utf8,{}",
+            RED_SVG.replace("#ff0000", "#0000ff")
+        );
         page.load_html_str(
             &format!("<style>body{{margin:0}} div{{width:40px;height:40px;background:url(\"{red}\") no-repeat, url(\"{blue}\") no-repeat 20px 20px, linear-gradient(rgb(0,255,0), rgb(0,255,0))}}</style><div></div>"),
             None,
         );
         let pixel = |x, y| page.render_visible().get_pixel(x, y);
         assert_eq!(pixel(3, 3), [255, 0, 0, 255], "the first layer is on top");
-        assert_eq!(pixel(23, 22), [0, 0, 255, 255], "the second layer sits where it was put");
-        assert_eq!(pixel(35, 5), [0, 255, 0, 255], "the layer below shows elsewhere");
+        assert_eq!(
+            pixel(23, 22),
+            [0, 0, 255, 255],
+            "the second layer sits where it was put"
+        );
+        assert_eq!(
+            pixel(35, 5),
+            [0, 255, 0, 255],
+            "the layer below shows elsewhere"
+        );
     }
 
     #[test]
@@ -622,7 +702,10 @@ mod tests {
             let _ = std::fs::create_dir_all(&dir);
             let _ = std::fs::write(format!("{dir}/page.html"), &fetched.body);
             for (n, (href, css)) in styles.iter().enumerate() {
-                let _ = std::fs::write(format!("{dir}/sheet{n}.css"), format!("/* {href} */\n{css}"));
+                let _ = std::fs::write(
+                    format!("{dir}/sheet{n}.css"),
+                    format!("/* {href} */\n{css}"),
+                );
             }
         }
         let linked_images = crate::images::fetch_linked_images(
@@ -638,11 +721,17 @@ mod tests {
             linked_images.len(),
             started.elapsed()
         );
-        let height: f64 = std::env::var("BI_HEIGHT").ok().and_then(|h| h.parse().ok()).unwrap_or(900.0);
+        let height: f64 = std::env::var("BI_HEIGHT")
+            .ok()
+            .and_then(|h| h.parse().ok())
+            .unwrap_or(900.0);
         let mut page = Page::new(width, height);
         // Developer aid: BI_DPR=2 pretends the display is a Retina one (the media resolution and
         // the density `srcset` is chosen by), as the Safari being compared against is.
-        if let Some(dpr) = std::env::var("BI_DPR").ok().and_then(|v| v.parse::<f64>().ok()) {
+        if let Some(dpr) = std::env::var("BI_DPR")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+        {
             page.display_viewport = Some(blueice_ipc::viewport::DisplayViewport {
                 width,
                 height,
@@ -706,11 +795,17 @@ mod tests {
             if let Ok(dir) = std::env::var("BI_SAVE") {
                 let _ = std::fs::create_dir_all(format!("{dir}/scripts"));
                 for (n, (src, text)) in page.pending_linked_scripts.iter().enumerate() {
-                    let _ = std::fs::write(format!("{dir}/scripts/{n}.js"), format!("// {src}\n{text}"));
+                    let _ = std::fs::write(
+                        format!("{dir}/scripts/{n}.js"),
+                        format!("// {src}\n{text}"),
+                    );
                 }
                 let _ = std::fs::create_dir_all(format!("{dir}/modules"));
                 for (n, (key, text)) in page.pending_linked_modules.iter().enumerate() {
-                    let _ = std::fs::write(format!("{dir}/modules/{n}.js"), format!("// {key}\n{text}"));
+                    let _ = std::fs::write(
+                        format!("{dir}/modules/{n}.js"),
+                        format!("// {key}\n{text}"),
+                    );
                 }
             }
             eprintln!(
@@ -815,7 +910,10 @@ mod tests {
             if let Ok(probe) = std::env::var("BI_EVAL") {
                 page.web_eval(&probe);
                 // `BI_WAIT_AFTER` seconds more for what the probe started to finish.
-                let more: u64 = std::env::var("BI_WAIT_AFTER").ok().and_then(|w| w.parse().ok()).unwrap_or(0);
+                let more: u64 = std::env::var("BI_WAIT_AFTER")
+                    .ok()
+                    .and_then(|w| w.parse().ok())
+                    .unwrap_or(0);
                 let until = std::time::Instant::now() + std::time::Duration::from_secs(more);
                 while std::time::Instant::now() < until {
                     page.tick_web();
@@ -825,7 +923,9 @@ mod tests {
             // A probe's own lines (`console.log('EVAL ...')`) and its failures, found among
             // whatever noise the page made.
             for line in page.web_console().iter().filter(|l| {
-                l.starts_with("[log] EVAL") || l.starts_with("[error] Uncaught") || l.starts_with("[error] TypeError")
+                l.starts_with("[log] EVAL")
+                    || l.starts_with("[error] Uncaught")
+                    || l.starts_with("[error] TypeError")
             }) {
                 eprintln!("eval: {}", &line[..line.len().min(300)]);
             }
@@ -869,34 +969,61 @@ mod tests {
             let (y0, y1) = (bounds.next().unwrap_or(0.0), bounds.next().unwrap_or(900.0));
             // Whole pixels round halves up, as a browser's reported geometry does.
             fn r(v: f64) -> f64 {
-                if std::env::var("BI_FRAC").is_ok() { v } else { (v + 1e-6).round() }
+                if std::env::var("BI_FRAC").is_ok() {
+                    v
+                } else {
+                    (v + 1e-6).round()
+                }
             }
-            fn walk(page: &Page, f: &blueice_layout::Fragment, depth: usize, ox: f64, oy: f64, y0: f64, y1: f64) {
+            fn walk(
+                page: &Page,
+                f: &blueice_layout::Fragment,
+                depth: usize,
+                ox: f64,
+                oy: f64,
+                y0: f64,
+                y1: f64,
+            ) {
                 let (ax, ay) = (ox + f.x, oy + f.y);
-                if ay + f.height >= y0 && ay <= y1 && !matches!(f.kind, blueice_layout::FragmentKind::Text { .. }) {
+                if ay + f.height >= y0
+                    && ay <= y1
+                    && !matches!(f.kind, blueice_layout::FragmentKind::Text { .. })
+                {
                     let name = f.node.map_or(String::new(), |n| match page.doc.data(n) {
-                        blueice_dom::NodeData::Element { tag_name, attributes } => {
+                        blueice_dom::NodeData::Element {
+                            tag_name,
+                            attributes,
+                        } => {
                             let get = |k: &str| {
-                                attributes.iter().find(|(a, _)| a == k).map(|(_, v)| v.as_str()).unwrap_or("")
+                                attributes
+                                    .iter()
+                                    .find(|(a, _)| a == k)
+                                    .map(|(_, v)| v.as_str())
+                                    .unwrap_or("")
                             };
                             format!("<{tag_name} id={} class={}>", get("id"), get("class"))
                         }
                         _ => String::new(),
                     });
-                    let style = f.node.and_then(|n| page.styles.get(&n)).map_or(String::new(), |s| {
-                        let mut keys: Vec<_> = s
-                            .other
-                            .iter()
-                            .filter(|(k, _)| {
-                                k.starts_with("grid")
-                                    || k.ends_with("gap")
-                                    || std::env::var("BI_KEYS").is_ok_and(|w| w.split(',').any(|x| x == k.as_str()))
-                            })
-                            .map(|(k, v)| format!("{k}={v:?}"))
-                            .collect();
-                        keys.sort();
-                        format!(" [{} {}]", s.display, keys.join(" "))
-                    });
+                    let style =
+                        f.node
+                            .and_then(|n| page.styles.get(&n))
+                            .map_or(String::new(), |s| {
+                                let mut keys: Vec<_> = s
+                                    .other
+                                    .iter()
+                                    .filter(|(k, _)| {
+                                        k.starts_with("grid")
+                                            || k.ends_with("gap")
+                                            || std::env::var("BI_KEYS").is_ok_and(|w| {
+                                                w.split(',').any(|x| x == k.as_str())
+                                            })
+                                    })
+                                    .map(|(k, v)| format!("{k}={v:?}"))
+                                    .collect();
+                                keys.sort();
+                                format!(" [{} {}]", s.display, keys.join(" "))
+                            });
                     // Absolute page coordinates, so they can be set beside a real browser's.
                     eprintln!(
                         "{}{}{} x={:.p$} y={:.p$} w={:.p$} h={:.p$}",
@@ -907,7 +1034,11 @@ mod tests {
                         r(ay),
                         r(f.width),
                         r(f.height),
-                        p = if std::env::var("BI_FRAC").is_ok() { 4 } else { 0 }
+                        p = if std::env::var("BI_FRAC").is_ok() {
+                            4
+                        } else {
+                            0
+                        }
                     );
                 }
                 for child in &f.children {
@@ -918,9 +1049,21 @@ mod tests {
         }
         if let Ok(class) = std::env::var("BI_CLASS") {
             // Developer aid: the computed display of every element carrying `class`.
-            for (node, style) in page.styles.iter().filter(|(n, _)| !blueice_css::is_pseudo_node(**n)) {
-                if let blueice_dom::NodeData::Element { tag_name, attributes } = page.doc.data(*node) {
-                    let has = attributes.iter().any(|(k, v)| (k == "class" && v.split_whitespace().any(|c| c == class)) || (k == "id" && v == &class) || class == format!("<{tag_name}>"));
+            for (node, style) in page
+                .styles
+                .iter()
+                .filter(|(n, _)| !blueice_css::is_pseudo_node(**n))
+            {
+                if let blueice_dom::NodeData::Element {
+                    tag_name,
+                    attributes,
+                } = page.doc.data(*node)
+                {
+                    let has = attributes.iter().any(|(k, v)| {
+                        (k == "class" && v.split_whitespace().any(|c| c == class))
+                            || (k == "id" && v == &class)
+                            || class == format!("<{tag_name}>")
+                    });
                     if has {
                         eprintln!("CLASS {class}: GO={:.2} <{tag_name}> display={} font={:?} size={} lh={:?} attrs={attributes:?} other={:?}", blueice_font::measure_text_width_in("GO", 16.0, false, false, match style.other.get("-blueice-web-font") { Some(blueice_css::Value::Number(n)) => Some(blueice_font::web::WebFontId::from_u32(*n as u32)), _ => None }), style.display, style.font_family, style.font_size_px, style.line_height, style.other);
                     }

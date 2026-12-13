@@ -6,7 +6,9 @@
 //! (BlueIce, not the HTTP library's own default `ureq/3`), and it is what the page's scripts
 //! read in `navigator.userAgent`.
 
-use blueice_net::{fetch, fetch_script_request_hop, fetch_subresource_hop, ScriptRequest, USER_AGENT};
+use blueice_net::{
+    fetch, fetch_script_request_hop, fetch_subresource_hop, ScriptRequest, USER_AGENT,
+};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::mpsc;
@@ -19,7 +21,9 @@ fn one_shot() -> (String, mpsc::Receiver<Vec<(String, String)>>) {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
         let mut head = Vec::new();
         let mut byte = [0u8; 1];
         while !head.ends_with(b"\r\n\r\n") {

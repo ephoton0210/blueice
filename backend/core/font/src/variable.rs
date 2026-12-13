@@ -21,10 +21,17 @@ pub struct Axis {
 
 /// The axes of a font file (none for a static font), registered or custom.
 pub(crate) fn axes(data: &[u8]) -> Vec<Axis> {
-    let Ok(face) = Face::parse(data, 0) else { return Vec::new() };
+    let Ok(face) = Face::parse(data, 0) else {
+        return Vec::new();
+    };
     face.variation_axes()
         .into_iter()
-        .map(|a| Axis { tag: a.tag.to_bytes(), min: a.min_value, default: a.def_value, max: a.max_value })
+        .map(|a| Axis {
+            tag: a.tag.to_bytes(),
+            min: a.min_value,
+            default: a.def_value,
+            max: a.max_value,
+        })
         .collect()
 }
 
@@ -59,7 +66,13 @@ impl Variation {
     /// This request with the axis `tag` set to `thousandths` as well (replacing an earlier value;
     /// past the fourth custom axis it is dropped).
     pub fn with_axis(mut self, tag: [u8; 4], thousandths: i32) -> Variation {
-        let mut list: Vec<([u8; 4], i32)> = self.custom.iter().flatten().copied().filter(|(t, _)| *t != tag).collect();
+        let mut list: Vec<([u8; 4], i32)> = self
+            .custom
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|(t, _)| *t != tag)
+            .collect();
         list.push((tag, thousandths));
         list.sort();
         list.truncate(CUSTOM_AXES);
@@ -94,7 +107,9 @@ impl Variation {
         }
         for (tag, value) in self.custom.iter().flatten() {
             if let Some(a) = find(tag) {
-                let v = (*value as f32).clamp(a.min * 1000.0, a.max * 1000.0).round() as i32;
+                let v = (*value as f32)
+                    .clamp(a.min * 1000.0, a.max * 1000.0)
+                    .round() as i32;
                 out = out.with_axis(*tag, v);
             }
         }
@@ -204,7 +219,10 @@ impl VarInstance {
                 let variations: Vec<rustybuzz::Variation> = self
                     .variations
                     .iter()
-                    .map(|(tag, value)| rustybuzz::Variation { tag: *tag, value: *value })
+                    .map(|(tag, value)| rustybuzz::Variation {
+                        tag: *tag,
+                        value: *value,
+                    })
                     .collect();
                 face.set_variations(&variations);
                 Some(SyncFace(face))
@@ -220,8 +238,14 @@ impl VarInstance {
         let s = self.scale(px);
         let advance = f32::from(self.face.glyph_hor_advance(gid).unwrap_or(0)) * s;
         let boxed = self.face.glyph_bounding_box(gid).and_then(|b| {
-            let (x0, x1) = ((f32::from(b.x_min) * s).floor() as i32, (f32::from(b.x_max) * s).ceil() as i32);
-            let (y0, y1) = ((f32::from(b.y_min) * s).floor() as i32, (f32::from(b.y_max) * s).ceil() as i32);
+            let (x0, x1) = (
+                (f32::from(b.x_min) * s).floor() as i32,
+                (f32::from(b.x_max) * s).ceil() as i32,
+            );
+            let (y0, y1) = (
+                (f32::from(b.y_min) * s).floor() as i32,
+                (f32::from(b.y_max) * s).ceil() as i32,
+            );
             let (w, h) = ((x1 - x0).max(0) as usize, (y1 - y0).max(0) as usize);
             (w > 0 && h > 0 && w * h <= 4_000_000).then_some((x0, y0, w, h))
         });
@@ -233,7 +257,12 @@ impl VarInstance {
             height,
             advance_width: advance,
             advance_height: 0.0,
-            bounds: OutlineBounds { xmin: xmin as f32, ymin: ymin as f32, width: width as f32, height: height as f32 },
+            bounds: OutlineBounds {
+                xmin: xmin as f32,
+                ymin: ymin as f32,
+                width: width as f32,
+                height: height as f32,
+            },
         };
         if width == 0 {
             return (metrics, Vec::new());
@@ -248,7 +277,9 @@ impl VarInstance {
         };
         self.face.outline_glyph(gid, &mut outline);
         let mut bitmap = vec![0_u8; width * height];
-        outline.raster.for_each_pixel(|i, a| bitmap[i] = (a.clamp(0.0, 1.0) * 255.0).round() as u8);
+        outline
+            .raster
+            .for_each_pixel(|i, a| bitmap[i] = (a.clamp(0.0, 1.0) * 255.0).round() as u8);
         (metrics, bitmap)
     }
 
@@ -283,8 +314,14 @@ impl VarInstance {
             self.face.outline_glyph(id, &mut Nothing)
         })?;
         let s = self.scale(px);
-        let (x0, x1) = ((f32::from(b.x_min) * s).floor() as i32, (f32::from(b.x_max) * s).ceil() as i32);
-        let (y0, y1) = ((f32::from(b.y_min) * s).floor() as i32, (f32::from(b.y_max) * s).ceil() as i32);
+        let (x0, x1) = (
+            (f32::from(b.x_min) * s).floor() as i32,
+            (f32::from(b.x_max) * s).ceil() as i32,
+        );
+        let (y0, y1) = (
+            (f32::from(b.y_min) * s).floor() as i32,
+            (f32::from(b.y_max) * s).ceil() as i32,
+        );
         let (w, h) = ((x1 - x0).max(0) as usize, (y1 - y0).max(0) as usize);
         (w > 0 && h > 0 && w * h <= 4_000_000).then_some((x0, y0, w, h))
     }
@@ -298,7 +335,12 @@ impl VarInstance {
             height,
             advance_width: self.advance(c, px),
             advance_height: 0.0,
-            bounds: OutlineBounds { xmin: xmin as f32, ymin: ymin as f32, width: width as f32, height: height as f32 },
+            bounds: OutlineBounds {
+                xmin: xmin as f32,
+                ymin: ymin as f32,
+                width: width as f32,
+                height: height as f32,
+            },
         }
     }
 
@@ -317,7 +359,9 @@ impl VarInstance {
         };
         self.face.outline_glyph(id, &mut outline);
         let mut bitmap = vec![0_u8; metrics.width * metrics.height];
-        outline.raster.for_each_pixel(|i, a| bitmap[i] = (a.clamp(0.0, 1.0) * 255.0).round() as u8);
+        outline
+            .raster
+            .for_each_pixel(|i, a| bitmap[i] = (a.clamp(0.0, 1.0) * 255.0).round() as u8);
         (metrics, bitmap)
     }
 
@@ -326,6 +370,11 @@ impl VarInstance {
         let ascent = f32::from(self.face.ascender()) * s;
         let descent = f32::from(self.face.descender()) * s;
         let gap = f32::from(self.face.line_gap()) * s;
-        Some(LineMetrics { ascent, descent, line_gap: gap, new_line_size: ascent - descent + gap })
+        Some(LineMetrics {
+            ascent,
+            descent,
+            line_gap: gap,
+            new_line_size: ascent - descent + gap,
+        })
     }
 }

@@ -35,7 +35,11 @@ fn text(value: Value) -> String {
 fn agrees(source: &str) -> String {
     let relaxed = text(run(source, 100_000));
     for nursery in [1usize, 2, 3, 7] {
-        assert_eq!(text(run(source, nursery)), relaxed, "nursery {nursery}: {source}");
+        assert_eq!(
+            text(run(source, nursery)),
+            relaxed,
+            "nursery {nursery}: {source}"
+        );
     }
     relaxed
 }
@@ -86,7 +90,10 @@ fn legacy_function_properties_and_arguments_survive_collection() {
         })()",
     );
     assert!(result.contains("2:"), "{result}");
-    assert!(result.ends_with("number,string,object,object,object,undefined"), "{result}");
+    assert!(
+        result.ends_with("number,string,object,object,object,undefined"),
+        "{result}"
+    );
 }
 
 #[test]

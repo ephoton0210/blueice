@@ -32,8 +32,8 @@ mod calc;
 mod cascade;
 mod color;
 mod content;
-mod font_face;
 mod feature_values;
+mod font_face;
 mod font_features;
 mod gradient;
 mod media;
@@ -47,29 +47,27 @@ mod vars;
 
 pub use calc::Calc;
 pub use cascade::{
-    cascade, cascade_incremental, cascade_incremental_report, cascade_incremental_report_with_containers,
-    cascade_with_containers,
-    cascade_with_viewport, ContainerSizes,
+    cascade, cascade_incremental, cascade_incremental_report,
+    cascade_incremental_report_with_containers, cascade_with_containers, cascade_with_viewport,
     is_pseudo_node, pseudo_kind, pseudo_node_id, pseudo_owner, pseudo_text_node_id, ua_stylesheet,
-    ComputedStyle, Origin,
+    ComputedStyle, ContainerSizes, Origin,
 };
 pub use content::{background_layers, generated_text, url_of};
+pub use feature_values::{font_feature_values, FeatureValues};
+pub use font_face::{face_descriptors, font_faces, FaceDescriptors, FontFaceRule, FontSource};
+pub use font_features::{
+    caps_kind, font_features, font_features_for, text_features, CapsKind, Feature, SynthesizedCaps,
+    TextFeatures,
+};
 pub use gradient::{
     parse_gradient, parse_shadows, ColorStop, Gradient, GradientKind, LinearDirection, Shadow,
     StopPosition,
 };
 pub use media::{matches_media, MediaEnvironment};
-pub use feature_values::{font_feature_values, FeatureValues};
-pub use font_features::{
-    caps_kind, font_features, font_features_for, text_features, CapsKind, Feature, SynthesizedCaps,
-    TextFeatures,
-};
-pub use font_face::{face_descriptors, font_faces, FaceDescriptors, FontFaceRule, FontSource};
 pub use parser::{ContainerQuery, Declaration, Rule};
 pub use selector::{
-    matches, matches_pseudo_element, select, with_scope, ComplexSelector, Compound, PseudoElement, SelectorKey,
-    SimpleSelector,
-    Specificity,
+    matches, matches_pseudo_element, select, with_scope, ComplexSelector, Compound, PseudoElement,
+    SelectorKey, SimpleSelector, Specificity,
 };
 pub use tokenizer::Token;
 

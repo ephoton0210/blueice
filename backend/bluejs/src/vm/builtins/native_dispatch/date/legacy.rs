@@ -54,7 +54,9 @@ fn tokens(source: &str) -> Option<Vec<Token>> {
             let start = i;
             let mut value: i128 = 0;
             while i < chars.len() && chars[i].is_ascii_digit() {
-                value = value.checked_mul(10)?.checked_add(i128::from(chars[i] as u8 - b'0'))?;
+                value = value
+                    .checked_mul(10)?
+                    .checked_add(i128::from(chars[i] as u8 - b'0'))?;
                 if value > 1_000_000_000_000 {
                     return None;
                 }
@@ -70,7 +72,10 @@ fn tokens(source: &str) -> Option<Vec<Token>> {
                 i += 1;
             }
             out.push(Token::Word(
-                chars[start..i].iter().collect::<String>().to_ascii_lowercase(),
+                chars[start..i]
+                    .iter()
+                    .collect::<String>()
+                    .to_ascii_lowercase(),
             ));
         } else if matches!(c, ':' | '/' | '-' | '+' | ',' | '.') {
             out.push(Token::Symbol(c));
@@ -84,8 +89,18 @@ fn tokens(source: &str) -> Option<Vec<Token>> {
 
 fn month_of(word: &str) -> Option<i128> {
     const MONTHS: [&str; 12] = [
-        "january", "february", "march", "april", "may", "june", "july", "august", "september",
-        "october", "november", "december",
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
     ];
     if word.len() < 3 {
         return None;
@@ -98,7 +113,13 @@ fn month_of(word: &str) -> Option<i128> {
 
 fn is_weekday(word: &str) -> bool {
     const DAYS: [&str; 7] = [
-        "sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday",
+        "sunday",
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
     ];
     word.len() >= 3 && DAYS.iter().any(|name| name.starts_with(word))
 }
@@ -137,7 +158,10 @@ pub(super) fn parse_legacy_date(source: &str) -> Option<f64> {
         shape.next();
     }
     let lead: String = shape.by_ref().take_while(|c| c.is_ascii_digit()).collect();
-    if lead.len() >= 4 && source.contains('-') && source[source.find(&lead)? + lead.len()..].starts_with('-') {
+    if lead.len() >= 4
+        && source.contains('-')
+        && source[source.find(&lead)? + lead.len()..].starts_with('-')
+    {
         return None;
     }
     let tokens = tokens(source)?;

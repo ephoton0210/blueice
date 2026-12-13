@@ -206,7 +206,9 @@ impl ProvenanceEmitter<'_> {
         for ((index, source), generated) in source_tokens.into_iter().zip(generated_tokens) {
             if let Some(&anchor) = self.token_anchors.get(&source.start) {
                 marks.push((generated.start, anchor));
-            } else if self.diagnostic_source_map || token_maps::mark_start(self.source, &self.tokens, index) {
+            } else if self.diagnostic_source_map
+                || token_maps::mark_start(self.source, &self.tokens, index)
+            {
                 marks.push((generated.start, Some(source.start)));
             }
             if let Some(&anchor) = self.token_end_anchors.get(&source.end) {

@@ -41,7 +41,11 @@ pub fn run_script_child(socket: &Path) -> i32 {
         .stack_size(32 * 1024 * 1024)
         .spawn(move || serve(stream))
         .map_err(io::Error::other)
-        .and_then(|thread| thread.join().map_err(|_| io::Error::other("the realm panicked")));
+        .and_then(|thread| {
+            thread
+                .join()
+                .map_err(|_| io::Error::other("the realm panicked"))
+        });
     match served {
         Ok(Ok(())) => 0,
         Ok(Err(error)) | Err(error) => {
@@ -96,7 +100,9 @@ impl RemoteQueries for ChildQueries {
             Answer::Image(image) => image,
             _ => None,
         };
-        self.images.borrow_mut().insert(node.as_u64(), answer.clone());
+        self.images
+            .borrow_mut()
+            .insert(node.as_u64(), answer.clone());
         answer
     }
 

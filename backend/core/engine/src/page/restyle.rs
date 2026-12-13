@@ -80,23 +80,36 @@ fn describe_sheet_change(doc: &Document, changes: &Changes, epoch: &StyleEpoch) 
         let head: String = text.chars().take(60).collect();
         format!("{} bytes: {}", text.len(), head.replace('\n', " "))
     };
-    if let Some(&n) = changes
-        .touched
-        .keys()
-        .find(|&&n| doc.contains(n) && (is_sheet_element(doc, n) || doc.parent(n).is_some_and(|p| is_sheet_element(doc, p))))
-    {
-        let style = if is_sheet_element(doc, n) { n } else { doc.parent(n).unwrap_or(n) };
+    if let Some(&n) = changes.touched.keys().find(|&&n| {
+        doc.contains(n)
+            && (is_sheet_element(doc, n) || doc.parent(n).is_some_and(|p| is_sheet_element(doc, p)))
+    }) {
+        let style = if is_sheet_element(doc, n) {
+            n
+        } else {
+            doc.parent(n).unwrap_or(n)
+        };
         return format!("a style element was edited, {}", text_of(style));
     }
-    if let Some(&(parent, child)) = changes
-        .attached
-        .iter()
-        .find(|&&(parent, child)| doc.contains(child) && (is_sheet_element(doc, parent) || subtree_has_sheet_element(doc, child)))
-    {
-        let style = if is_sheet_element(doc, parent) { parent } else { child };
-        return format!("a style element or its content was added, {}", text_of(style));
+    if let Some(&(parent, child)) = changes.attached.iter().find(|&&(parent, child)| {
+        doc.contains(child)
+            && (is_sheet_element(doc, parent) || subtree_has_sheet_element(doc, child))
+    }) {
+        let style = if is_sheet_element(doc, parent) {
+            parent
+        } else {
+            child
+        };
+        return format!(
+            "a style element or its content was added, {}",
+            text_of(style)
+        );
     }
-    if changes.detached.iter().any(|d| doc.contains(d.parent) && is_sheet_element(doc, d.parent)) {
+    if changes
+        .detached
+        .iter()
+        .any(|d| doc.contains(d.parent) && is_sheet_element(doc, d.parent))
+    {
         return "content was removed from a style element".to_string();
     }
     format!(
@@ -297,7 +310,10 @@ impl Page {
                 return true;
             }
             if profile {
-                eprintln!("RESTYLE appended-rules path declined (shadow roots {})", self.doc.has_shadow_roots());
+                eprintln!(
+                    "RESTYLE appended-rules path declined (shadow roots {})",
+                    self.doc.has_shadow_roots()
+                );
             }
             if profile {
                 eprintln!(
@@ -391,9 +407,7 @@ mod tests {
     fn a_style_a_script_puts_in_a_shadow_root_styles_the_host_and_its_tree() {
         // Lit's `:host { display: contents }`: the shadow tree is not under the document root,
         // yet its sheet counts.
-        let mut page = page(
-            "<body><my-el id=h><b id=k>x</b></my-el><script></script></body>",
-        );
+        let mut page = page("<body><my-el id=h><b id=k>x</b></my-el><script></script></body>");
         page.web_eval(
             "const r = document.getElementById('h').attachShadow({mode: 'open'});\
              const s = document.createElement('style'); s.textContent = ':host { display: contents } slot { color: red }';\
@@ -420,8 +434,14 @@ mod tests {
             Some("https://example.com/p".to_string()),
         );
         page.settle();
-        fn find<'a>(f: &'a blueice_layout::Fragment, doc: &blueice_dom::Document, tag: &str) -> Option<&'a blueice_layout::Fragment> {
-            if f.node.is_some_and(|n| matches!(doc.data(n), NodeData::Element { tag_name, .. } if tag_name == tag)) {
+        fn find<'a>(
+            f: &'a blueice_layout::Fragment,
+            doc: &blueice_dom::Document,
+            tag: &str,
+        ) -> Option<&'a blueice_layout::Fragment> {
+            if f.node.is_some_and(
+                |n| matches!(doc.data(n), NodeData::Element { tag_name, .. } if tag_name == tag),
+            ) {
                 return Some(f);
             }
             f.children.iter().find_map(|c| find(c, doc, tag))
@@ -461,7 +481,10 @@ mod tests {
         );
         page.settle();
         assert_eq!(page.styles, fresh(&page), "same styles as a full cascade");
-        assert!(page.restyle_counts.0 > incremental, "restyled incrementally");
+        assert!(
+            page.restyle_counts.0 > incremental,
+            "restyled incrementally"
+        );
         assert_eq!(page.restyle_counts.1, full, "no full cascade");
         let red = page
             .styles
@@ -470,8 +493,12 @@ mod tests {
             .count();
         assert_eq!(red, 1, "p#b picked up its new colour");
         assert!(
-            page.styles.values().any(|s| matches!(s.other.get("fill"),
-                Some(blueice_css::Value::Color(blueice_css::Color::Rgba(255, 0, 0, 255))))),
+            page.styles.values().any(|s| matches!(
+                s.other.get("fill"),
+                Some(blueice_css::Value::Color(blueice_css::Color::Rgba(
+                    255, 0, 0, 255
+                )))
+            )),
             "and .st0 its fill"
         );
         // And again: each appended sheet is handled the same way.
@@ -620,14 +647,20 @@ mod tests {
         let (incremental, _full) = page.restyle_counts;
         page.web_eval("document.getElementById('a').className = 'k';");
         page.settle();
-        assert!(page.restyle_counts.0 > incremental, "a class change away from the shadow tree");
+        assert!(
+            page.restyle_counts.0 > incremental,
+            "a class change away from the shadow tree"
+        );
         assert_eq!(page.styles, fresh(&page));
         let (incremental, _full) = page.restyle_counts;
         page.web_eval(
             "{ const s = document.createElement('style'); s.textContent = 'p.k { color: red }'; document.head.appendChild(s); }",
         );
         page.settle();
-        assert!(page.restyle_counts.0 > incremental, "a new rule that matches nothing in a shadow tree");
+        assert!(
+            page.restyle_counts.0 > incremental,
+            "a new rule that matches nothing in a shadow tree"
+        );
         assert_eq!(page.styles, fresh(&page));
     }
 
@@ -651,7 +684,10 @@ mod tests {
                document.head.appendChild(last); }",
         );
         page.settle();
-        assert!(page.restyle_counts.0 > incremental, "restyled by the rules the two sheets added");
+        assert!(
+            page.restyle_counts.0 > incremental,
+            "restyled by the rules the two sheets added"
+        );
         assert_eq!(page.styles, fresh(&page));
     }
 

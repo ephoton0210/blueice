@@ -779,7 +779,9 @@ mod binding_name_cache_tests {
         let mut shared = table(100, 2);
         vm.binding_metadata = std::sync::Arc::clone(&shared);
         let before = vm.cached_binding_metadata_bytes();
-        std::sync::Arc::make_mut(&mut shared)[0].name.push_str("-extra");
+        std::sync::Arc::make_mut(&mut shared)[0]
+            .name
+            .push_str("-extra");
         vm.binding_metadata = shared;
         let after = vm.cached_binding_metadata_bytes();
         assert_eq!(after, before + "-extra".len());

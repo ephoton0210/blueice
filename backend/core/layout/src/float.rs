@@ -241,9 +241,15 @@ mod tests {
         // Wikipedia's site notice: an empty div with `margin: 24px 0` inside a grid item. The
         // margin collapses through the empty div but, with a new formatting context around it,
         // has nowhere to go but into the container, which is 24px tall in Safari.
-        for container in ["overflow:hidden", "display:flow-root", "display:inline-block"] {
+        for container in [
+            "overflow:hidden",
+            "display:flow-root",
+            "display:inline-block",
+        ] {
             let f = layout::body(
-                &format!("<div style='{container}'><div style='margin:24px 0'></div></div><p>x</p>"),
+                &format!(
+                    "<div style='{container}'><div style='margin:24px 0'></div></div><p>x</p>"
+                ),
                 "",
                 400.0,
             );
@@ -256,7 +262,16 @@ mod tests {
             "",
             400.0,
         );
-        assert_eq!(f.children[0].height, 24.0, "{:?}", f.children[0].children.iter().map(|c| c.height).collect::<Vec<_>>());
+        assert_eq!(
+            f.children[0].height,
+            24.0,
+            "{:?}",
+            f.children[0]
+                .children
+                .iter()
+                .map(|c| c.height)
+                .collect::<Vec<_>>()
+        );
         // A grid item and a flex item are formatting roots too.
         for container in ["display:grid", "display:flex;flex-direction:column"] {
             let f = layout::body(
@@ -381,8 +396,14 @@ mod tests {
             400.0,
         );
         assert_eq!(f.children[0].y, 0.0);
-        assert_eq!(f.children[1].y, 30.0, "the second float waits for the first");
-        assert_eq!(f.children[1].x, f.children[0].x, "and sits in the same column");
+        assert_eq!(
+            f.children[1].y, 30.0,
+            "the second float waits for the first"
+        );
+        assert_eq!(
+            f.children[1].x, f.children[0].x,
+            "and sits in the same column"
+        );
         // Without `clear` they sit side by side.
         let g = layout::body(
             "<div class=f style='float:right;width:80px'></div><div class=f style='float:right;width:80px'></div>",

@@ -703,7 +703,9 @@ fn pseudo_matches(doc: &Document, node: NodeId, pseudo: &PseudoClass) -> bool {
             Some(scope) => node == scope,
             None => doc.parent(node) == Some(doc.root()),
         },
-        PseudoClass::Empty => doc.children(node).all(|c| matches!(doc.data(c), NodeData::Element { tag_name, .. } if tag_name == "#comment")),
+        PseudoClass::Empty => doc.children(node).all(
+            |c| matches!(doc.data(c), NodeData::Element { tag_name, .. } if tag_name == "#comment"),
+        ),
         PseudoClass::FirstChild => is_edge(doc, node, false, false),
         PseudoClass::LastChild => is_edge(doc, node, true, false),
         PseudoClass::OnlyChild => {
@@ -721,12 +723,15 @@ fn pseudo_matches(doc: &Document, node: NodeId, pseudo: &PseudoClass) -> bool {
             of_type,
         } => position(doc, node, *from_end, *of_type).is_some_and(|p| nth_matches(*a, *b, p)),
         PseudoClass::Not(list) => !list.iter().any(|s| matches(doc, node, s)),
-        PseudoClass::Has(list) => list.iter().any(|relative| has_relative(doc, node, relative)),
+        PseudoClass::Has(list) => list
+            .iter()
+            .any(|relative| has_relative(doc, node, relative)),
         PseudoClass::Is(list) | PseudoClass::Where(list) => {
             list.iter().any(|s| matches(doc, node, s))
         }
         PseudoClass::Host(list) => {
-            doc.shadow_root(node).is_some() && (list.is_empty() || list.iter().any(|s| matches(doc, node, s)))
+            doc.shadow_root(node).is_some()
+                && (list.is_empty() || list.iter().any(|s| matches(doc, node, s)))
         }
         PseudoClass::Link => matches!(tag_name.as_str(), "a" | "area") && has("href"),
         PseudoClass::Checked => {
@@ -880,7 +885,8 @@ fn matches_forward(doc: &Document, selector: &ComplexSelector, i: usize, node: N
     let mut candidates = Vec::new();
     related(doc, node, selector.combinators[i], &mut candidates);
     candidates.into_iter().any(|c| {
-        compound_matches(doc, c, &selector.compounds[i + 1]) && matches_forward(doc, selector, i + 1, c)
+        compound_matches(doc, c, &selector.compounds[i + 1])
+            && matches_forward(doc, selector, i + 1, c)
     })
 }
 
@@ -1442,9 +1448,14 @@ mod tests {
         let kids: Vec<NodeId> = doc.children(div).collect();
         let inner = kids[1];
         let ps = [kids[0], doc.first_child(inner).unwrap()];
-        let found: Vec<bool> = with_scope(div, || ps.iter().map(|&p| matches(&doc, p, &direct)).collect());
+        let found: Vec<bool> = with_scope(div, || {
+            ps.iter().map(|&p| matches(&doc, p, &direct)).collect()
+        });
         assert_eq!(found, vec![true, false], "only the child of the scope");
-        assert!(matches(&doc, html, &one(":scope")), "outside a query it is the document element");
+        assert!(
+            matches(&doc, html, &one(":scope")),
+            "outside a query it is the document element"
+        );
         assert!(with_scope(div, || matches(&doc, div, &one(":scope"))));
     }
 
@@ -1513,9 +1524,16 @@ mod tests {
             assert!(!list.is_empty(), "{css:?} should parse");
             let mut out = Vec::new();
             fn walk(doc: &Document, n: NodeId, list: &[ComplexSelector], out: &mut Vec<String>) {
-                if let NodeData::Element { tag_name, attributes } = doc.data(n) {
+                if let NodeData::Element {
+                    tag_name,
+                    attributes,
+                } = doc.data(n)
+                {
                     if list.iter().any(|s| matches(doc, n, s)) {
-                        let id = attributes.iter().find(|(k, _)| k == "id").map(|(_, v)| v.as_str());
+                        let id = attributes
+                            .iter()
+                            .find(|(k, _)| k == "id")
+                            .map(|(_, v)| v.as_str());
                         out.push(id.unwrap_or(tag_name).to_string());
                     }
                 }
@@ -1531,10 +1549,18 @@ mod tests {
         assert_eq!(all("div:has(svg)"), vec!["a"], "any depth");
         assert_eq!(all("div:has(> svg)"), Vec::<String>::new(), "not a child");
         assert_eq!(all("span:has(+ p)"), vec!["span"]);
-        assert_eq!(all("span:has(~ i)"), vec!["span"], "only the second div's span precedes an i");
+        assert_eq!(
+            all("span:has(~ i)"),
+            vec!["span"],
+            "only the second div's span precedes an i"
+        );
         assert_eq!(all("p:has(~ i)"), Vec::<String>::new());
         assert_eq!(all("span:has(~ p)"), vec!["span"]);
-        assert_eq!(all("div:has(> span > svg, > i)"), vec!["a", "b"], "a list, and a chain");
+        assert_eq!(
+            all("div:has(> span > svg, > i)"),
+            vec!["a", "b"],
+            "a list, and a chain"
+        );
         assert_eq!(all("div:not(:has(svg))"), vec!["b"]);
         assert!(selectors(":has()").is_empty());
         // The most specific argument counts.

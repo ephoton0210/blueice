@@ -209,7 +209,10 @@ impl Page {
             .then(|| self.linked_fonts.script_view());
         self.web_fonts_sent = self.linked_fonts.generation();
         let sheets = (!self.web_sheets_sent).then(|| {
-            self.linked_styles.iter().map(|(a, b)| (a.clone(), b.clone())).collect::<Vec<_>>()
+            self.linked_styles
+                .iter()
+                .map(|(a, b)| (a.clone(), b.clone()))
+                .collect::<Vec<_>>()
         });
         self.web_sheets_sent = true;
         let lent_state = self.web.as_ref().is_none_or(ScriptWorker::is_lent_state);
@@ -438,7 +441,11 @@ impl Page {
             let first = !self.canvas_pictures.contains_key(&node);
             self.canvas_pictures.insert(
                 node,
-                Arc::new(crate::images::LoadedImage { image, natural, sprite: None }),
+                Arc::new(crate::images::LoadedImage {
+                    image,
+                    natural,
+                    sprite: None,
+                }),
             );
             if first {
                 self.web_relayout_pending = true;
@@ -519,7 +526,13 @@ impl Page {
                     let _ = std::fs::create_dir_all(format!("{dir}/loaded"));
                     let name: String = src
                         .chars()
-                        .map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '_' })
+                        .map(|c| {
+                            if c.is_ascii_alphanumeric() || c == '.' {
+                                c
+                            } else {
+                                '_'
+                            }
+                        })
                         .rev()
                         .take(120)
                         .collect::<Vec<_>>()
@@ -532,10 +545,9 @@ impl Page {
                 if trace {
                     eprintln!(
                         "script-load {src} -> {}",
-                        source.as_ref().map_or("not fetched".to_string(), |s| format!(
-                            "{} bytes",
-                            s.len()
-                        ))
+                        source
+                            .as_ref()
+                            .map_or("not fetched".to_string(), |s| format!("{} bytes", s.len()))
                     );
                 }
                 let (more, dirty) = self.web_turn_once(Turn::ScriptLoaded {
@@ -674,7 +686,10 @@ impl Page {
         // The realm is built against (a copy of) the real document: its root
         // node's id is part of what the platform captures.
         let created = std::time::Instant::now();
-        let url = self.url.clone().unwrap_or_else(|| "about:blank".to_string());
+        let url = self
+            .url
+            .clone()
+            .unwrap_or_else(|| "about:blank".to_string());
         let viewport = (self.viewport_width, self.viewport_height);
         let spawned = match crate::script_process_exe() {
             Some(exe) => ScriptWorker::spawn_process(&exe, &self.doc, &url, viewport).or_else(
@@ -743,7 +758,9 @@ impl Page {
                     styles: &self.styles,
                     images: &self.images.content,
                 };
-                self.web.as_mut().and_then(|worker| worker.try_finish(&view))
+                self.web
+                    .as_mut()
+                    .and_then(|worker| worker.try_finish(&view))
             };
             self.drop_failed_scripts();
             if let Some(done) = finished {
@@ -803,9 +820,8 @@ impl Page {
         let worker = self.web.as_ref()?;
         // While requests are out, look for their answers often; while a turn
         // runs in the background, look for its result.
-        let waiting = (self.web_net.as_ref().is_some_and(|net| net.inflight > 0)
-            || worker.busy())
-        .then_some(Duration::from_millis(10));
+        let waiting = (self.web_net.as_ref().is_some_and(|net| net.inflight > 0) || worker.busy())
+            .then_some(Duration::from_millis(10));
         let relayout = self.web_relayout_pending.then(|| {
             WEB_RELAYOUT_INTERVAL.saturating_sub(
                 self.web_last_relayout
@@ -872,7 +888,6 @@ impl Page {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -911,18 +926,39 @@ mod tests {
     #[test]
     fn a_page_script_can_scroll_the_window() {
         assert_eq!(scrolled_by("window.scrollTo(0, 500)"), 500.0);
-        assert_eq!(scrolled_by("window.scrollTo({ top: 700, behavior: 'smooth' })"), 700.0);
+        assert_eq!(
+            scrolled_by("window.scrollTo({ top: 700, behavior: 'smooth' })"),
+            700.0
+        );
         assert_eq!(scrolled_by("window.scroll(0, 250)"), 250.0);
-        assert_eq!(scrolled_by("window.scrollTo(0, 100); window.scrollBy(0, 50)"), 150.0);
+        assert_eq!(
+            scrolled_by("window.scrollTo(0, 100); window.scrollBy(0, 50)"),
+            150.0
+        );
         assert_eq!(scrolled_by("window.scrollBy({ top: 80, left: 5 })"), 80.0);
-        assert_eq!(scrolled_by("document.documentElement.scrollTop = 321"), 321.0);
-        assert_eq!(scrolled_by("document.scrollingElement.scrollTop = 99"), 99.0);
+        assert_eq!(
+            scrolled_by("document.documentElement.scrollTop = 321"),
+            321.0
+        );
+        assert_eq!(
+            scrolled_by("document.scrollingElement.scrollTop = 99"),
+            99.0
+        );
         assert_eq!(scrolled_by("document.body.scrollTop = 42"), 42.0);
         // The end of the page, and not past it; not before the start; nonsense is ignored.
         assert_eq!(scrolled_by("window.scrollTo(0, 99999)"), 2700.0);
-        assert_eq!(scrolled_by("window.scrollTo(0, 300); window.scrollTo(0, -50)"), 0.0);
-        assert_eq!(scrolled_by("window.scrollTo(0, 300); window.scrollTo(0, NaN)"), 300.0);
-        assert_eq!(scrolled_by("window.scrollTo(0, 300); window.scrollTo()"), 300.0);
+        assert_eq!(
+            scrolled_by("window.scrollTo(0, 300); window.scrollTo(0, -50)"),
+            0.0
+        );
+        assert_eq!(
+            scrolled_by("window.scrollTo(0, 300); window.scrollTo(0, NaN)"),
+            300.0
+        );
+        assert_eq!(
+            scrolled_by("window.scrollTo(0, 300); window.scrollTo()"),
+            300.0
+        );
     }
 
     #[test]
@@ -936,7 +972,11 @@ mod tests {
                !!document.createElementNS('http://www.w3.org/2000/svg', 'svg').createSVGRect].join(',');",
         );
         page.settle();
-        assert!(texts(&page).iter().any(|t| t == "false,false,true"), "{:?}", texts(&page));
+        assert!(
+            texts(&page).iter().any(|t| t == "false,false,true"),
+            "{:?}",
+            texts(&page)
+        );
     }
 
     #[test]
@@ -959,28 +999,52 @@ mod tests {
 
     #[test]
     fn scroll_position_reads_back_in_the_same_script() {
-        let mut page = page(
-            "<body style='margin:0'><div style='height:3000px'></div><p id=out>x</p></body>",
-        );
+        let mut page =
+            page("<body style='margin:0'><div style='height:3000px'></div><p id=out>x</p></body>");
         page.web_eval(
             "window.scrollTo(0, 640);\
              document.getElementById('out').textContent = [window.scrollY, window.pageYOffset, document.documentElement.scrollTop].join(',');",
         );
         page.settle();
-        assert!(texts(&page).iter().any(|t| t == "640,640,640"), "{:?}", texts(&page));
+        assert!(
+            texts(&page).iter().any(|t| t == "640,640,640"),
+            "{:?}",
+            texts(&page)
+        );
     }
 
     #[test]
     fn scroll_into_view_aligns_the_element() {
         // The viewport is 300 px tall: `a` is 200 px at 1000, `b` 100 px at 2000.
-        assert_eq!(scrolled_by("document.getElementById('a').scrollIntoView()"), 1000.0);
-        assert_eq!(scrolled_by("document.getElementById('a').scrollIntoView(true)"), 1000.0);
-        assert_eq!(scrolled_by("document.getElementById('a').scrollIntoView({ block: 'start' })"), 1000.0);
-        assert_eq!(scrolled_by("document.getElementById('a').scrollIntoView({ block: 'center' })"), 950.0);
-        assert_eq!(scrolled_by("document.getElementById('a').scrollIntoView({ block: 'end' })"), 900.0);
-        assert_eq!(scrolled_by("document.getElementById('a').scrollIntoView(false)"), 900.0);
+        assert_eq!(
+            scrolled_by("document.getElementById('a').scrollIntoView()"),
+            1000.0
+        );
+        assert_eq!(
+            scrolled_by("document.getElementById('a').scrollIntoView(true)"),
+            1000.0
+        );
+        assert_eq!(
+            scrolled_by("document.getElementById('a').scrollIntoView({ block: 'start' })"),
+            1000.0
+        );
+        assert_eq!(
+            scrolled_by("document.getElementById('a').scrollIntoView({ block: 'center' })"),
+            950.0
+        );
+        assert_eq!(
+            scrolled_by("document.getElementById('a').scrollIntoView({ block: 'end' })"),
+            900.0
+        );
+        assert_eq!(
+            scrolled_by("document.getElementById('a').scrollIntoView(false)"),
+            900.0
+        );
         // `nearest` moves only as far as needed: from the top, `b` comes in at the bottom edge.
-        assert_eq!(scrolled_by("document.getElementById('b').scrollIntoView({ block: 'nearest' })"), 1800.0);
+        assert_eq!(
+            scrolled_by("document.getElementById('b').scrollIntoView({ block: 'nearest' })"),
+            1800.0
+        );
         // ...and not at all when it is already showing.
         assert_eq!(
             scrolled_by(
@@ -989,7 +1053,10 @@ mod tests {
             1900.0
         );
         // The last element cannot be scrolled to the top: the page ends first.
-        assert_eq!(scrolled_by("document.getElementById('b').scrollIntoView()"), 2000.0);
+        assert_eq!(
+            scrolled_by("document.getElementById('b').scrollIntoView()"),
+            2000.0
+        );
     }
 
     #[test]
@@ -1008,9 +1075,15 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(page.scroll_y(), 600.0);
-        assert!(page.take_unpublished_script_change(), "the scroll is a frame to publish");
+        assert!(
+            page.take_unpublished_script_change(),
+            "the scroll is a frame to publish"
+        );
         let shown = texts(&page).join(" ");
-        assert!(shown.contains("scrolls 1 at 600"), "one scroll event, seeing the new position: {shown}");
+        assert!(
+            shown.contains("scrolls 1 at 600"),
+            "one scroll event, seeing the new position: {shown}"
+        );
     }
 
     fn background_page(html: &str) -> Page {
@@ -1094,7 +1167,10 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
         page.tick_web();
         let begun = std::time::Instant::now();
-        page.load_html_str("<body><p>next</p></body>", Some("https://example.com/n".into()));
+        page.load_html_str(
+            "<body><p>next</p></body>",
+            Some("https://example.com/n".into()),
+        );
         assert!(
             begun.elapsed() < Duration::from_millis(300),
             "loading the next document did not wait: {:?}",
@@ -1116,7 +1192,9 @@ mod tests {
                screen.availHeight >= innerHeight].join(',');</script></body>",
         );
         assert!(
-            texts(&page).iter().any(|t| t == "true,true,true,true,true,true,true"),
+            texts(&page)
+                .iter()
+                .any(|t| t == "true,true,true,true,true,true,true"),
             "{:?}",
             texts(&page)
         );
@@ -1956,9 +2034,7 @@ mod tests {
     }
 
     fn outcome(p: &mut Page) -> String {
-        wait_for(p, |p| {
-            p.web_console().iter().any(|l| l.contains("RESULT"))
-        });
+        wait_for(p, |p| p.web_console().iter().any(|l| l.contains("RESULT")));
         p.web_console()
             .iter()
             .find(|l| l.contains("RESULT"))

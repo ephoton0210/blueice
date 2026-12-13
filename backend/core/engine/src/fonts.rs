@@ -125,7 +125,11 @@ impl FontCatalog {
 
     /// [`face_for`](Self::face_for), and which of bold (1) and italic (2) the page's primary
     /// face lacks, so the text is made bold or slanted by drawing instead.
-    pub(crate) fn face_for_request(&self, families: &str, req: &FaceRequest) -> (Option<WebFontId>, u8) {
+    pub(crate) fn face_for_request(
+        &self,
+        families: &str,
+        req: &FaceRequest,
+    ) -> (Option<WebFontId>, u8) {
         let (weight, italic) = (req.weight, req.slant != Slant::Upright);
         let mut synthesis = None;
         let mut members: Vec<blueice_font::web::VariedMember> = Vec::new();
@@ -144,13 +148,21 @@ impl FontCatalog {
                 break;
             }
         }
-        (blueice_font::web::register_set_varied(&members), synthesis.unwrap_or(0))
+        (
+            blueice_font::web::register_set_varied(&members),
+            synthesis.unwrap_or(0),
+        )
     }
 
     /// Adds a face a script supplied. False when it does not decode, or the page already has as
     /// many script faces as it may.
     pub(crate) fn add_script_font(&mut self, font: &ScriptFont) -> bool {
-        let family = font.family.trim().trim_matches(|c| c == '"' || c == '\'').trim().to_ascii_lowercase();
+        let family = font
+            .family
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'')
+            .trim()
+            .to_ascii_lowercase();
         if family.is_empty() || self.script_faces >= 2 * MAX_SCRIPT_FONTS {
             return false;
         }
@@ -213,7 +225,10 @@ impl FontCatalog {
 
     fn add(&mut self, family: &str, face: CatalogFace) {
         self.generation += 1;
-        self.families.entry(family.to_string()).or_default().push(face);
+        self.families
+            .entry(family.to_string())
+            .or_default()
+            .push(face);
     }
 }
 
@@ -234,7 +249,11 @@ fn best_of(faces: &[CatalogFace], weight: u16, italic: bool) -> Option<&CatalogF
         (
             u8::from(f.italic != italic),
             weight_distance(f, weight),
-            if weight > 400 { u16::MAX - f.weight_max } else { f.weight_min },
+            if weight > 400 {
+                u16::MAX - f.weight_max
+            } else {
+                f.weight_min
+            },
         )
     })
 }
@@ -246,8 +265,21 @@ fn best_faces(faces: &[CatalogFace], req: &FaceRequest) -> Vec<blueice_font::web
     faces
         .iter()
         .rev()
-        .filter(|f| (f.italic, f.weight_min, f.weight_max) == (best.italic, best.weight_min, best.weight_max))
-        .map(|f| (f.id, f.ranges.clone(), req.variation((f.weight_min, f.weight_max), (f.stretch_min, f.stretch_max), f.slant)))
+        .filter(|f| {
+            (f.italic, f.weight_min, f.weight_max)
+                == (best.italic, best.weight_min, best.weight_max)
+        })
+        .map(|f| {
+            (
+                f.id,
+                f.ranges.clone(),
+                req.variation(
+                    (f.weight_min, f.weight_max),
+                    (f.stretch_min, f.stretch_max),
+                    f.slant,
+                ),
+            )
+        })
         .collect()
 }
 
@@ -280,7 +312,11 @@ impl FaceRequest {
     pub(crate) fn new(weight: u16, italic: bool) -> FaceRequest {
         FaceRequest {
             weight,
-            slant: if italic { Slant::Italic } else { Slant::Upright },
+            slant: if italic {
+                Slant::Italic
+            } else {
+                Slant::Upright
+            },
             stretch: 1000,
             size: 0,
             optical: false,
@@ -289,7 +325,12 @@ impl FaceRequest {
     }
 
     /// The axis values this asks of a face whose `@font-face` declares these weights and widths.
-    pub(crate) fn variation(&self, weights: (u16, u16), stretches: (u16, u16), slants: Option<(i16, i16)>) -> blueice_font::Variation {
+    pub(crate) fn variation(
+        &self,
+        weights: (u16, u16),
+        stretches: (u16, u16),
+        slants: Option<(i16, i16)>,
+    ) -> blueice_font::Variation {
         let held = |angle: i16| slants.map_or(angle, |(lo, hi)| angle.clamp(lo, hi));
         let mut v = blueice_font::Variation {
             wght: Some(self.weight.clamp(weights.0, weights.1)),
@@ -317,7 +358,10 @@ impl FaceRequest {
                 "ital" => v.ital = Some(*value >= 500),
                 other => {
                     if let Ok(tag) = <[u8; 4]>::try_from(other.as_bytes()) {
-                        v = v.with_axis(tag, (*value).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32);
+                        v = v.with_axis(
+                            tag,
+                            (*value).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+                        );
                     }
                 }
             }
@@ -354,7 +398,9 @@ fn sheets(
     let mut hrefs: Vec<&String> = linked.keys().collect();
     hrefs.sort();
     for href in hrefs {
-        let base = document_base.join(href).unwrap_or_else(|_| document_base.clone());
+        let base = document_base
+            .join(href)
+            .unwrap_or_else(|_| document_base.clone());
         out.push((linked[href].clone(), base));
     }
     out
@@ -365,8 +411,17 @@ fn usable_format(source: &FontSource) -> bool {
     source.format.as_deref().is_none_or(|f| {
         matches!(
             f,
-            "woff2" | "woff" | "truetype" | "opentype" | "ttf" | "otf" | "sfnt" | "woff2-variations"
-                | "woff-variations" | "truetype-variations" | "opentype-variations"
+            "woff2"
+                | "woff"
+                | "truetype"
+                | "opentype"
+                | "ttf"
+                | "otf"
+                | "sfnt"
+                | "woff2-variations"
+                | "woff-variations"
+                | "truetype-variations"
+                | "opentype-variations"
         )
     })
 }
@@ -491,7 +546,10 @@ fn document_code_points(doc: &blueice_dom::Document) -> std::collections::HashSe
 /// covers only Cyrillic is not fetched for a page with none, as a browser fetches a face only when
 /// text needs it. No range means every character.
 fn covers_document(ranges: &[(u32, u32)], chars: &std::collections::HashSet<u32>) -> bool {
-    ranges.is_empty() || ranges.iter().any(|&(lo, hi)| chars.iter().any(|c| (lo..=hi).contains(c)))
+    ranges.is_empty()
+        || ranges
+            .iter()
+            .any(|&(lo, hi)| chars.iter().any(|c| (lo..=hi).contains(c)))
 }
 
 /// Fetches and decodes the fonts `html` and its fetched stylesheets ask for. `review` answers
@@ -543,11 +601,23 @@ pub(crate) fn fetch_linked_fonts(
             .map(|worker| worker.join().ok().flatten())
             .collect()
     });
-    let mut catalog = FontCatalog { feature_values, ..FontCatalog::default() };
+    let mut catalog = FontCatalog {
+        feature_values,
+        ..FontCatalog::default()
+    };
     for ((face, _), id) in wanted.into_iter().zip(loaded) {
         if diag {
             let first = face.sources.first().map_or("-", |s| s.url.as_str());
-            eprintln!("FONTS {} {}-{} -> {} ({first})", face.family, face.weight_min, face.weight_max, id.as_ref().map_or("not loaded".to_string(), |i| format!("face {}", i.0.as_u32())));
+            eprintln!(
+                "FONTS {} {}-{} -> {} ({first})",
+                face.family,
+                face.weight_min,
+                face.weight_max,
+                id.as_ref().map_or("not loaded".to_string(), |i| format!(
+                    "face {}",
+                    i.0.as_u32()
+                ))
+            );
         }
         let Some((id, bytes)) = id else { continue };
         if face.size_adjust != 1000 {
@@ -616,28 +686,39 @@ fn synthesis_allowed(style: &blueice_css::ComputedStyle) -> u8 {
             _ => {}
         },
         Some(Value::Unparsed(tokens)) => {
-            let has = |word: &str| tokens.iter().any(|t| matches!(t, Token::Ident(i) if i.eq_ignore_ascii_case(word)));
+            let has = |word: &str| {
+                tokens
+                    .iter()
+                    .any(|t| matches!(t, Token::Ident(i) if i.eq_ignore_ascii_case(word)))
+            };
             (weight, slant) = (has("weight"), has("style"));
         }
         _ => {}
     }
     let off = |name: &str| matches!(style.other.get(name), Some(Value::Keyword(k)) if k == "none");
-    u8::from(weight && !off("font-synthesis-weight")) | (u8::from(slant && !off("font-synthesis-style")) << 1)
+    u8::from(weight && !off("font-synthesis-weight"))
+        | (u8::from(slant && !off("font-synthesis-style")) << 1)
 }
 
 /// What a computed style asks of its face.
 fn request_of(style: &blueice_css::ComputedStyle) -> FaceRequest {
     use blueice_css::{Token, Value};
     let mut req = FaceRequest::new(weight_of(style), false);
-    req.slant = match (style.font_style.as_deref(), style.other.get("-blueice-oblique-angle")) {
-        (Some("oblique"), Some(Value::Number(a))) => Slant::Oblique((a * 10.0).round().clamp(-900.0, 900.0) as i16),
+    req.slant = match (
+        style.font_style.as_deref(),
+        style.other.get("-blueice-oblique-angle"),
+    ) {
+        (Some("oblique"), Some(Value::Number(a))) => {
+            Slant::Oblique((a * 10.0).round().clamp(-900.0, 900.0) as i16)
+        }
         (Some("oblique"), _) => Slant::Oblique(140),
         (Some("italic"), _) => Slant::Italic,
         _ => Slant::Upright,
     };
     req.stretch = stretch_of(style);
     req.size = (style.font_size_px * 10.0).round().clamp(1.0, 10000.0) as u16;
-    req.optical = !matches!(style.other.get("font-optical-sizing"), Some(Value::Keyword(k)) if k == "none");
+    req.optical =
+        !matches!(style.other.get("font-optical-sizing"), Some(Value::Keyword(k)) if k == "none");
     if let Some(Value::Unparsed(tokens)) = style.other.get("font-variation-settings") {
         let mut tag: Option<String> = None;
         for token in tokens {
@@ -680,27 +761,36 @@ pub(crate) fn assign_faces(
         let req = request_of(style);
         let key = (style.font_family.clone().unwrap_or_default(), req);
         let (face, synthesis) = *chosen.entry(key.clone()).or_insert_with(|| {
-            let page = if key.0.is_empty() { (None, 0) } else { catalog.face_for_request(&key.0, &key.1) };
+            let page = if key.0.is_empty() {
+                (None, 0)
+            } else {
+                catalog.face_for_request(&key.0, &key.1)
+            };
             if page.0.is_some() {
                 return page;
             }
             // The page has no face for it: the system's, where the engine may use those.
             let families = (!key.0.is_empty()).then_some(key.0.as_str());
             let italic = key.1.slant != Slant::Upright;
-            (blueice_font::system::face_for(families, key.1.weight, italic, key.1.size, lang), 0)
+            (
+                blueice_font::system::face_for(families, key.1.weight, italic, key.1.size, lang),
+                0,
+            )
         });
         let synthesis = synthesis & synthesis_allowed(style);
         match face {
             Some(id) => {
-                style
-                    .other
-                    .insert("-blueice-web-font".to_string(), Value::Number(f64::from(id.as_u32())));
+                style.other.insert(
+                    "-blueice-web-font".to_string(),
+                    Value::Number(f64::from(id.as_u32())),
+                );
                 if synthesis == 0 {
                     style.other.remove("-blueice-web-synth");
                 } else {
-                    style
-                        .other
-                        .insert("-blueice-web-synth".to_string(), Value::Number(f64::from(synthesis)));
+                    style.other.insert(
+                        "-blueice-web-synth".to_string(),
+                        Value::Number(f64::from(synthesis)),
+                    );
                 }
             }
             None => {
@@ -721,7 +811,8 @@ mod tests {
     const WOFF: &[u8] = include_bytes!("../../font/tests/data/roboto-latin-400.woff");
 
     fn base64(bytes: &[u8]) -> String {
-        const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         let mut out = String::new();
         for chunk in bytes.chunks(3) {
             let n = (u32::from(chunk[0]) << 16)
@@ -729,8 +820,16 @@ mod tests {
                 | u32::from(*chunk.get(2).unwrap_or(&0));
             out.push(TABLE[(n >> 18) as usize & 63] as char);
             out.push(TABLE[(n >> 12) as usize & 63] as char);
-            out.push(if chunk.len() > 1 { TABLE[(n >> 6) as usize & 63] as char } else { '=' });
-            out.push(if chunk.len() > 2 { TABLE[n as usize & 63] as char } else { '=' });
+            out.push(if chunk.len() > 1 {
+                TABLE[(n >> 6) as usize & 63] as char
+            } else {
+                '='
+            });
+            out.push(if chunk.len() > 2 {
+                TABLE[n as usize & 63] as char
+            } else {
+                '='
+            });
         }
         out
     }
@@ -767,11 +866,26 @@ mod tests {
         let (regular, bold) = (id_of(REGULAR), id_of(BOLD));
         assert_eq!(c.face_for("web test", 400, false), Some(regular));
         assert_eq!(c.face_for("web test", 700, false), Some(bold));
-        assert_eq!(c.face_for("web test", 500, false), Some(regular), "nearest weight");
-        assert_eq!(c.face_for("web test", 600, false), Some(bold), "a tie goes to the heavier for a bold request");
-        assert_eq!(c.face_for("web test", 400, true), Some(regular), "no italic: the upright one");
+        assert_eq!(
+            c.face_for("web test", 500, false),
+            Some(regular),
+            "nearest weight"
+        );
+        assert_eq!(
+            c.face_for("web test", 600, false),
+            Some(bold),
+            "a tie goes to the heavier for a bold request"
+        );
+        assert_eq!(
+            c.face_for("web test", 400, true),
+            Some(regular),
+            "no italic: the upright one"
+        );
         // The first family the page has a face for; unknown ones are passed over.
-        assert_eq!(c.face_for("helvetica neue,web test,sans-serif", 400, false), Some(regular));
+        assert_eq!(
+            c.face_for("helvetica neue,web test,sans-serif", 400, false),
+            Some(regular)
+        );
         // A system family first is satisfied by the system.
         assert_eq!(c.face_for("system-ui,web test", 400, false), None);
         assert_eq!(c.face_for("sans-serif", 400, false), None);
@@ -787,10 +901,18 @@ mod tests {
             data_url(REGULAR, "font/woff2")
         );
         let c = catalog(&html);
-        let loc = c.face_for("loc", 400, false).expect("local() of a bundled font loads");
-        let bold = blueice_font::web::register(blueice_font::bundled_font_bytes("DejaVuSans-Bold").unwrap()).unwrap();
+        let loc = c
+            .face_for("loc", 400, false)
+            .expect("local() of a bundled font loads");
+        let bold = blueice_font::web::register(
+            blueice_font::bundled_font_bytes("DejaVuSans-Bold").unwrap(),
+        )
+        .unwrap();
         assert_eq!(font_of(loc), font_of(bold), "the same file");
-        assert!(c.face_for("pick", 400, false).is_some(), "an unknown local() name falls to the url");
+        assert!(
+            c.face_for("pick", 400, false).is_some(),
+            "an unknown local() name falls to the url"
+        );
         assert!(c.face_for("none", 400, false).is_none(), "nothing to load");
     }
 
@@ -863,7 +985,10 @@ mod tests {
                 asked.fetch_add(1, Ordering::SeqCst);
                 false
             },
-            FontLimits { faces: 5, redirects: 1 },
+            FontLimits {
+                faces: 5,
+                redirects: 1,
+            },
         );
         assert_eq!(asked.load(Ordering::SeqCst), 5);
     }
@@ -871,7 +996,8 @@ mod tests {
     /// The address of the face that draws `ch` for text in `families` (faces are compared by
     /// identity).
     fn drawn_by(c: &FontCatalog, families: &str, ch: char) -> usize {
-        let font = blueice_font::font_for_char_in(ch, false, false, c.face_for(families, 400, false));
+        let font =
+            blueice_font::font_for_char_in(ch, false, false, c.face_for(families, 400, false));
         font.address()
     }
 
@@ -895,7 +1021,11 @@ mod tests {
         let c = catalog(&html);
         assert_eq!(drawn_by(&c, "s", 'A'), font_of(id_of(BOLD)));
         assert_eq!(drawn_by(&c, "s", 'a'), font_of(id_of(REGULAR)));
-        assert_eq!(drawn_by(&c, "s", '7'), bundled('7'), "covered by no face: the bundled font");
+        assert_eq!(
+            drawn_by(&c, "s", '7'),
+            bundled('7'),
+            "covered by no face: the bundled font"
+        );
     }
 
     #[test]
@@ -905,7 +1035,10 @@ mod tests {
         let latin = [(0x0000, 0x00FF), (0x0131, 0x0131)];
         let cyrillic = [(0x0400, 0x045F), (0x0490, 0x0491)];
         let greek = [(0x0370, 0x03FF)];
-        assert!(covers_document(&[], &chars), "no unicode-range means every character");
+        assert!(
+            covers_document(&[], &chars),
+            "no unicode-range means every character"
+        );
         assert!(covers_document(&latin, &chars));
         assert!(!covers_document(&cyrillic, &chars));
         assert!(!covers_document(&greek, &chars));
@@ -922,9 +1055,14 @@ mod tests {
         let used = text_outside_font_faces(css);
         assert!(family_is_referenced(&used, "bbc reith serif"));
         assert!(family_is_referenced(&used, "helvetica"));
-        assert!(!family_is_referenced(&used, "unused"), "a declaration alone is not a use");
+        assert!(
+            !family_is_referenced(&used, "unused"),
+            "a declaration alone is not a use"
+        );
         // Nested braces in other rules do not end the scan early.
-        let nested = text_outside_font_faces("@media (min-width:1px){@font-face{font-family:X;src:url(x)}} a{font-family:Y}");
+        let nested = text_outside_font_faces(
+            "@media (min-width:1px){@font-face{font-family:X;src:url(x)}} a{font-family:Y}",
+        );
         assert!(family_is_referenced(&nested, "y"));
         assert!(!family_is_referenced(&nested, "x"));
     }
@@ -954,7 +1092,11 @@ mod tests {
         );
         let c = catalog(&html);
         assert_eq!(drawn_by(&c, "fa,fb", 'A'), font_of(id_of(BOLD)));
-        assert_eq!(drawn_by(&c, "fa,fb", 'a'), font_of(id_of(REGULAR)), "fb covers what fa does not");
+        assert_eq!(
+            drawn_by(&c, "fa,fb", 'a'),
+            font_of(id_of(REGULAR)),
+            "fb covers what fa does not"
+        );
         // A system family in between: the later web family is not reached.
         assert_eq!(drawn_by(&c, "fa,sans-serif,fb", 'a'), bundled('a'));
         // A family alone is its own face.
@@ -974,7 +1116,11 @@ mod tests {
         let at400 = c.face_for("w", 400, false);
         let addr = |ch| blueice_font::font_for_char_in(ch, false, false, at400).address();
         assert_eq!(addr('A'), font_of(id_of(REGULAR)));
-        assert_eq!(addr('a'), bundled('a'), "the 700 face is not part of the 400 set");
+        assert_eq!(
+            addr('a'),
+            bundled('a'),
+            "the 700 face is not part of the 400 set"
+        );
     }
 
     fn page_with_fonts(html: &str) -> crate::Page {
@@ -1016,12 +1162,22 @@ mod tests {
         let face_of = |word: &str| got.iter().find(|(t, ..)| t == word).map(|r| r.1);
         assert_eq!(face_of("Hello"), Some(Some(regular)));
         assert_eq!(face_of("Heavy"), Some(Some(bold)));
-        assert_eq!(face_of("Third"), Some(Some(regular)), "the second family of the list");
-        assert_eq!(face_of("Plain"), Some(None), "a system family: the bundled font");
+        assert_eq!(
+            face_of("Third"),
+            Some(Some(regular)),
+            "the second family of the list"
+        );
+        assert_eq!(
+            face_of("Plain"),
+            Some(None),
+            "a system family: the bundled font"
+        );
         // And laid out with the face's own widths: the second word starts after the first
         // word and a space of that face.
         let x_of = |word: &str| got.iter().find(|(t, ..)| t == word).map(|r| r.2).unwrap();
-        let own = |t: &str| blueice_font::measure_text_width_in(t, 16.0, false, false, Some(id_of(REGULAR)));
+        let own = |t: &str| {
+            blueice_font::measure_text_width_in(t, 16.0, false, false, Some(id_of(REGULAR)))
+        };
         assert!((x_of("world") - x_of("Hello") - own("Hello") - own(" ")).abs() < 0.01);
     }
 
@@ -1039,10 +1195,17 @@ mod tests {
         let set = page.linked_fonts.face_for("s", 400, false);
         assert!(set.is_some());
         let got = runs(&page);
-        assert_eq!(got.iter().map(|r| r.1).collect::<Vec<_>>(), [set.map(WebFontId::as_u32); 2]);
+        assert_eq!(
+            got.iter().map(|r| r.1).collect::<Vec<_>>(),
+            [set.map(WebFontId::as_u32); 2]
+        );
         let x_of = |word: &str| got.iter().find(|(t, ..)| t == word).map(|r| r.2).unwrap();
         let w = |t: &str| blueice_font::measure_text_width_in(t, 16.0, false, false, set);
-        assert!((x_of("cd") - (w("Ab") + w(" "))).abs() < 0.01, "{}", x_of("cd"));
+        assert!(
+            (x_of("cd") - (w("Ab") + w(" "))).abs() < 0.01,
+            "{}",
+            x_of("cd")
+        );
         // The mixed word is wider than the same letters in either single face.
         let single = |id| blueice_font::measure_text_width_in("Ab", 16.0, false, false, Some(id));
         let mixed = w("Ab");
@@ -1064,7 +1227,11 @@ mod tests {
         assert_eq!(runs(&page)[0].1, None);
         page.web_eval("window.swap()");
         page.settle();
-        assert_eq!(runs(&page)[0].1, Some(id_of(REGULAR).as_u32()), "restyled to the page's face");
+        assert_eq!(
+            runs(&page)[0].1,
+            Some(id_of(REGULAR).as_u32()),
+            "restyled to the page's face"
+        );
         let plain = crate::Page::new(400.0, 300.0);
         assert!(plain.linked_fonts.is_empty());
     }
@@ -1099,14 +1266,26 @@ mod tests {
             data_url(REGULAR, "font/woff2")
         );
         let mut page = script_page(&html);
-        assert_eq!(runs(&page)[0].1, None, "before the font loads: the bundled one");
+        assert_eq!(
+            runs(&page)[0].1,
+            None,
+            "before the font loads: the bundled one"
+        );
         run_scripts(&mut page);
         let log = page.web_console().join("\n");
         assert!(log.contains("STATUS0 unloaded"), "{log}");
         assert!(log.contains("STATUS1 loaded true true true"), "{log}");
         let face = runs(&page)[0].1;
-        assert!(face.is_some(), "the text is drawn in the loaded face: {log}");
-        assert_eq!(face, page.linked_fonts.face_for("dyn", 400, false).map(WebFontId::as_u32));
+        assert!(
+            face.is_some(),
+            "the text is drawn in the loaded face: {log}"
+        );
+        assert_eq!(
+            face,
+            page.linked_fonts
+                .face_for("dyn", 400, false)
+                .map(WebFontId::as_u32)
+        );
     }
 
     #[test]
@@ -1128,7 +1307,10 @@ mod tests {
         let mut page = script_page(&html);
         run_scripts(&mut page);
         let log = page.web_console().join("\n");
-        assert!(log.contains("LOADED_EARLY loaded"), "binary data is available at once: {log}");
+        assert!(
+            log.contains("LOADED_EARLY loaded"),
+            "binary data is available at once: {log}"
+        );
         assert!(log.contains("LOADED loaded"), "{log}");
         assert!(log.contains("BAD rejected SyntaxError"), "{log}");
         assert!(runs(&page)[0].1.is_some(), "{log}");
@@ -1222,14 +1404,23 @@ mod tests {
         run_scripts(&mut page);
         let log = page.web_console().join("\n");
         assert!(log.contains("STATUS0 loaded"), "{log}");
-        assert!(log.contains("READY0"), "ready is resolved when nothing is loading: {log}");
+        assert!(
+            log.contains("READY0"),
+            "ready is resolved when nothing is loading: {log}"
+        );
         assert!(log.contains("EV loading loading"), "{log}");
         assert!(log.contains("STATUS1 loading"), "{log}");
         assert!(log.contains("EV done 1 loaded"), "{log}");
         assert!(log.contains("READY1 loaded"), "{log}");
-        assert!(log.contains("EV error 1"), "a face that fails fires loadingerror: {log}");
+        assert!(
+            log.contains("EV error 1"),
+            "a face that fails fires loadingerror: {log}"
+        );
         let at = |needle: &str| log.find(needle).unwrap_or(usize::MAX);
-        assert!(at("EV loading") < at("EV done") && at("EV done") < at("READY1"), "{log}");
+        assert!(
+            at("EV loading") < at("EV done") && at("EV done") < at("READY1"),
+            "{log}"
+        );
     }
 
     const OPEN_SANS: &[u8] = include_bytes!("../../font/tests/data/opensans-latin-wdth.woff2");
@@ -1250,26 +1441,50 @@ mod tests {
         let wide = run_width("font-stretch: 75% 100%", "font-stretch: 100%", OPEN_SANS);
         let narrow = run_width("font-stretch: 75% 100%", "font-stretch: 75%", OPEN_SANS);
         assert!(narrow < wide * 0.9, "{narrow} vs {wide}");
-        let keyword = run_width("font-stretch: 75% 100%", "font-stretch: condensed", OPEN_SANS);
+        let keyword = run_width(
+            "font-stretch: 75% 100%",
+            "font-stretch: condensed",
+            OPEN_SANS,
+        );
         assert!((keyword - narrow).abs() < 0.01, "condensed is 75%");
         let undeclared = run_width("", "font-stretch: 75%", OPEN_SANS);
-        assert!((undeclared - wide).abs() < 0.01, "a face that declares no range stays at its normal width");
+        assert!(
+            (undeclared - wide).abs() < 0.01,
+            "a face that declares no range stays at its normal width"
+        );
         let clamped = run_width("font-stretch: 75% 100%", "font-stretch: 50%", OPEN_SANS);
-        assert!((clamped - narrow).abs() < 0.01, "past the declared range is its end");
+        assert!(
+            (clamped - narrow).abs() < 0.01,
+            "past the declared range is its end"
+        );
     }
 
     #[test]
     fn font_variation_settings_reach_the_axes_and_win_over_the_properties() {
         let base = run_width("font-stretch: 75% 100%", "", OPEN_SANS);
-        let set = run_width("font-stretch: 75% 100%", "font-variation-settings: 'wdth' 75", OPEN_SANS);
+        let set = run_width(
+            "font-stretch: 75% 100%",
+            "font-variation-settings: 'wdth' 75",
+            OPEN_SANS,
+        );
         assert!(set < base * 0.9, "{set} vs {base}");
-        let beats = run_width("font-stretch: 75% 100%", "font-stretch: 100%; font-variation-settings: \"wdth\" 75", OPEN_SANS);
+        let beats = run_width(
+            "font-stretch: 75% 100%",
+            "font-stretch: 100%; font-variation-settings: \"wdth\" 75",
+            OPEN_SANS,
+        );
         assert!((beats - set).abs() < 0.01);
         let weight = run_width("", "font-variation-settings: \"wght\" 900", OPEN_SANS);
         let regular = run_width("", "", OPEN_SANS);
-        assert!(weight > regular, "the weight axis too: {weight} vs {regular}");
+        assert!(
+            weight > regular,
+            "the weight axis too: {weight} vs {regular}"
+        );
         let unknown = run_width("", "font-variation-settings: \"ZZZZ\" 5", OPEN_SANS);
-        assert!((unknown - regular).abs() < 0.01, "an axis the face lacks does nothing");
+        assert!(
+            (unknown - regular).abs() < 0.01,
+            "an axis the face lacks does nothing"
+        );
     }
 
     #[test]
@@ -1282,8 +1497,14 @@ mod tests {
             at("font-size: 14px; font-optical-sizing: none"),
             at("font-size: 28px; font-optical-sizing: none"),
         );
-        assert!((large_off / small_off - 2.0).abs() < 0.01, "off: widths scale with size");
-        assert!((large / small - 2.0).abs() > 0.01, "on: a large size takes the display cut");
+        assert!(
+            (large_off / small_off - 2.0).abs() < 0.01,
+            "off: widths scale with size"
+        );
+        assert!(
+            (large / small - 2.0).abs() > 0.01,
+            "on: a large size takes the display cut"
+        );
     }
 
     #[test]
@@ -1294,10 +1515,22 @@ mod tests {
         req.size = 160;
         req.optical = true;
         let v = req.variation((600, 700), (750, 1000), None);
-        assert_eq!(v, Variation { wght: Some(650), wdth: Some(875), opsz: Some(160), ..Variation::NONE });
+        assert_eq!(
+            v,
+            Variation {
+                wght: Some(650),
+                wdth: Some(875),
+                opsz: Some(160),
+                ..Variation::NONE
+            }
+        );
         req.optical = false;
         req.stretch = 1250;
-        assert_eq!(req.variation((600, 700), (750, 1000), None).wdth, Some(1000), "clamped to the declared range");
+        assert_eq!(
+            req.variation((600, 700), (750, 1000), None).wdth,
+            Some(1000),
+            "clamped to the declared range"
+        );
         assert_eq!(req.variation((600, 700), (750, 1000), None).opsz, None);
         // Slants: an angle leans the other way on the axis; the italic keyword also asks the
         // italic switch, with the usual 14 degrees if the face only slants.
@@ -1312,30 +1545,85 @@ mod tests {
         assert_eq!((v.slnt, v.ital), (None, None));
         // A face that declares the angles it leans through holds the request to them.
         req.slant = Slant::Oblique(200);
-        assert_eq!(req.variation((400, 400), (1000, 1000), Some((50, 150))).slnt, Some(-150), "past the far end");
+        assert_eq!(
+            req.variation((400, 400), (1000, 1000), Some((50, 150)))
+                .slnt,
+            Some(-150),
+            "past the far end"
+        );
         req.slant = Slant::Oblique(10);
-        assert_eq!(req.variation((400, 400), (1000, 1000), Some((50, 150))).slnt, Some(-50), "short of the near end");
+        assert_eq!(
+            req.variation((400, 400), (1000, 1000), Some((50, 150)))
+                .slnt,
+            Some(-50),
+            "short of the near end"
+        );
         req.slant = Slant::Oblique(100);
-        assert_eq!(req.variation((400, 400), (1000, 1000), Some((50, 150))).slnt, Some(-100), "inside it");
+        assert_eq!(
+            req.variation((400, 400), (1000, 1000), Some((50, 150)))
+                .slnt,
+            Some(-100),
+            "inside it"
+        );
         req.slant = Slant::Italic;
-        assert_eq!(req.variation((400, 400), (1000, 1000), Some((50, 100))).slnt, Some(-100), "the italic's 14 degrees too");
+        assert_eq!(
+            req.variation((400, 400), (1000, 1000), Some((50, 100)))
+                .slnt,
+            Some(-100),
+            "the italic's 14 degrees too"
+        );
         req.slant = Slant::Upright;
         // The page's settings come last and are not held to the declared ranges.
-        req.settings = vec![("wdth".into(), 60_000), ("slnt".into(), -5_000), ("ital".into(), 1_000), ("wght".into(), 905_400)];
+        req.settings = vec![
+            ("wdth".into(), 60_000),
+            ("slnt".into(), -5_000),
+            ("ital".into(), 1_000),
+            ("wght".into(), 905_400),
+        ];
         let v = req.variation((400, 400), (1000, 1000), None);
-        assert_eq!((v.wdth, v.slnt, v.ital, v.wght), (Some(600), Some(-50), Some(true), Some(905)));
+        assert_eq!(
+            (v.wdth, v.slnt, v.ital, v.wght),
+            (Some(600), Some(-50), Some(true), Some(905))
+        );
         // Any other four-letter axis is passed on in thousandths, at most four of them.
-        req.settings = vec![("GRAD".into(), 150_000), ("XTRA".into(), 468_500), ("GRAD".into(), -25_000)];
+        req.settings = vec![
+            ("GRAD".into(), 150_000),
+            ("XTRA".into(), 468_500),
+            ("GRAD".into(), -25_000),
+        ];
         let v = req.variation((400, 400), (1000, 1000), None);
-        assert_eq!(v.custom, [Some((*b"GRAD", -25_000)), Some((*b"XTRA", 468_500)), None, None], "the later value wins");
-        req.settings = ["AAAA", "BBBB", "CCCC", "DDDD", "EEEE"].iter().map(|t| (t.to_string(), 1_000)).collect();
-        assert_eq!(req.variation((400, 400), (1000, 1000), None).custom.iter().flatten().count(), 4);
+        assert_eq!(
+            v.custom,
+            [
+                Some((*b"GRAD", -25_000)),
+                Some((*b"XTRA", 468_500)),
+                None,
+                None
+            ],
+            "the later value wins"
+        );
+        req.settings = ["AAAA", "BBBB", "CCCC", "DDDD", "EEEE"]
+            .iter()
+            .map(|t| (t.to_string(), 1_000))
+            .collect();
+        assert_eq!(
+            req.variation((400, 400), (1000, 1000), None)
+                .custom
+                .iter()
+                .flatten()
+                .count(),
+            4
+        );
     }
 
     #[test]
     fn a_page_asking_for_an_axis_a_face_does_not_have_draws_it_unchanged() {
         let plain = run_width("", "", OPEN_SANS);
-        let asked = run_width("", "font-variation-settings: \"GRAD\" 100, \"SOFT\" 50", OPEN_SANS);
+        let asked = run_width(
+            "",
+            "font-variation-settings: \"GRAD\" 100, \"SOFT\" 50",
+            OPEN_SANS,
+        );
         assert!((plain - asked).abs() < 0.01);
     }
 
@@ -1355,7 +1643,10 @@ mod tests {
         page.settle();
         run_scripts(&mut page);
         let log = page.web_console().join("\n");
-        assert!(log.contains("STYLES a=oblique 5deg 15deg;b=italic;c=oblique 14deg"), "{log}");
+        assert!(
+            log.contains("STYLES a=oblique 5deg 15deg;b=italic;c=oblique 14deg"),
+            "{log}"
+        );
     }
 
     #[test]
@@ -1390,7 +1681,10 @@ mod tests {
         let mut page = script_page(html);
         run_scripts(&mut page);
         let log = page.web_console().join("\n");
-        assert!(log.contains("RECT 255 255 255 0 0 0"), "the line covers 8..12 on each side, not the inside nor the outside: {log}");
+        assert!(
+            log.contains("RECT 255 255 255 0 0 0"),
+            "the line covers 8..12 on each side, not the inside nor the outside: {log}"
+        );
         assert!(log.contains("BOX true true true true true"), "{log}");
     }
 
@@ -1418,8 +1712,14 @@ mod tests {
         run_scripts(&mut page);
         let log = page.web_console().join("\n");
         assert!(log.contains("KERN true true normal true"), "{log}");
-        assert!(log.contains("SPACE 16 20"), "four letters and two spaces: {log}");
-        assert!(log.contains("CAPS small-caps small-caps 0px 0px auto"), "{log}");
+        assert!(
+            log.contains("SPACE 16 20"),
+            "four letters and two spaces: {log}"
+        );
+        assert!(
+            log.contains("CAPS small-caps small-caps 0px 0px auto"),
+            "{log}"
+        );
         assert!(log.contains("RESTORED auto"), "{log}");
     }
 
@@ -1443,7 +1743,10 @@ mod tests {
         let mut page = script_page(html);
         run_scripts(&mut page);
         let log = page.web_console().join("\n");
-        assert!(log.contains("CAPS true small-caps true small-caps normal"), "{log}");
+        assert!(
+            log.contains("CAPS true small-caps true small-caps normal"),
+            "{log}"
+        );
         assert!(log.contains("STRETCH condensed condensed normal"), "{log}");
     }
 
@@ -1665,7 +1968,10 @@ mod tests {
         let mut page = script_page(html);
         run_scripts(&mut page);
         let log = page.web_console().join("\n");
-        assert!(log.contains("GRAD true true IndexSizeError SyntaxError true"), "{log}");
+        assert!(
+            log.contains("GRAD true true IndexSizeError SyntaxError true"),
+            "{log}"
+        );
         assert!(log.contains("STROKE true"), "{log}");
     }
 
@@ -1690,7 +1996,10 @@ mod tests {
         run_scripts(&mut page);
         let log = page.web_console().join("\n");
         assert!(log.contains("SHEET true 1"), "{log}");
-        assert!(log.contains("SHEETFACE sheet loaded 400 75% 100% true"), "{log}");
+        assert!(
+            log.contains("SHEETFACE sheet loaded 400 75% 100% true"),
+            "{log}"
+        );
     }
 
     #[test]
@@ -1711,7 +2020,11 @@ mod tests {
         assert_eq!(synth("only", 700, true), 3);
         assert_eq!(synth("both", 700, false), 0, "a real bold face exists");
         assert_eq!(synth("both", 400, true), 2);
-        assert_eq!(synth("sans-serif", 700, false), 0, "no page face: nothing to synthesize");
+        assert_eq!(
+            synth("sans-serif", 700, false),
+            0,
+            "no page face: nothing to synthesize"
+        );
     }
 
     #[test]
@@ -1722,8 +2035,17 @@ mod tests {
              <body><p id=a class=a>a</p><p id=b class=b>b</p><p id=c class=a>c</p><p id=d class=c>d</p></body>";
         let doc = blueice_html::parse(html);
         let ua = blueice_css::ua_stylesheet();
-        let author = blueice_css::parse(&html[html.find("<style>").unwrap() + 7..html.find("</style>").unwrap()]).rules;
-        let mut styles = blueice_css::cascade(&doc, &[(blueice_css::Origin::Ua, &ua), (blueice_css::Origin::Author, &author)]);
+        let author = blueice_css::parse(
+            &html[html.find("<style>").unwrap() + 7..html.find("</style>").unwrap()],
+        )
+        .rules;
+        let mut styles = blueice_css::cascade(
+            &doc,
+            &[
+                (blueice_css::Origin::Ua, &ua),
+                (blueice_css::Origin::Author, &author),
+            ],
+        );
         assign_faces(&catalog(html), &mut styles, None);
         let features = |id: &str| -> Vec<(String, u32)> {
             let node = styles
@@ -1741,10 +2063,17 @@ mod tests {
         };
         assert_eq!(
             features("a"),
-            [("swsh".to_string(), 2), ("cswh".to_string(), 2), ("salt".to_string(), 3)]
+            [
+                ("swsh".to_string(), 2),
+                ("cswh".to_string(), 2),
+                ("salt".to_string(), 3)
+            ]
         );
         assert!(features("b").is_empty(), "an undefined name does nothing");
-        assert!(features("d").is_empty(), "the values are for the family they were defined for");
+        assert!(
+            features("d").is_empty(),
+            "the values are for the family they were defined for"
+        );
     }
 
     #[test]
@@ -1760,8 +2089,17 @@ mod tests {
         );
         let doc = blueice_html::parse(&html);
         let ua = blueice_css::ua_stylesheet();
-        let author = blueice_css::parse(&html[html.find("<style>").unwrap() + 7..html.find("</style>").unwrap()]).rules;
-        let mut styles = blueice_css::cascade(&doc, &[(blueice_css::Origin::Ua, &ua), (blueice_css::Origin::Author, &author)]);
+        let author = blueice_css::parse(
+            &html[html.find("<style>").unwrap() + 7..html.find("</style>").unwrap()],
+        )
+        .rules;
+        let mut styles = blueice_css::cascade(
+            &doc,
+            &[
+                (blueice_css::Origin::Ua, &ua),
+                (blueice_css::Origin::Author, &author),
+            ],
+        );
         assign_faces(&catalog(&html), &mut styles, None);
         let synth = |id: &str| {
             let node = styles
@@ -1798,12 +2136,31 @@ mod tests {
         let got = runs(&page);
         let (light, heavy) = (got[0].1.unwrap(), got[1].1.unwrap());
         assert_ne!(light, heavy, "one file, two weights, two faces");
-        let w = |id: u32| blueice_font::measure_text_width_in("Hamburgefonstiv", 32.0, false, false, Some(WebFontId::from_u32(id)));
+        let w = |id: u32| {
+            blueice_font::measure_text_width_in(
+                "Hamburgefonstiv",
+                32.0,
+                false,
+                false,
+                Some(WebFontId::from_u32(id)),
+            )
+        };
         assert!(w(light) < w(heavy));
         let c = &page.linked_fonts;
-        assert_eq!(c.face_and_synthesis("var", 800, false).1, 0, "the axis reaches 800");
-        let cmds: Vec<_> = page.render().commands.into_iter().filter_map(|c| match c {
-            blueice_paint::PaintCommand::Text { bold, .. } => Some(bold), _ => None }).collect();
+        assert_eq!(
+            c.face_and_synthesis("var", 800, false).1,
+            0,
+            "the axis reaches 800"
+        );
+        let cmds: Vec<_> = page
+            .render()
+            .commands
+            .into_iter()
+            .filter_map(|c| match c {
+                blueice_paint::PaintCommand::Text { bold, .. } => Some(bold),
+                _ => None,
+            })
+            .collect();
         assert_eq!(cmds, [false, false]);
     }
 }

@@ -92,7 +92,10 @@ mod tests {
         assert_eq!(map.len(), 40);
         for len in 0..40usize {
             let text: String = "a".repeat(len);
-            assert_eq!(map[&PropertyName::String(JsString::from(text.as_str()))], len);
+            assert_eq!(
+                map[&PropertyName::String(JsString::from(text.as_str()))],
+                len
+            );
         }
     }
 }

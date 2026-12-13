@@ -74,10 +74,23 @@ fn cjk_measurement_parses_only_its_primary_and_fallback_faces() {
 
 #[test]
 fn a_script_measurement_parses_only_dejavu_and_that_scripts_own_face() {
-    if !cold_process("cold_start::a_script_measurement_parses_only_dejavu_and_that_scripts_own_face") {
+    if !cold_process(
+        "cold_start::a_script_measurement_parses_only_dejavu_and_that_scripts_own_face",
+    ) {
         return;
     }
     // Devanagari is the first script face, after the five Latin and CJK ones
-    assert!(super::measure_text_width("\u{928}\u{92E}\u{938}\u{94D}\u{924}\u{947}", 16.0, false, false) > 0.0);
-    assert_eq!(PARSED_FONTS.load(Ordering::SeqCst), 1 | (1 << 5), "DejaVu (to find it lacks the letters) and Devanagari");
+    assert!(
+        super::measure_text_width(
+            "\u{928}\u{92E}\u{938}\u{94D}\u{924}\u{947}",
+            16.0,
+            false,
+            false
+        ) > 0.0
+    );
+    assert_eq!(
+        PARSED_FONTS.load(Ordering::SeqCst),
+        1 | (1 << 5),
+        "DejaVu (to find it lacks the letters) and Devanagari"
+    );
 }

@@ -37,12 +37,12 @@ mod compiler_failures;
 mod compiler_output;
 #[path = "core_process/compiler_round_trip.rs"]
 mod compiler_round_trip;
-#[path = "core_process/program_roots.rs"]
-mod program_roots;
 #[path = "core_process/console.rs"]
 mod console;
 #[path = "core_process/long_running.rs"]
 mod long_running;
+#[path = "core_process/program_roots.rs"]
+mod program_roots;
 
 #[derive(Debug, Clone, Default)]
 struct CompilerMcpClient;

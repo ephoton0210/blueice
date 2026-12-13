@@ -628,7 +628,11 @@ fn share_between_min_and_max(col_min: &[f64], col_max: &[f64], room: f64) -> Vec
             if held[i] {
                 continue;
             }
-            width[i] = if max_sum > 0.0 { left * col_max[i] / max_sum } else { col_min[i] };
+            width[i] = if max_sum > 0.0 {
+                left * col_max[i] / max_sum
+            } else {
+                col_min[i]
+            };
             if width[i] < col_min[i] {
                 held[i] = true;
                 changed = true;
@@ -654,9 +658,13 @@ mod tests {
         // WebKit's auto table layout (Safari): each column takes `room * max / sum(max)`, but never
         // less than its minimum; the others share what is left in the same proportion.
         let w = super::share_between_min_and_max(&[20.0, 20.0], &[100.0, 400.0], 250.0);
-        assert!((w[0] - 50.0).abs() < 0.01 && (w[1] - 200.0).abs() < 0.01, "{w:?}");
+        assert!(
+            (w[0] - 50.0).abs() < 0.01 && (w[1] - 200.0).abs() < 0.01,
+            "{w:?}"
+        );
         // A column held at its minimum leaves the rest to the others.
-        let w = super::share_between_min_and_max(&[80.0, 20.0, 20.0], &[100.0, 100.0, 300.0], 250.0);
+        let w =
+            super::share_between_min_and_max(&[80.0, 20.0, 20.0], &[100.0, 100.0, 300.0], 250.0);
         assert!((w[0] - 80.0).abs() < 0.01, "{w:?}");
         assert!((w.iter().sum::<f64>() - 250.0).abs() < 0.01, "{w:?}");
         assert!((w[1] / w[2] - 100.0 / 300.0).abs() < 0.01, "{w:?}");
@@ -753,8 +761,15 @@ mod tests {
         );
         let c = cells(&f);
         assert_eq!(f.width.round(), 400.0);
-        assert!((c[0].2 - 18.0).abs() < 0.5, "the fixed column keeps its width: {}", c[0].2);
-        assert!((c[1].2 + c[2].2 - 382.0).abs() < 0.5, "the others share the rest");
+        assert!(
+            (c[0].2 - 18.0).abs() < 0.5,
+            "the fixed column keeps its width: {}",
+            c[0].2
+        );
+        assert!(
+            (c[1].2 + c[2].2 - 382.0).abs() < 0.5,
+            "the others share the rest"
+        );
     }
 
     #[test]
@@ -773,7 +788,11 @@ mod tests {
         let rtl = cells(&table(TWO_BY_TWO, "table { direction: rtl }", 800.0));
         let width = table(TWO_BY_TWO, "", 800.0).width;
         for (l, r) in ltr.iter().zip(&rtl) {
-            assert_eq!((l.1, l.2, l.3), (r.1, r.2, r.3), "only the column order changes");
+            assert_eq!(
+                (l.1, l.2, l.3),
+                (r.1, r.2, r.3),
+                "only the column order changes"
+            );
             assert_eq!(r.0, width - l.0 - l.2, "mirrored across the table");
         }
         assert!(rtl[0].0 > rtl[1].0, "the first cell is the rightmost");
@@ -850,7 +869,8 @@ mod tests {
     fn a_caption_with_caption_side_bottom_sits_below_the_rows() {
         // Wikipedia's thumbnails: `figure { display: table }` with a `figcaption { display:
         // table-caption; caption-side: bottom }` after the picture.
-        let html = "<table><caption style='caption-side:bottom'><i style='height:15px'></i></caption>\
+        let html =
+            "<table><caption style='caption-side:bottom'><i style='height:15px'></i></caption>\
             <tr><td><i style='width:50px;height:20px'></i></td></tr></table>";
         let f = table(html, "", 800.0);
         let caption = f
@@ -860,7 +880,10 @@ mod tests {
             .expect("the caption");
         let rows_bottom = f.height - 15.0;
         assert_eq!(caption.y, rows_bottom, "below the rows, not above them");
-        assert!(rows_bottom >= 20.0, "the rows keep their own height: {rows_bottom}");
+        assert!(
+            rows_bottom >= 20.0,
+            "the rows keep their own height: {rows_bottom}"
+        );
     }
 
     #[test]
@@ -888,7 +911,10 @@ mod tests {
         // 400px of content must fit in the 50% the side columns leave: the table is 800px.
         let f = table(SIDE_COLUMNS, "", 1000.0);
         assert_eq!(f.width.round(), 800.0);
-        assert_eq!(cells(&f).iter().map(|c| c.2).collect::<Vec<_>>(), vec![200.0, 400.0, 200.0]);
+        assert_eq!(
+            cells(&f).iter().map(|c| c.2).collect::<Vec<_>>(),
+            vec![200.0, 400.0, 200.0]
+        );
     }
 
     #[test]
@@ -921,7 +947,8 @@ mod tests {
             f: &'a Fragment,
         ) -> Option<&'a Fragment> {
             if let Some(node) = f.node {
-                if matches!(doc.data(node), NodeData::Element { tag_name, .. } if tag_name == "table") {
+                if matches!(doc.data(node), NodeData::Element { tag_name, .. } if tag_name == "table")
+                {
                     return Some(f);
                 }
             }
@@ -941,7 +968,10 @@ mod tests {
                 let _ = t;
                 return x;
             }
-            let next = at.children.iter().find(|c| table_fragment(&doc, c).is_some());
+            let next = at
+                .children
+                .iter()
+                .find(|c| table_fragment(&doc, c).is_some());
             match next {
                 Some(c) => {
                     x += c.x;

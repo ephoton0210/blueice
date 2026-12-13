@@ -182,34 +182,6 @@ fn assignment_end(tokens: &[Token], start: usize) -> usize {
 }
 
 /// Decorator lowering can turn a declaration into an expression. Classify
-/// the retained syntax before choosing a variable or statement boundary.
-pub(super) fn class_is_expression(tokens: &[Token], start: usize) -> bool {
-    start.checked_sub(1).is_some_and(|before| {
-        matches!(
-            tokens[before].text.as_str(),
-            "=" | "("
-                | "["
-                | ","
-                | ":"
-                | "?"
-                | "return"
-                | "new"
-                | "=>"
-                | "&&"
-                | "||"
-                | "??"
-                | "+"
-                | "-"
-                | "!"
-                | "~"
-                | "void"
-                | "typeof"
-                | "yield"
-                | "await"
-        )
-    })
-}
-
 pub(super) fn mapped_edits(previous: EmittedJavaScript, edits: Vec<TextEdit>) -> EmittedJavaScript {
     if edits.is_empty() {
         return previous;

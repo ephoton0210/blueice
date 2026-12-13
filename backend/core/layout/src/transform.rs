@@ -82,7 +82,10 @@ impl Transform {
         }
         let ox = self.origin.0 .0 + self.origin.0 .1 * width;
         let oy = self.origin.1 .0 + self.origin.1 .1 * height;
-        multiply(multiply([1.0, 0.0, 0.0, 1.0, ox, oy], m), [1.0, 0.0, 0.0, 1.0, -ox, -oy])
+        multiply(
+            multiply([1.0, 0.0, 0.0, 1.0, ox, oy], m),
+            [1.0, 0.0, 0.0, 1.0, -ox, -oy],
+        )
     }
 }
 
@@ -97,7 +100,10 @@ pub(crate) fn resolve(style: &Style<'_>) -> (Option<Translation>, Option<Transfo
         let x = args.first().and_then(|a| axis(style, a));
         let y = args.get(1).and_then(|a| axis(style, a));
         if x.is_some() || y.is_some() {
-            ops.push(Op::Translate(x.unwrap_or((0.0, 0.0)), y.unwrap_or((0.0, 0.0))));
+            ops.push(Op::Translate(
+                x.unwrap_or((0.0, 0.0)),
+                y.unwrap_or((0.0, 0.0)),
+            ));
         }
     }
     if let Some(Value::Unparsed(tokens)) = style.raw("rotate") {
@@ -164,7 +170,13 @@ pub(crate) fn resolve(style: &Style<'_>) -> (Option<Translation>, Option<Transfo
     if !full {
         return (translation(style), None);
     }
-    (None, Some(Transform { ops, origin: origin(style) }))
+    (
+        None,
+        Some(Transform {
+            ops,
+            origin: origin(style),
+        }),
+    )
 }
 
 /// `transform-origin`: one or two of keywords, lengths and percentages; the middle by default.
@@ -214,8 +226,14 @@ fn origin(style: &Style<'_>) -> (Amount, Amount) {
 }
 
 fn trimmed(tokens: &[Token]) -> &[Token] {
-    let start = tokens.iter().position(|t| !matches!(t, Token::Whitespace)).unwrap_or(tokens.len());
-    let end = tokens.iter().rposition(|t| !matches!(t, Token::Whitespace)).map_or(start, |e| e + 1);
+    let start = tokens
+        .iter()
+        .position(|t| !matches!(t, Token::Whitespace))
+        .unwrap_or(tokens.len());
+    let end = tokens
+        .iter()
+        .rposition(|t| !matches!(t, Token::Whitespace))
+        .map_or(start, |e| e + 1);
     &tokens[start..end]
 }
 
@@ -312,7 +330,10 @@ fn split_values(tokens: &[Token]) -> Vec<Vec<Token>> {
                     Token::RightParen => depth = depth.saturating_sub(1),
                     _ => {}
                 }
-                values.last_mut().expect("a value is open").push(other.clone());
+                values
+                    .last_mut()
+                    .expect("a value is open")
+                    .push(other.clone());
             }
         }
     }
@@ -486,7 +507,11 @@ mod tests {
         assert_eq!(moved("transform: none"), (0.0, 0.0));
         assert_eq!(moved("transform: perspective(100px)"), (0.0, 0.0));
         assert_eq!(matrix_of("transform: perspective(100px)"), None);
-        assert_eq!(moved("transform: rotate(45deg)"), (0.0, 0.0), "a rotation does not move the layout box");
+        assert_eq!(
+            moved("transform: rotate(45deg)"),
+            (0.0, 0.0),
+            "a rotation does not move the layout box"
+        );
     }
 
     #[test]
@@ -550,7 +575,12 @@ mod tests {
     }
 
     fn matrix_of(css: &str) -> Option<Matrix> {
-        placed(PAGE, &format!("#a{{width:100px;height:40px;font-size:10px;{css}}}"), "a").2
+        placed(
+            PAGE,
+            &format!("#a{{width:100px;height:40px;font-size:10px;{css}}}"),
+            "a",
+        )
+        .2
     }
 
     fn map(m: Matrix, x: f64, y: f64) -> (f64, f64) {
@@ -558,7 +588,10 @@ mod tests {
     }
 
     fn close(a: (f64, f64), b: (f64, f64)) {
-        assert!((a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6, "{a:?} vs {b:?}");
+        assert!(
+            (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6,
+            "{a:?} vs {b:?}"
+        );
     }
 
     #[test]
@@ -611,7 +644,11 @@ mod tests {
     #[test]
     fn a_transform_does_not_move_its_neighbours() {
         let base = position(PAGE, "#a{width:100px;height:40px}", "b");
-        let with = position(PAGE, "#a{width:100px;height:40px;transform:rotate(30deg) scale(3)}", "b");
+        let with = position(
+            PAGE,
+            "#a{width:100px;height:40px;transform:rotate(30deg) scale(3)}",
+            "b",
+        );
         assert_eq!(base, with);
     }
 }

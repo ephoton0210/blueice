@@ -59,7 +59,9 @@ fn parse_container_prelude(prelude: &[Token]) -> Option<ContainerQuery> {
     let tokens = trim_ws(prelude);
     let (name, rest) = match tokens {
         [Token::Ident(word), rest @ ..]
-            if !["not", "and", "or"].iter().any(|k| word.eq_ignore_ascii_case(k))
+            if !["not", "and", "or"]
+                .iter()
+                .any(|k| word.eq_ignore_ascii_case(k))
                 && !word.eq_ignore_ascii_case("none") =>
         {
             (Some(word.clone()), trim_ws(rest))
@@ -373,13 +375,15 @@ fn expand_aspect_ratio(tokens: &[Token]) -> Vec<(String, Value)> {
                 numbers.push(*n);
                 true
             }
-            [Token::Ident(_), Token::LeftParen, ..] => match crate::calc::parse_calc(&trimmed).and_then(|c| c.to_number()) {
-                Some(n) => {
-                    numbers.push(n);
-                    true
+            [Token::Ident(_), Token::LeftParen, ..] => {
+                match crate::calc::parse_calc(&trimmed).and_then(|c| c.to_number()) {
+                    Some(n) => {
+                        numbers.push(n);
+                        true
+                    }
+                    None => false,
                 }
-                None => false,
-            },
+            }
             _ => false,
         }
     };
@@ -411,7 +415,12 @@ fn expand_aspect_ratio(tokens: &[Token]) -> Vec<(String, Value)> {
         return vec![];
     }
     let ratio = match numbers.as_slice() {
-        [] if auto => return vec![("aspect-ratio".to_string(), Value::Keyword("auto".to_string()))],
+        [] if auto => {
+            return vec![(
+                "aspect-ratio".to_string(),
+                Value::Keyword("auto".to_string()),
+            )]
+        }
         [w] => *w,
         [w, h] if *h > 0.0 => w / h,
         _ => return vec![],
@@ -420,7 +429,10 @@ fn expand_aspect_ratio(tokens: &[Token]) -> Vec<(String, Value)> {
         return vec![];
     }
     let value = if auto {
-        Value::List(vec![Value::Keyword("auto".to_string()), Value::Number(ratio)])
+        Value::List(vec![
+            Value::Keyword("auto".to_string()),
+            Value::Number(ratio),
+        ])
     } else {
         Value::Number(ratio)
     };
@@ -448,8 +460,14 @@ fn expand_pair(first: &str, second: &str, tokens: &[Token]) -> Vec<(String, Valu
 fn expand_flex_flow(tokens: &[Token]) -> Vec<(String, Value)> {
     // The shorthand sets both longhands; one it leaves out takes its initial value.
     let mut out = vec![
-        ("flex-direction".to_string(), Value::Keyword("row".to_string())),
-        ("flex-wrap".to_string(), Value::Keyword("nowrap".to_string())),
+        (
+            "flex-direction".to_string(),
+            Value::Keyword("row".to_string()),
+        ),
+        (
+            "flex-wrap".to_string(),
+            Value::Keyword("nowrap".to_string()),
+        ),
     ];
     for part in components(tokens) {
         match parse_value(part) {
@@ -634,7 +652,10 @@ fn expand_background(tokens: &[Token]) -> Vec<(String, Value)> {
                 Value::List(vec![
                     image.map_or_else(|| keyword("none"), |c| Value::Unparsed(c.to_vec())),
                     one(r, keyword("repeat")),
-                    one(p, Value::List(vec![Value::Percentage(0.0), Value::Percentage(0.0)])),
+                    one(
+                        p,
+                        Value::List(vec![Value::Percentage(0.0), Value::Percentage(0.0)]),
+                    ),
                     one(z, keyword("auto")),
                 ])
             })
@@ -908,10 +929,14 @@ fn logical_longhands(property: &str) -> Option<&'static [&'static str]> {
 fn expand_grid_template(value_tokens: &[Token]) -> Vec<(String, Value)> {
     let tokens = trim_ws(value_tokens);
     if matches!(tokens, [Token::Ident(word)] if word.eq_ignore_ascii_case("none")) {
-        return ["grid-template-rows", "grid-template-columns", "grid-template-areas"]
-            .iter()
-            .map(|p| (p.to_string(), Value::Keyword("none".to_string())))
-            .collect();
+        return [
+            "grid-template-rows",
+            "grid-template-columns",
+            "grid-template-areas",
+        ]
+        .iter()
+        .map(|p| (p.to_string(), Value::Keyword("none".to_string())))
+        .collect();
     }
     let mut depth = 0usize;
     let mut slash = None;
@@ -963,10 +988,16 @@ fn expand_grid_template(value_tokens: &[Token]) -> Vec<(String, Value)> {
     let mut out = Vec::new();
     let tracks = trim_ws(&tracks);
     if !tracks.is_empty() {
-        out.push(("grid-template-rows".to_string(), Value::Unparsed(tracks.to_vec())));
+        out.push((
+            "grid-template-rows".to_string(),
+            Value::Unparsed(tracks.to_vec()),
+        ));
     }
     if !columns.is_empty() {
-        out.push(("grid-template-columns".to_string(), Value::Unparsed(columns.to_vec())));
+        out.push((
+            "grid-template-columns".to_string(),
+            Value::Unparsed(columns.to_vec()),
+        ));
     }
     if !areas.is_empty() {
         out.push(("grid-template-areas".to_string(), Value::Unparsed(areas)));
@@ -981,11 +1012,21 @@ fn expand_font(tokens: &[Token]) -> Vec<(String, Value)> {
     let tokens = trim_ws(tokens);
     // `font: inherit` (and `initial`, `unset`) is that keyword for every longhand.
     if let [Token::Ident(word)] = tokens {
-        if matches!(word.to_ascii_lowercase().as_str(), "inherit" | "initial" | "unset") {
-            return ["font-style", "font-weight", "font-stretch", "font-size", "line-height", "font-family"]
-                .into_iter()
-                .flat_map(|name| expand_property(name, tokens))
-                .collect();
+        if matches!(
+            word.to_ascii_lowercase().as_str(),
+            "inherit" | "initial" | "unset"
+        ) {
+            return [
+                "font-style",
+                "font-weight",
+                "font-stretch",
+                "font-size",
+                "line-height",
+                "font-family",
+            ]
+            .into_iter()
+            .flat_map(|name| expand_property(name, tokens))
+            .collect();
         }
     }
     let is_size = |t: &Token| match t {
@@ -994,7 +1035,16 @@ fn expand_font(tokens: &[Token]) -> Vec<(String, Value)> {
         Token::Number(n) => *n == 0.0,
         Token::Ident(i) => matches!(
             i.to_ascii_lowercase().as_str(),
-            "xx-small" | "x-small" | "small" | "medium" | "large" | "x-large" | "xx-large" | "xxx-large" | "smaller" | "larger"
+            "xx-small"
+                | "x-small"
+                | "small"
+                | "medium"
+                | "large"
+                | "x-large"
+                | "xx-large"
+                | "xxx-large"
+                | "smaller"
+                | "larger"
         ),
         _ => false,
     };
@@ -1010,8 +1060,10 @@ fn expand_font(tokens: &[Token]) -> Vec<(String, Value)> {
                 "normal" | "small-caps" => {}
                 "italic" | "oblique" => style = Some(t.clone()),
                 "bold" | "bolder" | "lighter" => weight = Some(t.clone()),
-                "ultra-condensed" | "extra-condensed" | "condensed" | "semi-condensed" | "semi-expanded"
-                | "expanded" | "extra-expanded" | "ultra-expanded" => stretch = Some(t.clone()),
+                "ultra-condensed" | "extra-condensed" | "condensed" | "semi-condensed"
+                | "semi-expanded" | "expanded" | "extra-expanded" | "ultra-expanded" => {
+                    stretch = Some(t.clone())
+                }
                 _ => return vec![],
             },
             _ => return vec![],
@@ -1035,9 +1087,21 @@ fn expand_font(tokens: &[Token]) -> Vec<(String, Value)> {
     let one = |name: &str, tokens: &[Token], out: &mut Vec<(String, Value)>| {
         out.extend(expand_property(name, tokens));
     };
-    one("font-style", &[style.unwrap_or(Token::Ident("normal".to_string()))], &mut out);
-    one("font-weight", &[weight.unwrap_or(Token::Ident("normal".to_string()))], &mut out);
-    one("font-stretch", &[stretch.unwrap_or(Token::Ident("normal".to_string()))], &mut out);
+    one(
+        "font-style",
+        &[style.unwrap_or(Token::Ident("normal".to_string()))],
+        &mut out,
+    );
+    one(
+        "font-weight",
+        &[weight.unwrap_or(Token::Ident("normal".to_string()))],
+        &mut out,
+    );
+    one(
+        "font-stretch",
+        &[stretch.unwrap_or(Token::Ident("normal".to_string()))],
+        &mut out,
+    );
     one("font-size", &tokens[size_at..=size_at], &mut out);
     one("line-height", &line_height, &mut out);
     one("font-family", family, &mut out);
@@ -1213,7 +1277,10 @@ fn expand_container(tokens: &[Token]) -> Vec<(String, Value)> {
     let mut out = expand_property("container-name", parts[0]);
     out.extend(match parts.get(1) {
         Some(kind) => expand_property("container-type", kind),
-        None => vec![("container-type".to_string(), Value::Keyword("normal".to_string()))],
+        None => vec![(
+            "container-type".to_string(),
+            Value::Keyword("normal".to_string()),
+        )],
     });
     out
 }
@@ -1290,7 +1357,11 @@ pub fn parse_declarations(tokens: &[Token]) -> Vec<Declaration> {
                 return None;
             };
             // Custom properties are case-sensitive; every other property name is not.
-            let property = if prop.starts_with("--") { prop.clone() } else { prop.to_ascii_lowercase() };
+            let property = if prop.starts_with("--") {
+                prop.clone()
+            } else {
+                prop.to_ascii_lowercase()
+            };
             if decl_tokens.get(1) != Some(&Token::Colon) {
                 return None;
             }
@@ -1384,7 +1455,13 @@ fn anonymous_layer(block: &[Token], at: usize) -> String {
 
 /// A rule with nothing in it that gives `name` its place in the layer order.
 fn layer_marker(name: String) -> Rule {
-    Rule { selectors: Vec::new(), declarations: Vec::new(), scope: None, containers: Vec::new(), layer: Some(name) }
+    Rule {
+        selectors: Vec::new(),
+        declarations: Vec::new(),
+        scope: None,
+        containers: Vec::new(),
+        layer: Some(name),
+    }
 }
 
 fn skip_at_rule(tokens: &[Token], start: usize) -> usize {
@@ -1471,14 +1548,18 @@ fn parse_rules_in(
                     // `@layer a, b;` only fixes the order of the layers.
                     None => rules.extend(names.into_iter().map(layer_marker)),
                     Some(open) => {
-                        if depth < 64 && tokens.get(end.saturating_sub(1)) == Some(&Token::RightBrace) {
+                        if depth < 64
+                            && tokens.get(end.saturating_sub(1)) == Some(&Token::RightBrace)
+                        {
                             // A block with no name is an anonymous layer of its own.
                             let name = names
                                 .into_iter()
                                 .next()
                                 .unwrap_or_else(|| anonymous_layer(&tokens[open + 1..end - 1], i));
                             rules.push(layer_marker(name.clone()));
-                            for mut rule in parse_rules_in(&tokens[open + 1..end - 1], environment, depth + 1) {
+                            for mut rule in
+                                parse_rules_in(&tokens[open + 1..end - 1], environment, depth + 1)
+                            {
                                 rule.layer = Some(match rule.layer.take() {
                                     Some(inner) => format!("{name}.{inner}"),
                                     None => name.clone(),
@@ -1503,7 +1584,11 @@ fn parse_rules_in(
                         && depth < 64
                         && tokens.get(end.saturating_sub(1)) == Some(&Token::RightBrace)
                     {
-                        rules.extend(parse_rules_in(&tokens[open + 1..end - 1], environment, depth + 1));
+                        rules.extend(parse_rules_in(
+                            &tokens[open + 1..end - 1],
+                            environment,
+                            depth + 1,
+                        ));
                     }
                 }
                 i = end;
@@ -1515,8 +1600,7 @@ fn parse_rules_in(
                     .position(|t| *t == Token::LeftBrace)
                     .map(|v| i + 1 + v);
                 if let Some(open) = open {
-                    if depth < 64 && tokens.get(end.saturating_sub(1)) == Some(&Token::RightBrace)
-                    {
+                    if depth < 64 && tokens.get(end.saturating_sub(1)) == Some(&Token::RightBrace) {
                         // A prelude that is not a container query drops the whole block.
                         if let Some(query) = parse_container_prelude(&tokens[i + 1..open]) {
                             for mut rule in
@@ -1565,12 +1649,16 @@ fn parse_rules_in(
 /// that does not inherit, a marker that makes descendants of a setter return to it). `prelude_and_block` is everything after `@property`.
 /// `None` when it names no `--property` or has no initial value.
 fn property_initial_value_rule(prelude_and_block: &[Token]) -> Option<Vec<Token>> {
-    let open = prelude_and_block.iter().position(|t| *t == Token::LeftBrace)?;
+    let open = prelude_and_block
+        .iter()
+        .position(|t| *t == Token::LeftBrace)?;
     let name = prelude_and_block[..open].iter().find_map(|t| match t {
         Token::Ident(n) if n.starts_with("--") => Some(n.clone()),
         _ => None,
     })?;
-    let close = prelude_and_block.iter().rposition(|t| *t == Token::RightBrace)?;
+    let close = prelude_and_block
+        .iter()
+        .rposition(|t| *t == Token::RightBrace)?;
     if close <= open {
         return None;
     }
@@ -1588,25 +1676,39 @@ fn property_initial_value_rule(prelude_and_block: &[Token]) -> Option<Vec<Token>
             continue;
         };
         let value = &declaration[2..];
-        let start = value.iter().position(|t| *t != Token::Whitespace).unwrap_or(value.len());
-        let end = value.iter().rposition(|t| *t != Token::Whitespace).map_or(start, |e| e + 1);
+        let start = value
+            .iter()
+            .position(|t| *t != Token::Whitespace)
+            .unwrap_or(value.len());
+        let end = value
+            .iter()
+            .rposition(|t| *t != Token::Whitespace)
+            .map_or(start, |e| e + 1);
         let trimmed = value[start..end].to_vec();
         if property.eq_ignore_ascii_case("initial-value") && !trimmed.is_empty() {
             initial = Some(trimmed);
         } else if property.eq_ignore_ascii_case("inherits") {
-            inherits = matches!(trimmed.first(), Some(Token::Ident(v)) if v.eq_ignore_ascii_case("true"));
+            inherits =
+                matches!(trimmed.first(), Some(Token::Ident(v)) if v.eq_ignore_ascii_case("true"));
         }
     }
     let initial = initial?;
     // The root holds the initial value, and every element shares the root's table. A property
     // that does not inherit also leaves a marker (see `vars`) so that the descendants of an
     // element that sets it go back to the initial value instead of inheriting the set one.
-    let mut rule = vec![Token::Colon, Token::Ident("root".to_string()), Token::LeftBrace];
+    let mut rule = vec![
+        Token::Colon,
+        Token::Ident("root".to_string()),
+        Token::LeftBrace,
+    ];
     rule.extend([Token::Ident(name.clone()), Token::Colon]);
     rule.extend(initial.iter().cloned());
     rule.push(Token::Semicolon);
     if !inherits {
-        rule.extend([Token::Ident(format!("{}{name}", crate::vars::INITIAL_PREFIX)), Token::Colon]);
+        rule.extend([
+            Token::Ident(format!("{}{name}", crate::vars::INITIAL_PREFIX)),
+            Token::Colon,
+        ]);
         rule.extend(initial);
         rule.push(Token::Semicolon);
     }
@@ -1640,7 +1742,10 @@ mod tests {
         assert_eq!(crate::parse(css).rules, crate::parse(css).rules);
         let two = crate::parse(css);
         let layers: Vec<_> = two.rules.iter().filter_map(|r| r.layer.clone()).collect();
-        assert!(layers[0] != layers[2], "two anonymous layers are two layers");
+        assert!(
+            layers[0] != layers[2],
+            "two anonymous layers are two layers"
+        );
     }
 
     #[test]
@@ -1648,7 +1753,11 @@ mod tests {
         // Wikipedia's icons: `url("data:image/svg+xml;utf8,<svg xmlns=\"...\" ...>")`.
         let css = r#".a { mask-image: url("data:image/svg+xml;utf8,<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\"><path d=\"m16.7 8z\"/></svg>"); background-color: red }"#;
         let sheet = crate::parse(css);
-        let decls: Vec<String> = sheet.rules[0].declarations.iter().map(|d| d.property.clone()).collect();
+        let decls: Vec<String> = sheet.rules[0]
+            .declarations
+            .iter()
+            .map(|d| d.property.clone())
+            .collect();
         assert!(decls.contains(&"mask-image".to_string()), "{decls:?}");
         assert!(decls.contains(&"background-color".to_string()), "{decls:?}");
     }
@@ -1664,30 +1773,58 @@ mod tests {
             .find(|(name, _)| name == "-blueice-background-layers")
             .map(|(_, v)| v.clone())
             .expect("layers");
-        let Value::List(layers) = layers else { panic!("not a list") };
+        let Value::List(layers) = layers else {
+            panic!("not a list")
+        };
         assert_eq!(layers.len(), 3, "{layers:?}");
-        let Value::List(first) = &layers[0] else { panic!() };
-        assert!(matches!(&first[0], Value::Unparsed(t) if matches!(t.first(), Some(Token::Url(_)) | Some(Token::Ident(_)))));
+        let Value::List(first) = &layers[0] else {
+            panic!()
+        };
+        assert!(
+            matches!(&first[0], Value::Unparsed(t) if matches!(t.first(), Some(Token::Url(_)) | Some(Token::Ident(_))))
+        );
         assert_eq!(first[1], Value::Keyword("no-repeat".into()));
-        assert_eq!(first[2], Value::List(vec![Value::Length(Length::Px(10.0)), Value::Length(Length::Px(20.0))]));
-        assert_eq!(first[3], Value::List(vec![Value::Length(Length::Px(5.0)), Value::Length(Length::Px(6.0))]));
-        let Value::List(second) = &layers[1] else { panic!() };
+        assert_eq!(
+            first[2],
+            Value::List(vec![
+                Value::Length(Length::Px(10.0)),
+                Value::Length(Length::Px(20.0))
+            ])
+        );
+        assert_eq!(
+            first[3],
+            Value::List(vec![
+                Value::Length(Length::Px(5.0)),
+                Value::Length(Length::Px(6.0))
+            ])
+        );
+        let Value::List(second) = &layers[1] else {
+            panic!()
+        };
         assert_eq!(second[1], Value::Keyword("repeat-x".into()));
         // A single layer needs no such record.
-        assert!(!expand_property("background", &tokenize("url(a.png) no-repeat"))
-            .iter()
-            .any(|(name, _)| name == "-blueice-background-layers"));
+        assert!(
+            !expand_property("background", &tokenize("url(a.png) no-repeat"))
+                .iter()
+                .any(|(name, _)| name == "-blueice-background-layers")
+        );
     }
 
     #[test]
     fn mask_shorthand_and_webkit_prefix_become_mask_longhands() {
         let names = |property: &str, value: &str| -> Vec<String> {
-            expand_property(property, &tokenize(value)).into_iter().map(|(n, _)| n).collect()
+            expand_property(property, &tokenize(value))
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect()
         };
         let mask = names("mask", "url(m.svg) no-repeat center / 10px");
         assert!(mask.contains(&"mask-image".to_string()), "{mask:?}");
         assert!(mask.contains(&"mask-repeat".to_string()), "{mask:?}");
-        assert!(mask.iter().all(|n| !n.starts_with("background")), "{mask:?}");
+        assert!(
+            mask.iter().all(|n| !n.starts_with("background")),
+            "{mask:?}"
+        );
         assert_eq!(names("-webkit-mask-image", "url(m.svg)"), ["mask-image"]);
         assert_eq!(names("-webkit-mask-size", "contain"), ["mask-size"]);
         assert_eq!(names("-webkit-mask", "url(m.svg)")[0], "mask-image");
@@ -1721,11 +1858,24 @@ mod tests {
         let areas = get("'a a' 20px 'b c' / 1fr 2fr");
         let names: Vec<&str> = areas.iter().map(|(n, _)| n.as_str()).collect();
         assert!(names.contains(&"grid-template-areas"), "{areas:?}");
-        let areas_text = &areas.iter().find(|(n, _)| n == "grid-template-areas").unwrap().1;
+        let areas_text = &areas
+            .iter()
+            .find(|(n, _)| n == "grid-template-areas")
+            .unwrap()
+            .1;
         assert_eq!(areas_text, "'a a' 'b c'");
-        let rows = &areas.iter().find(|(n, _)| n == "grid-template-rows").unwrap().1;
+        let rows = &areas
+            .iter()
+            .find(|(n, _)| n == "grid-template-rows")
+            .unwrap()
+            .1;
         assert!(rows.contains("20.0") && rows.contains("auto"), "{rows}");
-        assert!(get("none").iter().all(|(_, v)| v.contains("none") || v.contains("Keyword")), "none resets");
+        assert!(
+            get("none")
+                .iter()
+                .all(|(_, v)| v.contains("none") || v.contains("Keyword")),
+            "none resets"
+        );
     }
 
     #[test]
@@ -2038,13 +2188,21 @@ mod tests {
             .filter(|r| !r.selectors.is_empty())
             .map(|r| r.layer.as_deref())
             .collect();
-        assert_eq!(styled, [Some("base"), Some("base.inner"), None], "p, b (nested layer) and i");
+        assert_eq!(
+            styled,
+            [Some("base"), Some("base.inner"), None],
+            "p, b (nested layer) and i"
+        );
         let markers: Vec<_> = rules
             .iter()
             .filter(|r| r.selectors.is_empty())
             .filter_map(|r| r.layer.as_deref())
             .collect();
-        assert_eq!(markers[..2], ["base", "utilities"], "the statement fixes the order");
+        assert_eq!(
+            markers[..2],
+            ["base", "utilities"],
+            "the statement fixes the order"
+        );
     }
 
     #[test]
@@ -2057,16 +2215,34 @@ mod tests {
             selectors_of("@supports (display: block) { p { color: red; } }"),
             1
         );
-        for supported in ["display: flex", "display: grid", "display: inline-flex", "position: sticky", "gap: 8px", "grid-template-columns: 1fr 2fr", "aspect-ratio: 16 / 9", "transform: translateX(1px)", "object-fit: cover"] {
+        for supported in [
+            "display: flex",
+            "display: grid",
+            "display: inline-flex",
+            "position: sticky",
+            "gap: 8px",
+            "grid-template-columns: 1fr 2fr",
+            "aspect-ratio: 16 / 9",
+            "transform: translateX(1px)",
+            "object-fit: cover",
+        ] {
             assert_eq!(
-                selectors_of(&format!("@supports ({supported}) {{ p {{ color: red; }} }}")),
+                selectors_of(&format!(
+                    "@supports ({supported}) {{ p {{ color: red; }} }}"
+                )),
                 1,
                 "{supported} is laid out, so a page may rely on it"
             );
         }
-        for unsupported in ["display: made-up", "backdrop-filter: blur(2px)", "display: ruby"] {
+        for unsupported in [
+            "display: made-up",
+            "backdrop-filter: blur(2px)",
+            "display: ruby",
+        ] {
             assert_eq!(
-                selectors_of(&format!("@supports ({unsupported}) {{ p {{ color: red; }} }}")),
+                selectors_of(&format!(
+                    "@supports ({unsupported}) {{ p {{ color: red; }} }}"
+                )),
                 0,
                 "{unsupported} is not, so a page must get its fallback"
             );
@@ -2164,8 +2340,14 @@ mod tests {
 
     #[test]
     fn container_query_units_parse() {
-        assert_eq!(value_of("width: 50cqw", "width"), Some(Value::Length(Length::Cqw(50.0))));
-        assert_eq!(value_of("width: 5cqmin", "width"), Some(Value::Length(Length::Cqmin(5.0))));
+        assert_eq!(
+            value_of("width: 50cqw", "width"),
+            Some(Value::Length(Length::Cqw(50.0)))
+        );
+        assert_eq!(
+            value_of("width: 5cqmin", "width"),
+            Some(Value::Length(Length::Cqmin(5.0)))
+        );
     }
 
     // ---- custom properties, var(), multi-value properties and shorthands ----
@@ -2250,11 +2432,25 @@ mod tests {
         assert_eq!(ratio("auto"), Some(Value::Keyword("auto".to_string())));
         assert_eq!(
             ratio("auto 4 / 3"),
-            Some(Value::List(vec![Value::Keyword("auto".to_string()), Value::Number(4.0 / 3.0)]))
+            Some(Value::List(vec![
+                Value::Keyword("auto".to_string()),
+                Value::Number(4.0 / 3.0)
+            ]))
         );
-        assert_eq!(ratio("calc(2 * 3) / calc(2 * 2)"), Some(Value::Number(1.5)), "calc() terms are numbers");
-        assert_eq!(ratio("calc(1294 / 6 * 6) / calc(392 / 4 * 4)"), Some(Value::Number(1294.0 / 392.0)));
-        assert_eq!(ratio("calc(3 * 1px) / 2"), None, "a length is not a ratio term");
+        assert_eq!(
+            ratio("calc(2 * 3) / calc(2 * 2)"),
+            Some(Value::Number(1.5)),
+            "calc() terms are numbers"
+        );
+        assert_eq!(
+            ratio("calc(1294 / 6 * 6) / calc(392 / 4 * 4)"),
+            Some(Value::Number(1294.0 / 392.0))
+        );
+        assert_eq!(
+            ratio("calc(3 * 1px) / 2"),
+            None,
+            "a length is not a ratio term"
+        );
         assert_eq!(ratio("1 / 0"), None, "a zero height is invalid");
         assert_eq!(ratio("0"), None);
         assert_eq!(ratio("wide"), None);
@@ -2425,31 +2621,68 @@ mod tests {
     #[test]
     fn flow_relative_border_shorthands_set_the_physical_sides() {
         // MDN's footer: `border-block-start: 1px solid var(--c)`.
-        assert_eq!(value_of("border-block-start: 1px solid red;", "border-top-width"), Some(px(1.0)));
-        assert_eq!(value_of("border-block-start: 1px solid red;", "border-bottom-width"), None);
-        assert_eq!(value_of("border-block-end: 2px solid red;", "border-bottom-width"), Some(px(2.0)));
-        assert_eq!(value_of("border-block: 3px solid red;", "border-top-width"), Some(px(3.0)));
-        assert_eq!(value_of("border-block: 3px solid red;", "border-bottom-style"), Some(Value::Keyword("solid".to_string())));
+        assert_eq!(
+            value_of("border-block-start: 1px solid red;", "border-top-width"),
+            Some(px(1.0))
+        );
+        assert_eq!(
+            value_of("border-block-start: 1px solid red;", "border-bottom-width"),
+            None
+        );
+        assert_eq!(
+            value_of("border-block-end: 2px solid red;", "border-bottom-width"),
+            Some(px(2.0))
+        );
+        assert_eq!(
+            value_of("border-block: 3px solid red;", "border-top-width"),
+            Some(px(3.0))
+        );
+        assert_eq!(
+            value_of("border-block: 3px solid red;", "border-bottom-style"),
+            Some(Value::Keyword("solid".to_string()))
+        );
         // Inline ones wait for the direction, then pick a side.
         let expand = |css: &str, rtl: bool| {
             let tokens = tokenize(css);
             expand_logical_inline("border-inline-start", &tokens, rtl)
         };
-        let names = |rtl| expand("1px solid red", rtl).into_iter().map(|(n, _)| n).collect::<Vec<_>>();
-        assert!(names(false).iter().all(|n| n.starts_with("border-left")), "{:?}", names(false));
-        assert!(names(true).iter().all(|n| n.starts_with("border-right")), "{:?}", names(true));
+        let names = |rtl| {
+            expand("1px solid red", rtl)
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            names(false).iter().all(|n| n.starts_with("border-left")),
+            "{:?}",
+            names(false)
+        );
+        assert!(
+            names(true).iter().all(|n| n.starts_with("border-right")),
+            "{:?}",
+            names(true)
+        );
     }
 
     #[test]
     fn logical_border_width_style_and_color_longhands_expand_to_the_sides() {
         // GitHub's hero zeroes its frame with `border-inline-width` / `border-block-start-width`.
-        assert_eq!(value_of("border-block-start-width: 0;", "border-top-width"), Some(Value::Length(Length::Zero)));
-        assert_eq!(value_of("border-block-width: 2px;", "border-bottom-width"), Some(px(2.0)));
+        assert_eq!(
+            value_of("border-block-start-width: 0;", "border-top-width"),
+            Some(Value::Length(Length::Zero))
+        );
+        assert_eq!(
+            value_of("border-block-width: 2px;", "border-bottom-width"),
+            Some(px(2.0))
+        );
         assert_eq!(
             expand_logical_inline("border-inline-width", &tokenize("0"), false),
             [
                 ("border-left-width".to_string(), Value::Length(Length::Zero)),
-                ("border-right-width".to_string(), Value::Length(Length::Zero))
+                (
+                    "border-right-width".to_string(),
+                    Value::Length(Length::Zero)
+                )
             ]
         );
         assert_eq!(
@@ -2461,7 +2694,12 @@ mod tests {
     #[test]
     fn inline_axis_properties_wait_for_the_direction_and_then_pick_a_side() {
         // The parser keeps them as written: which side "start" is depends on the element.
-        for property in ["margin-inline", "padding-inline-start", "inset-inline", "margin-inline-end"] {
+        for property in [
+            "margin-inline",
+            "padding-inline-start",
+            "inset-inline",
+            "margin-inline-end",
+        ] {
             assert!(
                 parse_declarations(&tokenize(&format!("{property}: 1px;")))
                     .iter()
@@ -2474,14 +2712,26 @@ mod tests {
         };
         assert_eq!(
             expand("margin-inline", "4px 8px", false),
-            [("margin-left".to_string(), px(4.0)), ("margin-right".to_string(), px(8.0))]
+            [
+                ("margin-left".to_string(), px(4.0)),
+                ("margin-right".to_string(), px(8.0))
+            ]
         );
         assert_eq!(
             expand("margin-inline", "4px 8px", true),
-            [("margin-right".to_string(), px(4.0)), ("margin-left".to_string(), px(8.0))]
+            [
+                ("margin-right".to_string(), px(4.0)),
+                ("margin-left".to_string(), px(8.0))
+            ]
         );
-        assert_eq!(expand("padding-inline-start", "3px", false), [("padding-left".to_string(), px(3.0))]);
-        assert_eq!(expand("padding-inline-start", "3px", true), [("padding-right".to_string(), px(3.0))]);
+        assert_eq!(
+            expand("padding-inline-start", "3px", false),
+            [("padding-left".to_string(), px(3.0))]
+        );
+        assert_eq!(
+            expand("padding-inline-start", "3px", true),
+            [("padding-right".to_string(), px(3.0))]
+        );
         assert_eq!(
             expand("inset-inline", "0", true),
             [
@@ -2491,7 +2741,10 @@ mod tests {
         );
         assert_eq!(
             expand("margin-inline-end", "auto", true),
-            [("margin-left".to_string(), Value::Keyword("auto".to_string()))]
+            [(
+                "margin-left".to_string(),
+                Value::Keyword("auto".to_string())
+            )]
         );
     }
 

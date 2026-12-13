@@ -125,7 +125,9 @@ pub fn is_complex(text: &str) -> bool {
 
 /// Whether the first letter of `text` that reads one way or the other reads right to left.
 pub fn starts_rtl(text: &str) -> bool {
-    text.chars().find(|c| c.is_alphabetic()).is_some_and(is_rtl_char)
+    text.chars()
+        .find(|c| c.is_alphabetic())
+        .is_some_and(is_rtl_char)
 }
 
 /// The file of a bundled or registered static font.
@@ -135,26 +137,43 @@ fn bytes_of(font: &'static fontdue::Font) -> Option<&'static [u8]> {
 
 /// Whether the face that draws ordinary letters at this weight and style has the OpenType
 /// feature `tag` (`smcp`, say) in its substitution tables.
-pub fn face_supports_feature(bold: bool, italic: bool, face: Option<WebFontId>, tag: [u8; 4]) -> bool {
+pub fn face_supports_feature(
+    bold: bool,
+    italic: bool,
+    face: Option<WebFontId>,
+    tag: [u8; 4],
+) -> bool {
     let Some(hb) = face_of(font_for_char_in('a', bold, italic, face)) else {
         return false;
     };
-    hb.tables()
-        .gsub
-        .is_some_and(|gsub| gsub.features.index(rustybuzz::ttf_parser::Tag::from_bytes(&tag)).is_some())
+    hb.tables().gsub.is_some_and(|gsub| {
+        gsub.features
+            .index(rustybuzz::ttf_parser::Tag::from_bytes(&tag))
+            .is_some()
+    })
 }
 
 /// The two widths WebKit sizes a text field by, for the face that draws 'x' in this style: the
 /// font's average character width (`OS/2` `xAvgCharWidth`) and the width of its bounding box
 /// (`head`), each scaled to `px` and rounded to whole pixels. `None` for a face with no `OS/2`.
-pub fn control_char_widths(bold: bool, italic: bool, face: Option<WebFontId>, px: f64) -> Option<(f64, f64)> {
+pub fn control_char_widths(
+    bold: bool,
+    italic: bool,
+    face: Option<WebFontId>,
+    px: f64,
+) -> Option<(f64, f64)> {
     let hb = face_of(font_for_char_in('x', bold, italic, face))?;
     let upm = f64::from(hb.units_per_em());
-    let os2 = hb.raw_face().table(rustybuzz::ttf_parser::Tag::from_bytes(b"OS/2"))?;
+    let os2 = hb
+        .raw_face()
+        .table(rustybuzz::ttf_parser::Tag::from_bytes(b"OS/2"))?;
     let avg = i16::from_be_bytes([*os2.get(2)?, *os2.get(3)?]);
     let bbox = hb.global_bounding_box();
     let width = f64::from(i32::from(bbox.x_max) - i32::from(bbox.x_min));
-    Some(((f64::from(avg) * px / upm).round(), (width * px / upm).round()))
+    Some((
+        (f64::from(avg) * px / upm).round(),
+        (width * px / upm).round(),
+    ))
 }
 
 /// A parsed face for shaping, kept for the life of the process.
@@ -182,7 +201,11 @@ fn static_face_of(font: &'static fontdue::Font) -> Option<&'static Face<'static>
     let parsed = bytes_of(font)
         .and_then(|bytes| Face::from_slice(bytes, 0))
         .map(|face| &*Box::leak(Box::new(Shaper(Box::leak(Box::new(face))))));
-    FACES.lock().ok()?.get_or_insert_with(HashMap::new).insert(key, parsed);
+    FACES
+        .lock()
+        .ok()?
+        .get_or_insert_with(HashMap::new)
+        .insert(key, parsed);
     parsed.map(|s| s.0)
 }
 
@@ -192,7 +215,11 @@ fn static_face_of(font: &'static fontdue::Font) -> Option<&'static Face<'static>
 const SYNTHETIC_BOLD_ADVANCE_EM: f32 = 0.0278;
 
 fn synthetic_bold_extra(bold: bool, face: Option<WebFontId>, px: f32) -> f32 {
-    if bold && face.is_some() { px * SYNTHETIC_BOLD_ADVANCE_EM } else { 0.0 }
+    if bold && face.is_some() {
+        px * SYNTHETIC_BOLD_ADVANCE_EM
+    } else {
+        0.0
+    }
 }
 
 /// `text` as glyphs, in the order they are drawn, with the font's default features: see
@@ -214,7 +241,11 @@ pub fn shape_for_drawing(
 fn run_direction(run: &str, rtl: bool) -> (Direction, bool) {
     let shape_rtl = rtl || starts_rtl(run);
     (
-        if shape_rtl { Direction::RightToLeft } else { Direction::LeftToRight },
+        if shape_rtl {
+            Direction::RightToLeft
+        } else {
+            Direction::LeftToRight
+        },
         shape_rtl != rtl,
     )
 }
@@ -223,13 +254,16 @@ fn run_direction(run: &str, rtl: bool) -> (Direction, bool) {
 /// letters in their isolated forms, so the run is joined by the presentation-form table first.
 fn has_arabic_layout(face: &Face<'_>) -> bool {
     face.tables().gsub.is_some_and(|gsub| {
-        gsub.scripts.index(rustybuzz::ttf_parser::Tag::from_bytes(b"arab")).is_some()
+        gsub.scripts
+            .index(rustybuzz::ttf_parser::Tag::from_bytes(b"arab"))
+            .is_some()
     })
 }
 
 /// Whether `run` holds Arabic-script letters.
 fn has_arabic(run: &str) -> bool {
-    run.chars().any(|c| matches!(c as u32, 0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF))
+    run.chars()
+        .any(|c| matches!(c as u32, 0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF))
 }
 
 /// One run of text in one face: its glyphs in screen order, each with the index of the character
@@ -247,8 +281,7 @@ fn shape_run(
     let prepared;
     let (shaped_text, map): (&str, Option<Vec<usize>>) =
         if has_arabic(run) && (fallback || !has_arabic_layout(hb)) {
-            let (joined, map) =
-                crate::shape::shape_with_map(run, |c| hb.glyph_index(c).is_some());
+            let (joined, map) = crate::shape::shape_with_map(run, |c| hb.glyph_index(c).is_some());
             prepared = joined;
             (&prepared, Some(map))
         } else {
@@ -262,20 +295,26 @@ fn shape_run(
     let glyphs = rustybuzz::shape(hb, settings, buffer);
     let scale = px / hb.units_per_em() as f32;
     // Clusters are byte offsets into the text shaped.
-    let char_at: HashMap<usize, usize> =
-        shaped_text.char_indices().enumerate().map(|(i, (offset, _))| (offset, i)).collect();
+    let char_at: HashMap<usize, usize> = shaped_text
+        .char_indices()
+        .enumerate()
+        .map(|(i, (offset, _))| (offset, i))
+        .collect();
     let mut out: Vec<(DrawGlyph, usize)> = glyphs
         .glyph_infos()
         .iter()
         .zip(glyphs.glyph_positions())
         .map(|(info, pos)| {
             let shaped_index = char_at.get(&(info.cluster as usize)).copied().unwrap_or(0);
-            let source = map.as_ref().map_or(shaped_index, |m| m.get(shaped_index).copied().unwrap_or(0));
+            let source = map
+                .as_ref()
+                .map_or(shaped_index, |m| m.get(shaped_index).copied().unwrap_or(0));
             (
                 DrawGlyph {
                     font,
                     id: info.glyph_id as u16,
-                    advance: (pos.x_advance as f32 + unrounded_advance_offset(hb, info.glyph_id)) * scale,
+                    advance: (pos.x_advance as f32 + unrounded_advance_offset(hb, info.glyph_id))
+                        * scale,
                     dx: pos.x_offset as f32 * scale,
                     dy: pos.y_offset as f32 * scale,
                 },
@@ -377,8 +416,11 @@ pub fn char_advances(
     let settings = features_of(features);
     let mut out = vec![0.0; text.chars().count()];
     // Character index (in `text`) at each byte offset, to place a run's characters in it.
-    let first_char: HashMap<usize, usize> =
-        text.char_indices().enumerate().map(|(i, (offset, _))| (offset, i)).collect();
+    let first_char: HashMap<usize, usize> = text
+        .char_indices()
+        .enumerate()
+        .map(|(i, (offset, _))| (offset, i))
+        .collect();
     let mut start = 0;
     let mut current: Option<Glyphs> = None;
     let mut runs: Vec<(Glyphs, usize, usize)> = Vec::new();
@@ -398,7 +440,11 @@ pub fn char_advances(
         let base = first_char.get(&start).copied().unwrap_or(0);
         for (glyph, source) in shape_run(font, hb, &text[start..end], &settings, px, rtl, false) {
             if let Some(slot) = out.get_mut(base + source) {
-                let extra = if glyph.advance > 0.0 { synthetic_bold_extra(bold, face, px) } else { 0.0 };
+                let extra = if glyph.advance > 0.0 {
+                    synthetic_bold_extra(bold, face, px)
+                } else {
+                    0.0
+                };
                 *slot += f64::from(glyph.advance + extra);
             }
         }
@@ -454,7 +500,11 @@ pub fn vertical_cell(font: &'static fontdue::Font, c: char) -> Option<VerticalCe
             dy: -(pos[0].y_offset as f32) / em,
         })
     })();
-    CELLS.lock().ok()?.get_or_insert_with(HashMap::new).insert(key, cell);
+    CELLS
+        .lock()
+        .ok()?
+        .get_or_insert_with(HashMap::new)
+        .insert(key, cell);
     cell
 }
 
@@ -488,9 +538,17 @@ pub fn vertical_glyphs(
     }
     let mut settings = features_of(features);
     // Proportional widths in a vertical line are the font's `vpal`.
-    let wants = |tag: &[u8; 4]| settings.iter().any(|f| f.tag == rustybuzz::ttf_parser::Tag::from_bytes(tag) && f.value != 0);
+    let wants = |tag: &[u8; 4]| {
+        settings
+            .iter()
+            .any(|f| f.tag == rustybuzz::ttf_parser::Tag::from_bytes(tag) && f.value != 0)
+    };
     if wants(b"pwid") && !wants(b"vpal") {
-        settings.push(rustybuzz::Feature::new(rustybuzz::ttf_parser::Tag::from_bytes(b"vpal"), 1, ..));
+        settings.push(rustybuzz::Feature::new(
+            rustybuzz::ttf_parser::Tag::from_bytes(b"vpal"),
+            1,
+            ..,
+        ));
     }
     let mut runs: Vec<(Glyphs, String)> = Vec::new();
     for c in text.chars() {
@@ -507,7 +565,11 @@ pub fn vertical_glyphs(
             }
         }
         // The form may live in another face than the character does.
-        let font = if shown == c { font } else { font_for_char_in(shown, bold, italic, face) };
+        let font = if shown == c {
+            font
+        } else {
+            font_for_char_in(shown, bold, italic, face)
+        };
         match runs.last_mut() {
             Some((f, run)) if f.address() == font.address() => run.push(shown),
             _ => runs.push((font, shown.to_string())),
@@ -539,7 +601,9 @@ pub fn vertical_glyphs(
 
 /// The glyph a font draws `c` with in a vertical line, when its `vert` or `vrt2` feature has one.
 pub fn vertical_glyph(font: &'static fontdue::Font, c: char) -> Option<u16> {
-    vertical_cell(font, c).filter(|cell| cell.alternate).map(|cell| cell.id)
+    vertical_cell(font, c)
+        .filter(|cell| cell.alternate)
+        .map(|cell| cell.id)
 }
 
 #[cfg(test)]
@@ -574,7 +638,14 @@ mod tests {
     fn joined_arabic_letters_take_the_fonts_own_joining_forms() {
         // beh beh beh, right to left: final, medial, initial on screen
         let shaped = ids("\u{628}\u{628}\u{628}", true);
-        assert_eq!(shaped, [glyph_of('\u{FE90}'), glyph_of('\u{FE92}'), glyph_of('\u{FE91}')]);
+        assert_eq!(
+            shaped,
+            [
+                glyph_of('\u{FE90}'),
+                glyph_of('\u{FE92}'),
+                glyph_of('\u{FE91}')
+            ]
+        );
         // asked for left to right it is the same glyphs: the script decides how they join
         let mut logical = ids("\u{628}\u{628}\u{628}", false);
         logical.sort_unstable();
@@ -597,8 +668,19 @@ mod tests {
         let fallback = shape_run(Glyphs::Static(font()), hb, run, &[], 16.0, true, true);
         let by_tables = shape_run(Glyphs::Static(font()), hb, run, &[], 16.0, true, false);
         let ids = |v: &[(DrawGlyph, usize)]| v.iter().map(|(g, _)| g.id).collect::<Vec<_>>();
-        assert_eq!(ids(&fallback), [glyph_of('\u{FE90}'), glyph_of('\u{FE92}'), glyph_of('\u{FE91}')]);
-        assert_eq!(ids(&fallback), ids(&by_tables), "the fallback agrees with the font's own tables");
+        assert_eq!(
+            ids(&fallback),
+            [
+                glyph_of('\u{FE90}'),
+                glyph_of('\u{FE92}'),
+                glyph_of('\u{FE91}')
+            ]
+        );
+        assert_eq!(
+            ids(&fallback),
+            ids(&by_tables),
+            "the fallback agrees with the font's own tables"
+        );
         // lam + alef is one glyph that stands for the lam; the sources are original characters
         let word = "\u{628}\u{644}\u{627}\u{633}";
         let shaped = shape_run(Glyphs::Static(font()), hb, word, &[], 16.0, true, true);
@@ -617,8 +699,16 @@ mod tests {
         let shaped = shape_for_drawing("\u{628}\u{64E}", false, false, None, 32.0, true).unwrap();
         assert_eq!(shaped.len(), 2);
         // on screen the mark's glyph comes first (the letter is on its right) or second; find it
-        let mark = shaped.iter().find(|g| g.advance == 0.0).expect("a zero-width mark");
-        assert!(mark.dx != 0.0 || mark.dy != 0.0, "moved onto the letter: {} {}", mark.dx, mark.dy);
+        let mark = shaped
+            .iter()
+            .find(|g| g.advance == 0.0)
+            .expect("a zero-width mark");
+        assert!(
+            mark.dx != 0.0 || mark.dy != 0.0,
+            "moved onto the letter: {} {}",
+            mark.dx,
+            mark.dy
+        );
         let letter = shaped.iter().find(|g| g.advance > 0.0).unwrap();
         assert!(letter.advance > 5.0);
     }
@@ -631,9 +721,14 @@ mod tests {
             .iter()
             .map(|g| g.advance)
             .sum();
-        let per_char: f64 = char_advances(text, false, false, None, FeaturesId::default(), 20.0, true).unwrap().iter().sum();
+        let per_char: f64 =
+            char_advances(text, false, false, None, FeaturesId::default(), 20.0, true)
+                .unwrap()
+                .iter()
+                .sum();
         assert!((f64::from(glyph_sum) - per_char).abs() < 0.01);
-        let advances = char_advances(text, false, false, None, FeaturesId::default(), 20.0, true).unwrap();
+        let advances =
+            char_advances(text, false, false, None, FeaturesId::default(), 20.0, true).unwrap();
         assert_eq!(advances.len(), 4);
         assert_eq!(advances[2], 0.0, "the alef is inside the lam-alef ligature");
     }
@@ -643,9 +738,21 @@ mod tests {
         let cjk = crate::font_for_char('\u{65E5}', false, false);
         let cell = vertical_cell(cjk, '\u{65E5}').unwrap();
         assert!(!cell.alternate);
-        assert!((cell.advance - 1.0).abs() < 0.001, "an ideograph is one em tall: {}", cell.advance);
-        assert!((cell.dx + 0.5).abs() < 0.001, "centred on the line's axis: {}", cell.dx);
-        assert!(cell.dy > 0.7 && cell.dy < 1.0, "its baseline is most of an em below the top: {}", cell.dy);
+        assert!(
+            (cell.advance - 1.0).abs() < 0.001,
+            "an ideograph is one em tall: {}",
+            cell.advance
+        );
+        assert!(
+            (cell.dx + 0.5).abs() < 0.001,
+            "centred on the line's axis: {}",
+            cell.dx
+        );
+        assert!(
+            cell.dy > 0.7 && cell.dy < 1.0,
+            "its baseline is most of an em below the top: {}",
+            cell.dy
+        );
         let bracket = vertical_cell(cjk, '\u{300C}').unwrap();
         assert!(bracket.alternate);
     }
@@ -653,7 +760,9 @@ mod tests {
     #[test]
     fn upright_text_takes_the_fonts_proportional_vertical_widths_when_asked() {
         // Which face draws the CJK text depends on the system-font switch.
-        let _switch = crate::system::SWITCH.lock().unwrap_or_else(|e| e.into_inner());
+        let _switch = crate::system::SWITCH
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let text = "\u{300C}\u{3042}\u{3002}\u{300D}";
         let total = |features: FeaturesId| -> f32 {
             vertical_glyphs(text, false, false, None, features, 100.0)
@@ -663,14 +772,21 @@ mod tests {
                 .sum()
         };
         let plain = total(FeaturesId::default());
-        assert!((plain - 400.0).abs() < 0.5, "four full-width cells: {plain}");
+        assert!(
+            (plain - 400.0).abs() < 0.5,
+            "four full-width cells: {plain}"
+        );
         let vpal = total(crate::register_features(&[(*b"vpal", 1)]));
-        assert!(vpal < plain - 10.0, "the brackets and stop are tucked in: {vpal} vs {plain}");
+        assert!(
+            vpal < plain - 10.0,
+            "the brackets and stop are tucked in: {vpal} vs {plain}"
+        );
         // proportional widths in a vertical line are `vpal`
         let pwid = total(crate::register_features(&[(*b"pwid", 1)]));
         assert!((pwid - vpal).abs() < 0.01, "{pwid} vs {vpal}");
         // and vertical kerning is on by default, so a pair is not simply the sum of its cells
-        let glyphs = vertical_glyphs(text, false, false, None, FeaturesId::default(), 100.0).unwrap();
+        let glyphs =
+            vertical_glyphs(text, false, false, None, FeaturesId::default(), 100.0).unwrap();
         assert_eq!(glyphs.len(), 4);
         assert!(glyphs.iter().all(|g| g.advance > 0.0));
     }
@@ -681,6 +797,10 @@ mod tests {
         let up = vertical_glyph(cjk, '\u{300C}');
         assert!(up.is_some(), "the corner bracket has a vertical form");
         assert_ne!(up, cjk.lookup_glyph_index('\u{300C}').into());
-        assert_eq!(vertical_glyph(cjk, '\u{65E5}'), None, "an ideograph stays as it is");
+        assert_eq!(
+            vertical_glyph(cjk, '\u{65E5}'),
+            None,
+            "an ideograph stays as it is"
+        );
     }
 }

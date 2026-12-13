@@ -93,13 +93,18 @@ fn parse_paths(json: &str) -> Vec<Subpath> {
     let mut budget = 200_000_usize;
     let mut out = Vec::new();
     for item in list.iter().take(4096) {
-        let numbers: Vec<f64> = item["p"].as_array().map_or(Vec::new(), |a| a.iter().filter_map(|n| n.as_f64()).collect());
+        let numbers: Vec<f64> = item["p"].as_array().map_or(Vec::new(), |a| {
+            a.iter().filter_map(|n| n.as_f64()).collect()
+        });
         let points: Vec<(f64, f64)> = numbers.chunks_exact(2).map(|c| (c[0], c[1])).collect();
         if points.len() > budget {
             break;
         }
         budget -= points.len();
-        out.push(Subpath { points, closed: item["c"].as_i64().unwrap_or(0) != 0 });
+        out.push(Subpath {
+            points,
+            closed: item["c"].as_i64().unwrap_or(0) != 0,
+        });
     }
     out
 }
@@ -119,12 +124,27 @@ const MAX_STROKE_RADIUS: f64 = 16.0;
 /// What a fill or stroke paints with: a colour or a gradient, in the context's user space.
 enum Paint {
     Solid([u8; 4]),
-    Linear { p: [f64; 4], stops: Vec<(f64, [u8; 4])> },
-    Radial { p: [f64; 6], stops: Vec<(f64, [u8; 4])> },
+    Linear {
+        p: [f64; 4],
+        stops: Vec<(f64, [u8; 4])>,
+    },
+    Radial {
+        p: [f64; 6],
+        stops: Vec<(f64, [u8; 4])>,
+    },
     /// Colours swept clockwise round a centre, from the start angle.
-    Conic { p: [f64; 3], stops: Vec<(f64, [u8; 4])> },
+    Conic {
+        p: [f64; 3],
+        stops: Vec<(f64, [u8; 4])>,
+    },
     /// A picture tiled over the plane.
-    Pattern { w: usize, h: usize, rgba: Vec<u8>, repeat_x: bool, repeat_y: bool },
+    Pattern {
+        w: usize,
+        h: usize,
+        rgba: Vec<u8>,
+        repeat_x: bool,
+        repeat_y: bool,
+    },
 }
 
 impl Paint {
@@ -135,23 +155,34 @@ impl Paint {
         }
         let Some(json) = text.strip_prefix("grad:") else {
             return Paint::Solid(
-                blueice_css::parse_css_color(text).map_or([0, 0, 0, 255], |(r, g, b, a)| [r, g, b, a]),
+                blueice_css::parse_css_color(text)
+                    .map_or([0, 0, 0, 255], |(r, g, b, a)| [r, g, b, a]),
             );
         };
         let transparent = Paint::Solid([0, 0, 0, 0]);
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return transparent };
-        let nums: Vec<f64> =
-            v["p"].as_array().map_or(Vec::new(), |a| a.iter().filter_map(|n| n.as_f64()).collect());
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
+            return transparent;
+        };
+        let nums: Vec<f64> = v["p"].as_array().map_or(Vec::new(), |a| {
+            a.iter().filter_map(|n| n.as_f64()).collect()
+        });
         let mut stops: Vec<(f64, [u8; 4])> = v["s"]
             .as_array()
             .map_or(Vec::new(), |a| a.iter().filter_map(Self::stop).collect());
         stops.sort_by(|a, b| a.0.total_cmp(&b.0));
         match (v["t"].as_str(), nums.len()) {
-            (Some("linear"), 4) => Paint::Linear { p: [nums[0], nums[1], nums[2], nums[3]], stops },
-            (Some("radial"), 6) => {
-                Paint::Radial { p: [nums[0], nums[1], nums[2], nums[3], nums[4], nums[5]], stops }
-            }
-            (Some("conic"), 3) => Paint::Conic { p: [nums[0], nums[1], nums[2]], stops },
+            (Some("linear"), 4) => Paint::Linear {
+                p: [nums[0], nums[1], nums[2], nums[3]],
+                stops,
+            },
+            (Some("radial"), 6) => Paint::Radial {
+                p: [nums[0], nums[1], nums[2], nums[3], nums[4], nums[5]],
+                stops,
+            },
+            (Some("conic"), 3) => Paint::Conic {
+                p: [nums[0], nums[1], nums[2]],
+                stops,
+            },
             _ => transparent,
         }
     }
@@ -159,14 +190,27 @@ impl Paint {
     /// `{"w","h","d" (base64 RGBA),"r" (repeat, repeat-x, repeat-y or no-repeat)}`.
     fn pattern(json: &str) -> Paint {
         let transparent = Paint::Solid([0, 0, 0, 0]);
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return transparent };
-        let (w, h) = (v["w"].as_u64().unwrap_or(0) as usize, v["h"].as_u64().unwrap_or(0) as usize);
-        let Some(rgba) = v["d"].as_str().and_then(base64_decode) else { return transparent };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
+            return transparent;
+        };
+        let (w, h) = (
+            v["w"].as_u64().unwrap_or(0) as usize,
+            v["h"].as_u64().unwrap_or(0) as usize,
+        );
+        let Some(rgba) = v["d"].as_str().and_then(base64_decode) else {
+            return transparent;
+        };
         if w == 0 || h == 0 || w.checked_mul(h).and_then(|n| n.checked_mul(4)) != Some(rgba.len()) {
             return transparent;
         }
         let r = v["r"].as_str().unwrap_or("repeat");
-        Paint::Pattern { w, h, rgba, repeat_x: r == "repeat" || r == "repeat-x", repeat_y: r == "repeat" || r == "repeat-y" }
+        Paint::Pattern {
+            w,
+            h,
+            rgba,
+            repeat_x: r == "repeat" || r == "repeat-x",
+            repeat_y: r == "repeat" || r == "repeat-y",
+        }
     }
 
     fn stop(v: &serde_json::Value) -> Option<(f64, [u8; 4])> {
@@ -177,7 +221,9 @@ impl Paint {
     }
 
     fn ramp(stops: &[(f64, [u8; 4])], t: f64) -> [u8; 4] {
-        let (Some(first), Some(last)) = (stops.first(), stops.last()) else { return [0, 0, 0, 0] };
+        let (Some(first), Some(last)) = (stops.first(), stops.last()) else {
+            return [0, 0, 0, 0];
+        };
         if t <= first.0 {
             return first.1;
         }
@@ -188,7 +234,9 @@ impl Paint {
             let ((t0, c0), (t1, c1)) = (pair[0], pair[1]);
             if t >= t0 && t <= t1 {
                 let k = if t1 > t0 { (t - t0) / (t1 - t0) } else { 1.0 };
-                let mix = |i: usize| (f64::from(c0[i]) + (f64::from(c1[i]) - f64::from(c0[i])) * k).round() as u8;
+                let mix = |i: usize| {
+                    (f64::from(c0[i]) + (f64::from(c1[i]) - f64::from(c0[i])) * k).round() as u8
+                };
                 return [mix(0), mix(1), mix(2), mix(3)];
             }
         }
@@ -217,7 +265,11 @@ impl Paint {
                 let c = dx * dx + dy * dy - p[2] * p[2];
                 let valid = |s: f64| p[2] + s * dr >= 0.0;
                 let s = if a.abs() < 1e-12 {
-                    if b.abs() < 1e-12 { None } else { Some(c / (2.0 * b)).filter(|s| valid(*s)) }
+                    if b.abs() < 1e-12 {
+                        None
+                    } else {
+                        Some(c / (2.0 * b)).filter(|s| valid(*s))
+                    }
                 } else {
                     let disc = b * b - a * c;
                     if disc < 0.0 {
@@ -226,16 +278,31 @@ impl Paint {
                         let root = disc.sqrt();
                         let (r1, r2) = ((b + root) / a, (b - root) / a);
                         let (hi, lo) = (r1.max(r2), r1.min(r2));
-                        if valid(hi) { Some(hi) } else if valid(lo) { Some(lo) } else { None }
+                        if valid(hi) {
+                            Some(hi)
+                        } else if valid(lo) {
+                            Some(lo)
+                        } else {
+                            None
+                        }
                     }
                 };
                 s.map_or([0, 0, 0, 0], |s| Self::ramp(stops, s))
             }
             Paint::Conic { p, stops } => {
                 let turn = (y - p[2]).atan2(x - p[1]) - p[0];
-                Self::ramp(stops, turn.rem_euclid(std::f64::consts::TAU) / std::f64::consts::TAU)
+                Self::ramp(
+                    stops,
+                    turn.rem_euclid(std::f64::consts::TAU) / std::f64::consts::TAU,
+                )
             }
-            Paint::Pattern { w, h, rgba, repeat_x, repeat_y } => {
+            Paint::Pattern {
+                w,
+                h,
+                rgba,
+                repeat_x,
+                repeat_y,
+            } => {
                 let (fx, fy) = (x.floor(), y.floor());
                 let (wf, hf) = (*w as f64, *h as f64);
                 if (!repeat_x && (fx < 0.0 || fx >= wf)) || (!repeat_y && (fy < 0.0 || fy >= hf)) {
@@ -296,7 +363,11 @@ fn stretch_keyword(word: &str) -> Option<u16> {
 impl CanvasFont {
     /// `[style] [weight] size[/line-height] family[, family]...`; anything else is the default
     /// `10px sans-serif`.
-    fn parse(spec: &str, fonts: &crate::fonts::FontCatalog, stretch_property: Option<u16>) -> CanvasFont {
+    fn parse(
+        spec: &str,
+        fonts: &crate::fonts::FontCatalog,
+        stretch_property: Option<u16>,
+    ) -> CanvasFont {
         let default = CanvasFont {
             size: 10.0,
             bold: false,
@@ -313,7 +384,11 @@ impl CanvasFont {
         for word in words.by_ref() {
             let lower = word.to_ascii_lowercase();
             let head = lower.split('/').next().unwrap_or("");
-            let unit = |u: &str, k: f64| head.strip_suffix(u).and_then(|n| n.parse::<f64>().ok()).map(|n| n * k);
+            let unit = |u: &str, k: f64| {
+                head.strip_suffix(u)
+                    .and_then(|n| n.parse::<f64>().ok())
+                    .map(|n| n * k)
+            };
             let px = unit("px", 1.0)
                 .or_else(|| unit("pt", 4.0 / 3.0))
                 .or_else(|| unit("rem", 16.0))
@@ -347,7 +422,11 @@ impl CanvasFont {
             .collect::<Vec<_>>()
             .join(" ")
             .split(',')
-            .map(|f| f.trim().trim_matches(|c| c == '"' || c == '\'').to_ascii_lowercase())
+            .map(|f| {
+                f.trim()
+                    .trim_matches(|c| c == '"' || c == '\'')
+                    .to_ascii_lowercase()
+            })
             .filter(|f| !f.is_empty())
             .collect();
         CanvasFont {
@@ -378,7 +457,12 @@ impl CanvasFont {
             return self;
         };
         let word = |i: usize| v.get(i).and_then(|x| x.as_str()).unwrap_or("");
-        let number = |i: usize| v.get(i).and_then(serde_json::Value::as_f64).filter(|n| n.is_finite()).unwrap_or(0.0);
+        let number = |i: usize| {
+            v.get(i)
+                .and_then(serde_json::Value::as_f64)
+                .filter(|n| n.is_finite())
+                .unwrap_or(0.0)
+        };
         let props = [
             ("font-kerning", word(0)),
             ("font-variant-caps", word(1)),
@@ -391,7 +475,9 @@ impl CanvasFont {
             "all-small-caps" => Some(true),
             _ => None,
         }
-        .filter(|_| !blueice_font::face_supports_feature(self.bold, self.italic, self.face, *b"smcp"));
+        .filter(|_| {
+            !blueice_font::face_supports_feature(self.bold, self.italic, self.face, *b"smcp")
+        });
         self.letter_spacing = number(3).clamp(-1000.0, 1000.0);
         self.word_spacing = number(4).clamp(-1000.0, 1000.0);
         // Letters spaced out are not joined into ligatures.
@@ -417,7 +503,10 @@ impl CanvasFont {
             } else {
                 for (i, word) in run.split(' ').enumerate() {
                     if i > 0 {
-                        segments.push(vec![Piece::Char(' ', self.size), Piece::Gap(self.word_spacing)]);
+                        segments.push(vec![
+                            Piece::Char(' ', self.size),
+                            Piece::Gap(self.word_spacing),
+                        ]);
                     }
                     if !word.is_empty() {
                         segments.push(self.run_pieces(word, run_rtl));
@@ -451,7 +540,10 @@ impl CanvasFont {
                 for c in run.chars() {
                     let small = c.is_lowercase() || (all && c.is_uppercase());
                     let (text, size) = if small {
-                        (c.to_uppercase().collect::<String>(), self.size * SMALL_CAPS_SCALE)
+                        (
+                            c.to_uppercase().collect::<String>(),
+                            self.size * SMALL_CAPS_SCALE,
+                        )
                     } else {
                         (c.to_string(), self.size)
                     };
@@ -505,8 +597,17 @@ impl CanvasFont {
         if !(self.bold || self.italic) || !blueice_font::is_regular_only_fallback(face) {
             return (metrics, bitmap);
         }
-        let smear = if self.bold { (size / 20.0).max(1.0).round() as usize } else { 0 };
-        blueice_font::synthesize_style(&metrics, &bitmap, smear, if self.italic { 0.2 } else { 0.0 })
+        let smear = if self.bold {
+            (size / 20.0).max(1.0).round() as usize
+        } else {
+            0
+        };
+        blueice_font::synthesize_style(
+            &metrics,
+            &bitmap,
+            smear,
+            if self.italic { 0.2 } else { 0.0 },
+        )
     }
 
     /// How far the pen moves over `pieces`.
@@ -516,9 +617,11 @@ impl CanvasFont {
             .map(|p| match p {
                 Piece::Glyph(g, _) => f64::from(g.advance),
                 Piece::Gap(g) => *g,
-                Piece::Char(c, size) => blueice_font::font_for_char_in(*c, self.bold, self.italic, self.face)
-                    .metrics(*c, *size as f32)
-                    .advance_width as f64,
+                Piece::Char(c, size) => {
+                    blueice_font::font_for_char_in(*c, self.bold, self.italic, self.face)
+                        .metrics(*c, *size as f32)
+                        .advance_width as f64
+                }
             })
             .sum()
     }
@@ -586,14 +689,22 @@ impl Canvas2d {
             let (metrics, bitmap, advance, (dx, dy)) = match piece {
                 Piece::Gap(_) => unreachable!("handled above"),
                 Piece::Char(ch, size) => {
-                    let face = blueice_font::font_for_char_in(*ch, font.bold, font.italic, font.face);
-                    let (metrics, bitmap) = font.styled(face, face.rasterize(*ch, *size as f32), *size);
+                    let face =
+                        blueice_font::font_for_char_in(*ch, font.bold, font.italic, font.face);
+                    let (metrics, bitmap) =
+                        font.styled(face, face.rasterize(*ch, *size as f32), *size);
                     let advance = f64::from(metrics.advance_width);
                     (metrics, bitmap, advance, (0.0, 0.0))
                 }
                 Piece::Glyph(g, size) => {
-                    let (metrics, bitmap) = font.styled(g.font, g.font.rasterize_indexed(g.id, *size as f32), *size);
-                    (metrics, bitmap, f64::from(g.advance), (f64::from(g.dx), f64::from(g.dy)))
+                    let (metrics, bitmap) =
+                        font.styled(g.font, g.font.rasterize_indexed(g.id, *size as f32), *size);
+                    (
+                        metrics,
+                        bitmap,
+                        f64::from(g.advance),
+                        (f64::from(g.dx), f64::from(g.dy)),
+                    )
                 }
             };
             let (gx, gy) = (
@@ -602,7 +713,13 @@ impl Canvas2d {
             );
             pen += advance;
             if metrics.width > 0 && metrics.height > 0 {
-                out.push(Placed { x: gx, y: gy, w: metrics.width, h: metrics.height, coverage: bitmap });
+                out.push(Placed {
+                    x: gx,
+                    y: gy,
+                    w: metrics.width,
+                    h: metrics.height,
+                    coverage: bitmap,
+                });
             }
         }
         (out, m)
@@ -610,7 +727,15 @@ impl Canvas2d {
 
     /// Paints `coverage` (a `w` by `h` mask whose top-left is the user-space point `at`) with
     /// `paint` through the matrix `m`.
-    fn paint_mask(&mut self, m: &Affine, at: (f64, f64), (w, h): (usize, usize), coverage: &[u8], paint: &Paint, alpha: f64) {
+    fn paint_mask(
+        &mut self,
+        m: &Affine,
+        at: (f64, f64),
+        (w, h): (usize, usize),
+        coverage: &[u8],
+        paint: &Paint,
+        alpha: f64,
+    ) {
         let Some(inv) = invert(m) else { return };
         let (x0, y0, x1, y1) = self.bounds(m, at.0, at.1, w as f64, h as f64);
         for py in y0..y1 {
@@ -620,7 +745,8 @@ impl Canvas2d {
                 if cx < 0.0 || cy < 0.0 || cx >= w as f64 || cy >= h as f64 {
                     continue;
                 }
-                let c = f64::from(coverage[cy as usize * w + cx as usize]) / 255.0 * self.clip_at(px, py);
+                let c = f64::from(coverage[cy as usize * w + cx as usize]) / 255.0
+                    * self.clip_at(px, py);
                 if c > 0.0 {
                     let i = ((py as u32 * self.w + px as u32) * 4) as usize;
                     over(&mut self.rgba[i..i + 4], paint.at(u, v), alpha * c);
@@ -669,10 +795,30 @@ impl Canvas2d {
             return;
         }
         let pad = radius.ceil() as i64 + 1;
-        let left = glyphs.iter().map(|g| g.x).fold(f64::INFINITY, f64::min).floor() as i64 - pad;
-        let top = glyphs.iter().map(|g| g.y).fold(f64::INFINITY, f64::min).floor() as i64 - pad;
-        let right = glyphs.iter().map(|g| g.x + g.w as f64).fold(f64::NEG_INFINITY, f64::max).ceil() as i64 + pad;
-        let bottom = glyphs.iter().map(|g| g.y + g.h as f64).fold(f64::NEG_INFINITY, f64::max).ceil() as i64 + pad;
+        let left = glyphs
+            .iter()
+            .map(|g| g.x)
+            .fold(f64::INFINITY, f64::min)
+            .floor() as i64
+            - pad;
+        let top = glyphs
+            .iter()
+            .map(|g| g.y)
+            .fold(f64::INFINITY, f64::min)
+            .floor() as i64
+            - pad;
+        let right = glyphs
+            .iter()
+            .map(|g| g.x + g.w as f64)
+            .fold(f64::NEG_INFINITY, f64::max)
+            .ceil() as i64
+            + pad;
+        let bottom = glyphs
+            .iter()
+            .map(|g| g.y + g.h as f64)
+            .fold(f64::NEG_INFINITY, f64::max)
+            .ceil() as i64
+            + pad;
         let (w, h) = ((right - left) as usize, (bottom - top) as usize);
         if w * h > 4_000_000 {
             return;
@@ -726,7 +872,9 @@ impl Canvas2d {
             .iter()
             .map(|poly| poly.iter().map(|&(x, y)| apply(m, x, y)).collect())
             .collect();
-        let Some(mask) = canvas_path::rasterize(&device, even_odd, self.w, self.h) else { return };
+        let Some(mask) = canvas_path::rasterize(&device, even_odd, self.w, self.h) else {
+            return;
+        };
         for row in 0..mask.h {
             for col in 0..mask.w {
                 let c = mask.coverage[row * mask.w + col];
@@ -737,7 +885,11 @@ impl Canvas2d {
                 let (u, v) = apply(&inv, px as f64 + 0.5, py as f64 + 0.5);
                 let i = ((py as u32 * self.w + px as u32) * 4) as usize;
                 let open = self.clip_at(px, py);
-                over(&mut self.rgba[i..i + 4], paint.at(u, v), alpha * f64::from(c) / 255.0 * open);
+                over(
+                    &mut self.rgba[i..i + 4],
+                    paint.at(u, v),
+                    alpha * f64::from(c) / 255.0 * open,
+                );
             }
         }
         self.dirty = true;
@@ -994,15 +1146,30 @@ impl Canvas2d {
             "fillText" | "strokeText" => {
                 // text, x, y, font, paint, alpha, matrix, align, baseline, maxWidth (<0: none),
                 // lineWidth (strokeText only; fillText sends 0), direction ("rtl" or not)
-                let font = CanvasFont::parse(text(a, 3), fonts, extras_stretch(text(a, 12))).with_extras(text(a, 12));
+                let font = CanvasFont::parse(text(a, 3), fonts, extras_stretch(text(a, 12)))
+                    .with_extras(text(a, 12));
                 let paint = Paint::parse(text(a, 4));
                 let max = if a.get(9).is_some() { num(a, 9) } else { -1.0 };
-                let (at, alpha, m) = ((num(a, 1), num(a, 2)), num(a, 5).clamp(0.0, 1.0), affine(a, 6));
+                let (at, alpha, m) = (
+                    (num(a, 1), num(a, 2)),
+                    num(a, 5).clamp(0.0, 1.0),
+                    affine(a, 6),
+                );
                 let place = (text(a, 7), text(a, 8), text(a, 11) == "rtl");
                 if op == "fillText" {
                     self.fill_text(text(a, 0), at, &font, &paint, alpha, &m, place, max);
                 } else {
-                    self.stroke_text(text(a, 0), at, &font, &paint, alpha, &m, place, max, num(a, 10));
+                    self.stroke_text(
+                        text(a, 0),
+                        at,
+                        &font,
+                        &paint,
+                        alpha,
+                        &m,
+                        place,
+                        max,
+                        num(a, 10),
+                    );
                 }
                 Reply::Undefined
             }
@@ -1010,7 +1177,8 @@ impl Canvas2d {
             // (left and right either side, ascent above the baseline, descent below) and the
             // font's own, as comma-separated numbers.
             "measureBox" => {
-                let font = CanvasFont::parse(text(a, 1), fonts, extras_stretch(text(a, 5))).with_extras(text(a, 5));
+                let font = CanvasFont::parse(text(a, 1), fonts, extras_stretch(text(a, 5)))
+                    .with_extras(text(a, 5));
                 let (glyphs, _) = Self::place_text(
                     text(a, 0),
                     (0.0, 0.0),
@@ -1019,16 +1187,27 @@ impl Canvas2d {
                     (text(a, 2), text(a, 3), text(a, 4) == "rtl"),
                     -1.0,
                 );
-                let min = |f: fn(&Placed) -> f64| glyphs.iter().map(f).fold(f64::INFINITY, f64::min);
-                let max = |f: fn(&Placed) -> f64| glyphs.iter().map(f).fold(f64::NEG_INFINITY, f64::max);
+                let min =
+                    |f: fn(&Placed) -> f64| glyphs.iter().map(f).fold(f64::INFINITY, f64::min);
+                let max =
+                    |f: fn(&Placed) -> f64| glyphs.iter().map(f).fold(f64::NEG_INFINITY, f64::max);
                 let (left, right, ascent, descent) = if glyphs.is_empty() {
                     (0.0, 0.0, 0.0, 0.0)
                 } else {
-                    (-min(|g| g.x), max(|g| g.x + g.w as f64), -min(|g| g.y), max(|g| g.y + g.h as f64))
+                    (
+                        -min(|g| g.x),
+                        max(|g| g.x + g.w as f64),
+                        -min(|g| g.y),
+                        max(|g| g.y + g.h as f64),
+                    )
                 };
-                let (fa, fd) = blueice_font::ascent_descent_in(font.size, font.bold, font.italic, font.face);
+                let (fa, fd) =
+                    blueice_font::ascent_descent_in(font.size, font.bold, font.italic, font.face);
                 let shown = font.pieces(text(a, 0), text(a, 4) == "rtl");
-                Reply::Text(format!("{},{left},{right},{ascent},{descent},{fa},{fd}", font.advance(&shown)))
+                Reply::Text(format!(
+                    "{},{left},{right},{ascent},{descent},{fa},{fd}",
+                    font.advance(&shown)
+                ))
             }
             "measureText" => {
                 let font = CanvasFont::parse(text(a, 1), fonts, None);
@@ -1038,10 +1217,20 @@ impl Canvas2d {
             // miter limit, dash pattern (JSON), dash offset (strokePath).
             "fillPath" | "strokePath" => {
                 let paths = parse_paths(text(a, 0));
-                let (paint, alpha, m) = (Paint::parse(text(a, 1)), num(a, 2).clamp(0.0, 1.0), affine(a, 3));
+                let (paint, alpha, m) = (
+                    Paint::parse(text(a, 1)),
+                    num(a, 2).clamp(0.0, 1.0),
+                    affine(a, 3),
+                );
                 if op == "fillPath" {
                     let even_odd = num(a, 4) != 0.0;
-                    self.paint_polygons(&canvas_path::fill_polygons(&paths), &m, even_odd, &paint, alpha);
+                    self.paint_polygons(
+                        &canvas_path::fill_polygons(&paths),
+                        &m,
+                        even_odd,
+                        &paint,
+                        alpha,
+                    );
                 } else {
                     let style = StrokeStyle {
                         width: num(a, 4),
@@ -1055,11 +1244,21 @@ impl Canvas2d {
                             "bevel" => Join::Bevel,
                             _ => Join::Miter,
                         },
-                        miter_limit: if a.get(7).is_some() { num(a, 7).max(1.0) } else { 10.0 },
+                        miter_limit: if a.get(7).is_some() {
+                            num(a, 7).max(1.0)
+                        } else {
+                            10.0
+                        },
                     };
                     let dash = serde_json::from_str::<Vec<f64>>(text(a, 8)).unwrap_or_default();
                     let paths = canvas_path::dash_paths(&paths, &dash, num(a, 9));
-                    self.paint_polygons(&canvas_path::stroke_polygons(&paths, &style), &m, false, &paint, alpha);
+                    self.paint_polygons(
+                        &canvas_path::stroke_polygons(&paths, &style),
+                        &m,
+                        false,
+                        &paint,
+                        alpha,
+                    );
                 }
                 Reply::Undefined
             }
@@ -1351,8 +1550,16 @@ mod tests {
     /// text, x, y, font, color, alpha, matrix, align, baseline, maxWidth
     fn text_args(s: &str, x: f64, y: f64, font: &str, align: &str) -> Vec<Reply> {
         vec![
-            t(s), n(x), n(y), t(font), t("#ff0000"), n(1.0),
-            t("[1,0,0,1,0,0]"), t(align), t("alphabetic"), n(-1.0),
+            t(s),
+            n(x),
+            n(y),
+            t(font),
+            t("#ff0000"),
+            n(1.0),
+            t("[1,0,0,1,0,0]"),
+            t(align),
+            t("alphabetic"),
+            n(-1.0),
         ]
     }
 
@@ -1360,14 +1567,28 @@ mod tests {
     fn filled_text_puts_ink_on_the_baseline_in_the_requested_colour() {
         let mut c = canvas(120, 60);
         let none = crate::fonts::FontCatalog::default();
-        fill_text(&mut c, &text_args("Hi", 10.0, 40.0, "20px sans-serif", "start"), &none);
+        fill_text(
+            &mut c,
+            &text_args("Hi", 10.0, 40.0, "20px sans-serif", "start"),
+            &none,
+        );
         let ink = ink(&c);
         assert!(!ink.is_empty());
-        assert!(ink.iter().all(|&(x, y)| x >= 8 && (20..=42).contains(&y)), "{ink:?}");
-        assert!(ink.iter().any(|&(x, y)| px(&c, x, y) == [255, 0, 0, 255]), "solid red inside the stems");
+        assert!(
+            ink.iter().all(|&(x, y)| x >= 8 && (20..=42).contains(&y)),
+            "{ink:?}"
+        );
+        assert!(
+            ink.iter().any(|&(x, y)| px(&c, x, y) == [255, 0, 0, 255]),
+            "solid red inside the stems"
+        );
         // Bigger text covers more.
         let mut big = canvas(120, 60);
-        fill_text(&mut big, &text_args("Hi", 10.0, 50.0, "40px sans-serif", "start"), &none);
+        fill_text(
+            &mut big,
+            &text_args("Hi", 10.0, 50.0, "40px sans-serif", "start"),
+            &none,
+        );
         assert!(super::tests::ink(&big).len() > 2 * ink.len());
     }
 
@@ -1389,9 +1610,15 @@ mod tests {
     fn hebrew_after_latin_is_drawn_to_its_right_unless_the_canvas_runs_right_to_left() {
         let a = ink_of(&directed_args("a", "ltr"));
         let ltr = ink_of(&directed_args("a \u{5d0}", "ltr"));
-        assert!(a.is_subset(&ltr), "the Latin letter is where it would be alone");
+        assert!(
+            a.is_subset(&ltr),
+            "the Latin letter is where it would be alone"
+        );
         let rtl = ink_of(&directed_args("a \u{5d0}", "rtl"));
-        assert!(!a.is_subset(&rtl), "in a right-to-left canvas the Latin letter comes last");
+        assert!(
+            !a.is_subset(&rtl),
+            "in a right-to-left canvas the Latin letter comes last"
+        );
         let shift = blueice_font::measure_text_width(" \u{5d0}", 20.0, false, false).round() as u32;
         let moved: std::collections::BTreeSet<(u32, u32)> =
             a.iter().map(|&(x, y)| (x + shift, y)).collect();
@@ -1433,9 +1660,19 @@ mod tests {
             let regular = ink_of("40px sans-serif", text);
             let bold = ink_of("bold 40px sans-serif", text);
             let italic = ink_of("italic 40px sans-serif", text);
-            assert!(bold.len() > regular.len() + 20, "{text:?}: bold is heavier: {} vs {}", bold.len(), regular.len());
-            let width = |s: &[(u32, u32)]| s.iter().map(|p| p.0).max().unwrap() - s.iter().map(|p| p.0).min().unwrap();
-            assert!(width(&italic) > width(&regular), "{text:?}: leaning takes more width");
+            assert!(
+                bold.len() > regular.len() + 20,
+                "{text:?}: bold is heavier: {} vs {}",
+                bold.len(),
+                regular.len()
+            );
+            let width = |s: &[(u32, u32)]| {
+                s.iter().map(|p| p.0).max().unwrap() - s.iter().map(|p| p.0).min().unwrap()
+            };
+            assert!(
+                width(&italic) > width(&regular),
+                "{text:?}: leaning takes more width"
+            );
         }
         // Latin has its own bold, which is not a smeared regular
         let regular = ink_of("40px sans-serif", "H");
@@ -1448,9 +1685,16 @@ mod tests {
         let none = crate::fonts::FontCatalog::default();
         let extent = |align: &str| {
             let mut c = canvas(200, 40);
-            fill_text(&mut c, &text_args("Hello", 100.0, 30.0, "20px sans-serif", align), &none);
+            fill_text(
+                &mut c,
+                &text_args("Hello", 100.0, 30.0, "20px sans-serif", align),
+                &none,
+            );
             let i = ink(&c);
-            (i.iter().map(|p| p.0).min().unwrap(), i.iter().map(|p| p.0).max().unwrap())
+            (
+                i.iter().map(|p| p.0).min().unwrap(),
+                i.iter().map(|p| p.0).max().unwrap(),
+            )
         };
         let (l0, l1) = extent("left");
         let (r0, r1) = extent("right");
@@ -1465,7 +1709,10 @@ mod tests {
     fn measuring_text_uses_the_real_widths_of_the_font_asked_for() {
         let mut c = canvas(10, 10);
         let none = crate::fonts::FontCatalog::default();
-        let mut w = |font: &str| match c.call_with_fonts("measureText", &[t("Hello"), t(font)], &none).unwrap() {
+        let mut w = |font: &str| match c
+            .call_with_fonts("measureText", &[t("Hello"), t(font)], &none)
+            .unwrap()
+        {
             Reply::Number(w) => w,
             other => panic!("{other:?}"),
         };
@@ -1480,14 +1727,31 @@ mod tests {
         let bytes = include_bytes!("../../../font/tests/data/roboto-latin-400.woff2");
         let mut catalog = crate::fonts::FontCatalog::default();
         assert!(catalog.add_script_font(&crate::fonts::ScriptFont {
-            family: "Dyn".into(), weight_min: 400, weight_max: 400, italic: false, slant: None, stretch_min: 1000, stretch_max: 1000, ranges: vec![], bytes: bytes.to_vec(),
+            family: "Dyn".into(),
+            weight_min: 400,
+            weight_max: 400,
+            italic: false,
+            slant: None,
+            stretch_min: 1000,
+            stretch_max: 1000,
+            ranges: vec![],
+            bytes: bytes.to_vec(),
         }));
         let mut c = canvas(10, 10);
-        let mut w = |font: &str| match c.call_with_fonts("measureText", &[t("Hello"), t(font)], &catalog).unwrap() {
+        let mut w = |font: &str| match c
+            .call_with_fonts("measureText", &[t("Hello"), t(font)], &catalog)
+            .unwrap()
+        {
             Reply::Number(w) => w,
             other => panic!("{other:?}"),
         };
-        let own = blueice_font::measure_text_width_in("Hello", 16.0, false, false, catalog.face_for("dyn", 400, false));
+        let own = blueice_font::measure_text_width_in(
+            "Hello",
+            16.0,
+            false,
+            false,
+            catalog.face_for("dyn", 400, false),
+        );
         assert!((w("16px \"Dyn\", serif") - own).abs() < 0.01);
         assert!((w("16px sans-serif") - own).abs() > 0.5);
     }
@@ -1500,26 +1764,54 @@ mod tests {
         let mut c = canvas(100, 4);
         c.call(
             "fillRect",
-            &[n(0.0), n(0.0), n(100.0), n(4.0), t(RED_TO_BLUE), n(1.0), t("[1,0,0,1,0,0]")],
+            &[
+                n(0.0),
+                n(0.0),
+                n(100.0),
+                n(4.0),
+                t(RED_TO_BLUE),
+                n(1.0),
+                t("[1,0,0,1,0,0]"),
+            ],
         )
         .unwrap();
         let (left, mid, right) = (px(&c, 2, 1), px(&c, 50, 1), px(&c, 97, 1));
         assert!(left[0] > 240 && left[2] < 15, "{left:?}");
-        assert!((120..136).contains(&mid[0]) && (120..136).contains(&mid[2]), "{mid:?}");
+        assert!(
+            (120..136).contains(&mid[0]) && (120..136).contains(&mid[2]),
+            "{mid:?}"
+        );
         assert!(right[0] < 15 && right[2] > 240, "{right:?}");
         assert_eq!(left[3], 255);
     }
 
     #[test]
     fn a_radial_gradient_runs_from_its_inner_to_its_outer_circle() {
-        let spec = r##"grad:{"t":"radial","p":[20,20,0,20,20,20],"s":[[0,"#ffffff"],[1,"#000000"]]}"##;
+        let spec =
+            r##"grad:{"t":"radial","p":[20,20,0,20,20,20],"s":[[0,"#ffffff"],[1,"#000000"]]}"##;
         let mut c = canvas(40, 40);
-        c.call("fillRect", &[n(0.0), n(0.0), n(40.0), n(40.0), t(spec), n(1.0), t("[1,0,0,1,0,0]")]).unwrap();
+        c.call(
+            "fillRect",
+            &[
+                n(0.0),
+                n(0.0),
+                n(40.0),
+                n(40.0),
+                t(spec),
+                n(1.0),
+                t("[1,0,0,1,0,0]"),
+            ],
+        )
+        .unwrap();
         assert!(px(&c, 20, 20)[0] > 245, "{:?}", px(&c, 20, 20));
         let mid = px(&c, 30, 20)[0];
         assert!((110..145).contains(&mid), "{mid}");
         assert!(px(&c, 1, 20)[0] < 25, "{:?}", px(&c, 1, 20));
-        assert_eq!(px(&c, 39, 39)[0], 0, "beyond the outer circle the last stop holds");
+        assert_eq!(
+            px(&c, 39, 39)[0],
+            0,
+            "beyond the outer circle the last stop holds"
+        );
     }
 
     #[test]
@@ -1530,7 +1822,10 @@ mod tests {
         args[4] = t(RED_TO_BLUE);
         fill_text(&mut c, &args, &none);
         let ink = ink(&c);
-        let (first, last) = (ink.iter().min_by_key(|p| p.0).unwrap(), ink.iter().max_by_key(|p| p.0).unwrap());
+        let (first, last) = (
+            ink.iter().min_by_key(|p| p.0).unwrap(),
+            ink.iter().max_by_key(|p| p.0).unwrap(),
+        );
         let (a, b) = (px(&c, first.0, first.1), px(&c, last.0, last.1));
         assert!(a[0] > a[2] + 100, "left of the text is red: {a:?}");
         assert!(b[2] > b[0] + 50, "right of the text is blue: {b:?}");
@@ -1540,7 +1835,11 @@ mod tests {
     fn stroked_text_draws_the_outline_and_leaves_the_inside_alone() {
         let none = crate::fonts::FontCatalog::default();
         let mut filled = canvas(80, 100);
-        fill_text(&mut filled, &text_args("I", 20.0, 90.0, "90px sans-serif", "start"), &none);
+        fill_text(
+            &mut filled,
+            &text_args("I", 20.0, 90.0, "90px sans-serif", "start"),
+            &none,
+        );
         let stroke = |width: f64| {
             let mut c = canvas(80, 100);
             let mut args = text_args("I", 20.0, 90.0, "90px sans-serif", "start");
@@ -1552,18 +1851,33 @@ mod tests {
         let thick = stroke(6.0);
         let (fa, ta, ha) = (ink(&filled), ink(&thin), ink(&thick));
         assert!(!ta.is_empty());
-        assert!(ta.len() * 10 < fa.len() * 8, "an outline is lighter than the fill: {} vs {}", ta.len(), fa.len());
+        assert!(
+            ta.len() * 10 < fa.len() * 8,
+            "an outline is lighter than the fill: {} vs {}",
+            ta.len(),
+            fa.len()
+        );
         assert!(ha.len() > ta.len(), "a wider line covers more");
         // The middle of the stem is solid in the fill and empty in the thin outline.
         let (cx, cy) = {
             let xs: Vec<u32> = fa.iter().map(|p| p.0).collect();
-            ((xs.iter().min().unwrap() + xs.iter().max().unwrap()) / 2, 60)
+            (
+                (xs.iter().min().unwrap() + xs.iter().max().unwrap()) / 2,
+                60,
+            )
         };
         assert_eq!(px(&filled, cx, cy)[3], 255);
-        assert_eq!(px(&thin, cx, cy)[3], 0, "the inside of a thin outline is not painted");
+        assert_eq!(
+            px(&thin, cx, cy)[3],
+            0,
+            "the inside of a thin outline is not painted"
+        );
         // The outline lies on the glyph's edge: it reaches just outside the filled ink too.
         let left_fill = fa.iter().map(|p| p.0).min().unwrap();
-        assert!(ta.iter().map(|p| p.0).min().unwrap() < left_fill, "half the line is outside");
+        assert!(
+            ta.iter().map(|p| p.0).min().unwrap() < left_fill,
+            "half the line is outside"
+        );
     }
 
     #[test]
@@ -1571,21 +1885,52 @@ mod tests {
         let bytes = include_bytes!("../../../font/tests/data/inter-latin-opsz.woff2");
         let mut catalog = crate::fonts::FontCatalog::default();
         assert!(catalog.add_script_font(&crate::fonts::ScriptFont {
-            family: "Opt".into(), weight_min: 100, weight_max: 900, italic: false, slant: None, stretch_min: 1000, stretch_max: 1000, ranges: vec![], bytes: bytes.to_vec(),
+            family: "Opt".into(),
+            weight_min: 100,
+            weight_max: 900,
+            italic: false,
+            slant: None,
+            stretch_min: 1000,
+            stretch_max: 1000,
+            ranges: vec![],
+            bytes: bytes.to_vec(),
         }));
         let mut c = canvas(10, 10);
-        let mut w = |font: &str| match c.call_with_fonts("measureText", &[t("Hamburgefonstiv"), t(font)], &catalog).unwrap() {
+        let mut w = |font: &str| match c
+            .call_with_fonts("measureText", &[t("Hamburgefonstiv"), t(font)], &catalog)
+            .unwrap()
+        {
             Reply::Number(w) => w,
             other => panic!("{other:?}"),
         };
         let (small, large) = (w("14px Opt"), w("28px Opt"));
-        assert!((large / small - 2.0).abs() > 0.01, "{small} {large}: the large size is drawn in the display cut");
+        assert!(
+            (large / small - 2.0).abs() > 0.01,
+            "{small} {large}: the large size is drawn in the display cut"
+        );
     }
 
     /// The width `measureBox` reports for `text`, with the text properties a draw carries.
-    fn box_width(c: &mut Canvas2d, text: &str, font: &str, extras: &str, catalog: &crate::fonts::FontCatalog) -> f64 {
+    fn box_width(
+        c: &mut Canvas2d,
+        text: &str,
+        font: &str,
+        extras: &str,
+        catalog: &crate::fonts::FontCatalog,
+    ) -> f64 {
         let reply = c
-            .call_with_fonts("measureBox", &[t(text), t(font), t("left"), t("alphabetic"), t("ltr"), t(extras)], catalog)
+            .call_with_fonts(
+                "measureBox",
+                &[
+                    t(text),
+                    t(font),
+                    t("left"),
+                    t("alphabetic"),
+                    t("ltr"),
+                    t(extras),
+                ],
+                catalog,
+            )
             .unwrap();
         match reply {
             Reply::Text(s) => s.split(',').next().unwrap().parse().unwrap(),
@@ -1598,15 +1943,40 @@ mod tests {
         let bytes = include_bytes!("../../../font/tests/data/opensans-latin-wdth.woff2");
         let mut catalog = crate::fonts::FontCatalog::default();
         assert!(catalog.add_script_font(&crate::fonts::ScriptFont {
-            family: "Wide".into(), weight_min: 300, weight_max: 800, italic: false, slant: None, stretch_min: 750, stretch_max: 1000,
-            ranges: vec![], bytes: bytes.to_vec(),
+            family: "Wide".into(),
+            weight_min: 300,
+            weight_max: 800,
+            italic: false,
+            slant: None,
+            stretch_min: 750,
+            stretch_max: 1000,
+            ranges: vec![],
+            bytes: bytes.to_vec(),
         }));
         let mut c = canvas(10, 10);
-        let normal = box_width(&mut c, "Hamburgefonstiv", "32px Wide", r#"["auto","normal","auto",0,0,"normal"]"#, &catalog);
-        let condensed = box_width(&mut c, "Hamburgefonstiv", "32px Wide", r#"["auto","normal","auto",0,0,"condensed"]"#, &catalog);
+        let normal = box_width(
+            &mut c,
+            "Hamburgefonstiv",
+            "32px Wide",
+            r#"["auto","normal","auto",0,0,"normal"]"#,
+            &catalog,
+        );
+        let condensed = box_width(
+            &mut c,
+            "Hamburgefonstiv",
+            "32px Wide",
+            r#"["auto","normal","auto",0,0,"condensed"]"#,
+            &catalog,
+        );
         assert!(condensed < normal * 0.95, "{condensed} vs {normal}");
         // a stretch named in the shorthand stands when the property is normal
-        let in_shorthand = box_width(&mut c, "Hamburgefonstiv", "condensed 32px Wide", r#"["auto","normal","auto",0,0,"normal"]"#, &catalog);
+        let in_shorthand = box_width(
+            &mut c,
+            "Hamburgefonstiv",
+            "condensed 32px Wide",
+            r#"["auto","normal","auto",0,0,"normal"]"#,
+            &catalog,
+        );
         assert!((in_shorthand - condensed).abs() < 0.01);
     }
 
@@ -1614,16 +1984,44 @@ mod tests {
     fn small_capitals_are_synthesized_where_the_face_has_none() {
         let none = crate::fonts::FontCatalog::default();
         let mut c = canvas(10, 10);
-        let plain = box_width(&mut c, "hello", "20px sans-serif", r#"["auto","normal","auto",0,0,"normal"]"#, &none);
-        let small = box_width(&mut c, "hello", "20px sans-serif", r#"["auto","small-caps","auto",0,0,"normal"]"#, &none);
+        let plain = box_width(
+            &mut c,
+            "hello",
+            "20px sans-serif",
+            r#"["auto","normal","auto",0,0,"normal"]"#,
+            &none,
+        );
+        let small = box_width(
+            &mut c,
+            "hello",
+            "20px sans-serif",
+            r#"["auto","small-caps","auto",0,0,"normal"]"#,
+            &none,
+        );
         let capitals_at_70 = blueice_font::measure_text_width("HELLO", 14.0, false, false);
-        assert!((small - capitals_at_70).abs() < 0.01, "{small} vs {capitals_at_70}");
+        assert!(
+            (small - capitals_at_70).abs() < 0.01,
+            "{small} vs {capitals_at_70}"
+        );
         assert!(small < plain);
         // capitals stay full size in small-caps and shrink in all-small-caps
-        let mixed = box_width(&mut c, "Hi", "20px sans-serif", r#"["auto","small-caps","auto",0,0,"normal"]"#, &none);
-        let expected = blueice_font::measure_text_width("H", 20.0, false, false) + blueice_font::measure_text_width("I", 14.0, false, false);
+        let mixed = box_width(
+            &mut c,
+            "Hi",
+            "20px sans-serif",
+            r#"["auto","small-caps","auto",0,0,"normal"]"#,
+            &none,
+        );
+        let expected = blueice_font::measure_text_width("H", 20.0, false, false)
+            + blueice_font::measure_text_width("I", 14.0, false, false);
         assert!((mixed - expected).abs() < 0.01);
-        let all = box_width(&mut c, "Hi", "20px sans-serif", r#"["auto","all-small-caps","auto",0,0,"normal"]"#, &none);
+        let all = box_width(
+            &mut c,
+            "Hi",
+            "20px sans-serif",
+            r#"["auto","all-small-caps","auto",0,0,"normal"]"#,
+            &none,
+        );
         assert!((all - blueice_font::measure_text_width("HI", 14.0, false, false)).abs() < 0.01);
     }
 
@@ -1632,17 +2030,30 @@ mod tests {
         let bytes = include_bytes!("../../../font/tests/data/opensans-latin-wdth.woff2");
         let mut catalog = crate::fonts::FontCatalog::default();
         assert!(catalog.add_script_font(&crate::fonts::ScriptFont {
-            family: "Wide".into(), weight_min: 300, weight_max: 800, italic: false, slant: None, stretch_min: 750, stretch_max: 1000,
-            ranges: vec![], bytes: bytes.to_vec(),
+            family: "Wide".into(),
+            weight_min: 300,
+            weight_max: 800,
+            italic: false,
+            slant: None,
+            stretch_min: 750,
+            stretch_max: 1000,
+            ranges: vec![],
+            bytes: bytes.to_vec(),
         }));
         let mut c = canvas(10, 10);
-        let mut w = |font: &str| match c.call_with_fonts("measureText", &[t("Hamburgefonstiv"), t(font)], &catalog).unwrap() {
+        let mut w = |font: &str| match c
+            .call_with_fonts("measureText", &[t("Hamburgefonstiv"), t(font)], &catalog)
+            .unwrap()
+        {
             Reply::Number(w) => w,
             other => panic!("{other:?}"),
         };
         let (normal, condensed) = (w("20px Wide"), w("condensed 20px Wide"));
         assert!(condensed < normal * 0.9, "{condensed} vs {normal}");
-        assert!((w("ultra-expanded 20px Wide") - normal).abs() < 0.01, "held to the declared range");
+        assert!(
+            (w("ultra-expanded 20px Wide") - normal).abs() < 0.01,
+            "held to the declared range"
+        );
     }
 
     #[test]
@@ -1650,7 +2061,14 @@ mod tests {
         let mut c = canvas(10, 10);
         let none = crate::fonts::FontCatalog::default();
         let mut measure = |text: &str, align: &str, baseline: &str| -> Vec<f64> {
-            match c.call_with_fonts("measureBox", &[t(text), t("40px sans-serif"), t(align), t(baseline)], &none).unwrap() {
+            match c
+                .call_with_fonts(
+                    "measureBox",
+                    &[t(text), t("40px sans-serif"), t(align), t(baseline)],
+                    &none,
+                )
+                .unwrap()
+            {
                 Reply::Text(s) => s.split(',').map(|n| n.parse().unwrap()).collect(),
                 other => panic!("{other:?}"),
             }
@@ -1658,19 +2076,40 @@ mod tests {
         let h = measure("H", "left", "alphabetic");
         let g = measure("g", "left", "alphabetic");
         let (width, ascent, descent, font_ascent) = (h[0], h[3], h[4], h[5]);
-        assert!(ascent > 20.0 && ascent < font_ascent, "cap height lies under the font ascent: {h:?}");
+        assert!(
+            ascent > 20.0 && ascent < font_ascent,
+            "cap height lies under the font ascent: {h:?}"
+        );
         assert!(descent < 1.5, "H sits on the baseline: {h:?}");
         assert!(g[4] > 5.0, "g hangs below it: {g:?}");
-        assert!(h[2] > 20.0 && h[2] <= width + 1.0, "the right edge is inside the advance: {h:?}");
+        assert!(
+            h[2] > 20.0 && h[2] <= width + 1.0,
+            "the right edge is inside the advance: {h:?}"
+        );
         let centred = measure("H", "center", "alphabetic");
-        assert!(centred[1] > 8.0 && centred[1] <= width / 2.0 && centred[2] > 8.0 && centred[2] <= width / 2.0, "ink lies either side of the centre, inside the half advance: {centred:?}");
+        assert!(
+            centred[1] > 8.0
+                && centred[1] <= width / 2.0
+                && centred[2] > 8.0
+                && centred[2] <= width / 2.0,
+            "ink lies either side of the centre, inside the half advance: {centred:?}"
+        );
         let top = measure("H", "left", "top");
-        assert!(top[3] < 2.0 && top[4] > 20.0, "with the top baseline the ink hangs below: {top:?}");
+        assert!(
+            top[3] < 2.0 && top[4] > 20.0,
+            "with the top baseline the ink hangs below: {top:?}"
+        );
         assert_eq!(measure("", "left", "alphabetic")[1..5], [0.0; 4]);
     }
 
     fn square_path(x: f64, y: f64, s: f64) -> Reply {
-        t(&format!(r#"[{{"p":[{x},{y},{},{y},{},{},{x},{}],"c":1}}]"#, x + s, x + s, y + s, y + s))
+        t(&format!(
+            r#"[{{"p":[{x},{y},{},{y},{},{},{x},{}],"c":1}}]"#,
+            x + s,
+            x + s,
+            y + s,
+            y + s
+        ))
     }
     const IDENTITY: &str = "[1,0,0,1,0,0]";
 
@@ -1678,46 +2117,132 @@ mod tests {
     fn a_clip_confines_every_later_draw_until_the_state_is_restored() {
         let mut c = canvas(20, 20);
         c.call("save", &[]).unwrap();
-        c.call("clipPath", &[square_path(5.0, 5.0, 10.0), t(IDENTITY), n(0.0)]).unwrap();
-        c.call("fillRect", &[n(0.0), n(0.0), n(20.0), n(20.0), t("#ff0000")]).unwrap();
+        c.call(
+            "clipPath",
+            &[square_path(5.0, 5.0, 10.0), t(IDENTITY), n(0.0)],
+        )
+        .unwrap();
+        c.call(
+            "fillRect",
+            &[n(0.0), n(0.0), n(20.0), n(20.0), t("#ff0000")],
+        )
+        .unwrap();
         assert_eq!(px(&c, 4, 10), [0, 0, 0, 0]);
         assert_eq!(px(&c, 5, 10), [255, 0, 0, 255]);
         assert_eq!(px(&c, 14, 14), [255, 0, 0, 255]);
         assert_eq!(px(&c, 15, 10), [0, 0, 0, 0]);
-        c.call("fillPath", &[square_path(0.0, 0.0, 20.0), t("#00ff00"), n(1.0), t(IDENTITY), n(0.0)]).unwrap();
+        c.call(
+            "fillPath",
+            &[
+                square_path(0.0, 0.0, 20.0),
+                t("#00ff00"),
+                n(1.0),
+                t(IDENTITY),
+                n(0.0),
+            ],
+        )
+        .unwrap();
         assert_eq!(px(&c, 2, 2), [0, 0, 0, 0], "paths are clipped too");
         assert_eq!(px(&c, 8, 8), [0, 255, 0, 255]);
-        c.call("clearRect", &[n(0.0), n(0.0), n(20.0), n(20.0), t("#000"), n(1.0), t(IDENTITY)]).unwrap();
-        assert_eq!(px(&c, 8, 8), [0, 0, 0, 0], "clearRect inside the clip clears");
-        c.call("fillRect", &[n(0.0), n(0.0), n(20.0), n(20.0), t("#0000ff")]).unwrap();
+        c.call(
+            "clearRect",
+            &[
+                n(0.0),
+                n(0.0),
+                n(20.0),
+                n(20.0),
+                t("#000"),
+                n(1.0),
+                t(IDENTITY),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            px(&c, 8, 8),
+            [0, 0, 0, 0],
+            "clearRect inside the clip clears"
+        );
+        c.call(
+            "fillRect",
+            &[n(0.0), n(0.0), n(20.0), n(20.0), t("#0000ff")],
+        )
+        .unwrap();
         c.call("restore", &[]).unwrap();
-        c.call("clearRect", &[n(0.0), n(0.0), n(5.0), n(5.0), t("#000"), n(1.0), t(IDENTITY)]).unwrap();
-        c.call("fillRect", &[n(0.0), n(0.0), n(3.0), n(3.0), t("#ffffff")]).unwrap();
-        assert_eq!(px(&c, 1, 1), [255, 255, 255, 255], "after restore the whole bitmap is open again");
+        c.call(
+            "clearRect",
+            &[
+                n(0.0),
+                n(0.0),
+                n(5.0),
+                n(5.0),
+                t("#000"),
+                n(1.0),
+                t(IDENTITY),
+            ],
+        )
+        .unwrap();
+        c.call("fillRect", &[n(0.0), n(0.0), n(3.0), n(3.0), t("#ffffff")])
+            .unwrap();
+        assert_eq!(
+            px(&c, 1, 1),
+            [255, 255, 255, 255],
+            "after restore the whole bitmap is open again"
+        );
     }
 
     #[test]
     fn clips_intersect_and_an_empty_clip_hides_everything() {
         let mut c = canvas(20, 20);
-        c.call("clipPath", &[square_path(0.0, 0.0, 12.0), t(IDENTITY), n(0.0)]).unwrap();
-        c.call("clipPath", &[square_path(8.0, 8.0, 12.0), t(IDENTITY), n(0.0)]).unwrap();
-        c.call("fillRect", &[n(0.0), n(0.0), n(20.0), n(20.0), t("#ff0000")]).unwrap();
-        assert_eq!((px(&c, 4, 4)[3], px(&c, 10, 10)[3], px(&c, 16, 16)[3]), (0, 255, 0));
+        c.call(
+            "clipPath",
+            &[square_path(0.0, 0.0, 12.0), t(IDENTITY), n(0.0)],
+        )
+        .unwrap();
+        c.call(
+            "clipPath",
+            &[square_path(8.0, 8.0, 12.0), t(IDENTITY), n(0.0)],
+        )
+        .unwrap();
+        c.call(
+            "fillRect",
+            &[n(0.0), n(0.0), n(20.0), n(20.0), t("#ff0000")],
+        )
+        .unwrap();
+        assert_eq!(
+            (px(&c, 4, 4)[3], px(&c, 10, 10)[3], px(&c, 16, 16)[3]),
+            (0, 255, 0)
+        );
         let mut e = canvas(10, 10);
         e.call("clipPath", &[t("[]"), t(IDENTITY), n(0.0)]).unwrap();
-        e.call("fillRect", &[n(0.0), n(0.0), n(10.0), n(10.0), t("#ff0000")]).unwrap();
+        e.call(
+            "fillRect",
+            &[n(0.0), n(0.0), n(10.0), n(10.0), t("#ff0000")],
+        )
+        .unwrap();
         assert_eq!(px(&e, 5, 5)[3], 0);
     }
 
     #[test]
     fn a_clip_edge_is_anti_aliased_and_resizing_drops_the_clip() {
         let mut c = canvas(10, 10);
-        c.call("clipPath", &[square_path(0.5, 0.0, 9.0), t(IDENTITY), n(0.0)]).unwrap();
-        c.call("fillRect", &[n(0.0), n(0.0), n(10.0), n(10.0), t("#000000")]).unwrap();
+        c.call(
+            "clipPath",
+            &[square_path(0.5, 0.0, 9.0), t(IDENTITY), n(0.0)],
+        )
+        .unwrap();
+        c.call(
+            "fillRect",
+            &[n(0.0), n(0.0), n(10.0), n(10.0), t("#000000")],
+        )
+        .unwrap();
         let a = px(&c, 0, 5)[3];
         assert!((100..160).contains(&a), "half-covered pixel: {a}");
         c.resize(10, 10).unwrap();
-        c.call("fillRect", &[n(0.0), n(0.0), n(10.0), n(10.0), t("#000000")]).unwrap();
+        c.call(
+            "fillRect",
+            &[n(0.0), n(0.0), n(10.0), n(10.0), t("#000000")],
+        )
+        .unwrap();
         assert_eq!(px(&c, 0, 5)[3], 255);
     }
 
@@ -1725,7 +2250,8 @@ mod tests {
     fn a_conic_gradient_sweeps_its_colours_round_the_centre() {
         let mut c = canvas(20, 20);
         let spec = r##"grad:{"t":"conic","p":[0,10,10],"s":[[0,"#ff0000"],[0.5,"#ff0000"],[0.5,"#0000ff"],[1,"#0000ff"]]}"##;
-        c.call("fillRect", &[n(0.0), n(0.0), n(20.0), n(20.0), t(spec)]).unwrap();
+        c.call("fillRect", &[n(0.0), n(0.0), n(20.0), n(20.0), t(spec)])
+            .unwrap();
         // Angle 0 points right and grows clockwise on screen: the lower half is the first half turn.
         assert_eq!(px(&c, 10, 17), [255, 0, 0, 255]);
         assert_eq!(px(&c, 17, 12), [255, 0, 0, 255]);
@@ -1739,16 +2265,41 @@ mod tests {
         let data = base64_encode(&[255, 0, 0, 255, 0, 0, 255, 255]);
         let spec = |r: &str| format!(r#"pat:{{"w":2,"h":1,"d":"{data}","r":"{r}"}}"#);
         let mut c = canvas(8, 3);
-        c.call("fillRect", &[n(0.0), n(0.0), n(8.0), n(3.0), t(&spec("repeat"))]).unwrap();
-        assert_eq!((px(&c, 0, 0), px(&c, 1, 0), px(&c, 2, 2), px(&c, 7, 1)), ([255, 0, 0, 255], [0, 0, 255, 255], [255, 0, 0, 255], [0, 0, 255, 255]));
+        c.call(
+            "fillRect",
+            &[n(0.0), n(0.0), n(8.0), n(3.0), t(&spec("repeat"))],
+        )
+        .unwrap();
+        assert_eq!(
+            (px(&c, 0, 0), px(&c, 1, 0), px(&c, 2, 2), px(&c, 7, 1)),
+            (
+                [255, 0, 0, 255],
+                [0, 0, 255, 255],
+                [255, 0, 0, 255],
+                [0, 0, 255, 255]
+            )
+        );
         let mut c = canvas(8, 3);
-        c.call("fillRect", &[n(0.0), n(0.0), n(8.0), n(3.0), t(&spec("repeat-x"))]).unwrap();
-        assert_eq!((px(&c, 3, 0)[3], px(&c, 3, 1)[3]), (255, 0), "only the first row is covered");
+        c.call(
+            "fillRect",
+            &[n(0.0), n(0.0), n(8.0), n(3.0), t(&spec("repeat-x"))],
+        )
+        .unwrap();
+        assert_eq!(
+            (px(&c, 3, 0)[3], px(&c, 3, 1)[3]),
+            (255, 0),
+            "only the first row is covered"
+        );
         let mut c = canvas(8, 3);
-        c.call("fillRect", &[n(0.0), n(0.0), n(8.0), n(3.0), t(&spec("no-repeat"))]).unwrap();
+        c.call(
+            "fillRect",
+            &[n(0.0), n(0.0), n(8.0), n(3.0), t(&spec("no-repeat"))],
+        )
+        .unwrap();
         assert_eq!((px(&c, 1, 0)[3], px(&c, 2, 0)[3]), (255, 0));
         let mut c = canvas(8, 3);
-        c.call("fillRect", &[n(0.0), n(0.0), n(8.0), n(3.0), t("pat:{bad")]).unwrap();
+        c.call("fillRect", &[n(0.0), n(0.0), n(8.0), n(3.0), t("pat:{bad")])
+            .unwrap();
         assert_eq!(px(&c, 0, 0)[3], 0, "an unreadable pattern paints nothing");
     }
 }

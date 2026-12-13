@@ -167,7 +167,12 @@ fn parse_stop(part: &[Token]) -> Option<ColorStop> {
     let position = rest.iter().find_map(|t| match t {
         Token::Percentage(p) => Some(StopPosition::Percent(*p)),
         // An angle position (conic gradients): a fraction of the turn.
-        Token::Dimension(_, unit) if matches!(unit.to_ascii_lowercase().as_str(), "deg" | "grad" | "rad" | "turn") => {
+        Token::Dimension(_, unit)
+            if matches!(
+                unit.to_ascii_lowercase().as_str(),
+                "deg" | "grad" | "rad" | "turn"
+            ) =>
+        {
             angle_degrees(t).map(|d| StopPosition::Percent(d / 3.6))
         }
         Token::Dimension(n, unit) => {
@@ -180,7 +185,8 @@ fn parse_stop(part: &[Token]) -> Option<ColorStop> {
 }
 
 fn unit_context() -> LengthContext {
-    LengthContext { zero_advance: 0.0,
+    LengthContext {
+        zero_advance: 0.0,
         font_size: 16.0,
         root_font_size: 16.0,
         viewport_width: 1280.0,
@@ -288,7 +294,8 @@ fn parse_conic(args: &[Token]) -> Option<Gradient> {
     let mut parts = split_top(args, |t| *t == Token::Comma);
     let first = *parts.first()?;
     let words: Vec<&Token> = first.iter().filter(|t| **t != Token::Whitespace).collect();
-    let is_prelude = matches!(words.first(), Some(Token::Ident(w)) if matches!(w.as_str(), "from" | "at"));
+    let is_prelude =
+        matches!(words.first(), Some(Token::Ident(w)) if matches!(w.as_str(), "from" | "at"));
     let (mut from, mut x, mut y) = (0.0, 0.5, 0.5);
     if is_prelude {
         let mut at = false;
@@ -320,13 +327,17 @@ fn parse_conic(args: &[Token]) -> Option<Gradient> {
         parts.remove(0);
     }
     let stops: Vec<ColorStop> = parts.iter().filter_map(|p| parse_stop(p)).collect();
-    (stops.len() >= 2).then_some(Gradient { kind: GradientKind::Conic { from, x, y }, stops })
+    (stops.len() >= 2).then_some(Gradient {
+        kind: GradientKind::Conic { from, x, y },
+        stops,
+    })
 }
 
 /// Parses a `box-shadow` value into its shadows (`None` for `none` or when
 /// nothing parses). Lengths resolve against `font_size` for `em`.
 pub fn parse_shadows(tokens: &[Token], font_size: f64) -> Vec<Shadow> {
-    let ctx = LengthContext { zero_advance: 0.0,
+    let ctx = LengthContext {
+        zero_advance: 0.0,
         font_size,
         ..unit_context()
     };
@@ -477,12 +488,29 @@ mod tests {
 
     #[test]
     fn a_conic_gradient_has_a_start_angle_a_centre_and_turn_fraction_stops() {
-        let tokens = crate::tokenizer::tokenize("conic-gradient(from 90deg at 25% 75%, red 0, blue 180deg, green)");
+        let tokens = crate::tokenizer::tokenize(
+            "conic-gradient(from 90deg at 25% 75%, red 0, blue 180deg, green)",
+        );
         let g = parse_gradient(&tokens).expect("a gradient");
-        assert_eq!(g.kind, GradientKind::Conic { from: 90.0, x: 0.25, y: 0.75 });
+        assert_eq!(
+            g.kind,
+            GradientKind::Conic {
+                from: 90.0,
+                x: 0.25,
+                y: 0.75
+            }
+        );
         assert_eq!(g.stops.len(), 3);
         assert_eq!(g.stops[1].position, Some(StopPosition::Percent(50.0)));
-        let plain = parse_gradient(&crate::tokenizer::tokenize("conic-gradient(red, blue)")).unwrap();
-        assert_eq!(plain.kind, GradientKind::Conic { from: 0.0, x: 0.5, y: 0.5 });
+        let plain =
+            parse_gradient(&crate::tokenizer::tokenize("conic-gradient(red, blue)")).unwrap();
+        assert_eq!(
+            plain.kind,
+            GradientKind::Conic {
+                from: 0.0,
+                x: 0.5,
+                y: 0.5
+            }
+        );
     }
 }

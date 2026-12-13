@@ -4,9 +4,9 @@
 
 //! Realm-global records retain native ownership across script and realm entry.
 
-use std::hash::BuildHasherDefault;
 use super::host_scheduling::value_payload_bytes;
 use super::*;
+use std::hash::BuildHasherDefault;
 
 #[cfg(any(test, coverage))]
 #[path = "../../tests/fixtures/global_binding_admission.rs"]
@@ -69,7 +69,13 @@ pub(super) struct PreparedGlobalValue {
 
 pub(super) struct PreparedGlobalRecords {
     rows: Vec<GlobalRecord>,
-    globals: Option<SchedulingMapCapacity<String, GlobalBinding, BuildHasherDefault<crate::prop_map::PropHasher>>>,
+    globals: Option<
+        SchedulingMapCapacity<
+            String,
+            GlobalBinding,
+            BuildHasherDefault<crate::prop_map::PropHasher>,
+        >,
+    >,
     aliases: Option<SchedulingMapCapacity<usize, String>>,
     charge: execution_payload::ExecutionPayloadCharge,
     payload: execution_payload::ExecutionPayloadCharge,

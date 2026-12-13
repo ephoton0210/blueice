@@ -63,10 +63,19 @@ fn a_mark_is_drawn_on_its_letter_not_after_it() {
     let with_mark = ink_set("\u{628}\u{64E}", true);
     let mark: std::collections::BTreeSet<_> = with_mark.difference(&letter).copied().collect();
     assert!(mark.len() > 3, "the mark is drawn");
-    let (left, right) = (letter.iter().map(|p| p.0).min().unwrap(), letter.iter().map(|p| p.0).max().unwrap());
+    let (left, right) = (
+        letter.iter().map(|p| p.0).min().unwrap(),
+        letter.iter().map(|p| p.0).max().unwrap(),
+    );
     let top = letter.iter().map(|p| p.1).min().unwrap();
-    assert!(mark.iter().all(|p| p.0 >= left - 2 && p.0 <= right + 2), "within the letter's width: {left}..{right}");
-    assert!(mark.iter().all(|p| p.1 < top + 2), "above the body of the letter");
+    assert!(
+        mark.iter().all(|p| p.0 >= left - 2 && p.0 <= right + 2),
+        "within the letter's width: {left}..{right}"
+    );
+    assert!(
+        mark.iter().all(|p| p.1 < top + 2),
+        "above the body of the letter"
+    );
 }
 
 #[test]

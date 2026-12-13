@@ -244,7 +244,9 @@ pub(super) fn placeholder_lines(
     lines(&hint, node, width, font)
         .into_iter()
         .map(|mut line| {
-            if let FragmentKind::NativeText { text, .. } = std::mem::replace(&mut line.kind, FragmentKind::Block) {
+            if let FragmentKind::NativeText { text, .. } =
+                std::mem::replace(&mut line.kind, FragmentKind::Block)
+            {
                 line.kind = FragmentKind::Placeholder(text);
             }
             line
@@ -252,8 +254,19 @@ pub(super) fn placeholder_lines(
         .collect()
 }
 
-pub(super) fn lines(value: &ControlText, node: NodeId, width: f64, font: ControlFont) -> Vec<Fragment> {
-    let ControlFont { size: font_size, line_height, bold, italic, face } = font;
+pub(super) fn lines(
+    value: &ControlText,
+    node: NodeId,
+    width: f64,
+    font: ControlFont,
+) -> Vec<Fragment> {
+    let ControlFont {
+        size: font_size,
+        line_height,
+        bold,
+        italic,
+        face,
+    } = font;
     let font = font_size;
     let mut result = Vec::new();
     let mut text = String::new();

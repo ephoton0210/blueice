@@ -662,7 +662,8 @@ fn apply_edits_with_anchors(
     // the text of another source range, with the edits inside it applied.
     let relocating = edits.iter().any(|edit| edit.replacement.contains('\u{0}'));
     let snapshot = relocating.then(|| edits.clone());
-    let mut emitted = ProvenanceEmitter::new(source, source.len(), segment_limit, diagnostic_source_map);
+    let mut emitted =
+        ProvenanceEmitter::new(source, source.len(), segment_limit, diagnostic_source_map);
     emitted.token_anchors = token_anchors;
     emitted.token_end_anchors = token_end_anchors;
     emitted.copied_boundaries = copied_boundaries;
@@ -1040,10 +1041,11 @@ impl<'a> ProvenanceEmitter<'a> {
                         && token.kind == crate::syntax::TokenKind::Template
                         && token.start <= position
                         && position < token.end;
-                    template_character || token.start == position
-                        && token.kind != crate::syntax::TokenKind::Eof
-                        && (self.diagnostic_source_map
-                            || token_maps::mark_start(self.source, &self.tokens, token_index))
+                    template_character
+                        || token.start == position
+                            && token.kind != crate::syntax::TokenKind::Eof
+                            && (self.diagnostic_source_map
+                                || token_maps::mark_start(self.source, &self.tokens, token_index))
                 })
             {
                 self.mark(position);

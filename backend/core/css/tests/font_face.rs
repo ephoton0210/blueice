@@ -55,14 +55,21 @@ fn sources_come_in_order_with_their_formats_and_local_names() {
             ("d.eot?#iefix", None, Some("embedded-opentype")),
         ]
     );
-    assert_eq!(one("@font-face { font-family: L; src: local(\"Arial Bold\"); }").sources[0].local.as_deref(), Some("Arial Bold"));
+    assert_eq!(
+        one("@font-face { font-family: L; src: local(\"Arial Bold\"); }").sources[0]
+            .local
+            .as_deref(),
+        Some("Arial Bold")
+    );
     assert_eq!(face.family, "inter");
 }
 
 #[test]
 fn weights_styles_and_ranges() {
     let w = |decl: &str| {
-        let f = one(&format!("@font-face {{ font-family: a; src: url(x.woff2); {decl} }}"));
+        let f = one(&format!(
+            "@font-face {{ font-family: a; src: url(x.woff2); {decl} }}"
+        ));
         (f.weight_min, f.weight_max, f.italic)
     };
     assert_eq!(w(""), (400, 400, false));
@@ -75,13 +82,17 @@ fn weights_styles_and_ranges() {
 
 #[test]
 fn unicode_ranges() {
-    let f = one(
-        "@font-face { font-family: a; src: url(x.woff2); \
-         unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+2000-206F, U+4??; }",
-    );
+    let f = one("@font-face { font-family: a; src: url(x.woff2); \
+         unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+2000-206F, U+4??; }");
     assert_eq!(
         f.unicode_ranges,
-        [(0x0, 0xFF), (0x131, 0x131), (0x152, 0x153), (0x2000, 0x206F), (0x400, 0x4FF)]
+        [
+            (0x0, 0xFF),
+            (0x131, 0x131),
+            (0x152, 0x153),
+            (0x2000, 0x206F),
+            (0x400, 0x4FF)
+        ]
     );
 }
 
@@ -95,7 +106,11 @@ fn rules_without_a_family_or_a_usable_source_are_dropped_and_others_survive() {
          p { color: red }",
     );
     let names: Vec<&str> = faces.iter().map(|f| f.family.as_str()).collect();
-    assert_eq!(names, ["c", "d"], "a rule with only local() sources is kept for the engine to try");
+    assert_eq!(
+        names,
+        ["c", "d"],
+        "a rule with only local() sources is kept for the engine to try"
+    );
 }
 
 #[test]
@@ -119,7 +134,9 @@ fn the_family_list_keeps_every_name_for_fallback() {
     .rules;
     assert_eq!(
         rules[0].declarations[0].value,
-        blueice_css::Value::Keyword("helvetica neue,apercu mono pro,system-ui,sans-serif".to_string())
+        blueice_css::Value::Keyword(
+            "helvetica neue,apercu mono pro,system-ui,sans-serif".to_string()
+        )
     );
 }
 
@@ -159,7 +176,9 @@ fn descriptors_given_as_text_parse_like_those_of_a_rule() {
 #[test]
 fn the_stretch_descriptor_is_a_percentage_range_in_tenths() {
     let stretch = |decl: &str| {
-        let f = one(&format!("@font-face {{ font-family: a; src: url(a.woff2); {decl} }}"));
+        let f = one(&format!(
+            "@font-face {{ font-family: a; src: url(a.woff2); {decl} }}"
+        ));
         (f.stretch_min, f.stretch_max)
     };
     assert_eq!(stretch(""), (1000, 1000), "normal is 100%");
@@ -167,18 +186,39 @@ fn the_stretch_descriptor_is_a_percentage_range_in_tenths() {
     assert_eq!(stretch("font-stretch: 62.5%"), (625, 625));
     assert_eq!(stretch("font-stretch: condensed"), (750, 750));
     assert_eq!(stretch("font-stretch: condensed expanded"), (750, 1250));
-    assert_eq!(stretch("font-stretch: 150% 50%"), (500, 1500), "the ends are put in order");
+    assert_eq!(
+        stretch("font-stretch: 150% 50%"),
+        (500, 1500),
+        "the ends are put in order"
+    );
 }
 
 #[test]
 fn an_oblique_face_declares_the_angles_it_leans_through() {
-    let slant = |style: &str| one(&format!("@font-face{{font-family:A;src:url(a.woff2);font-style:{style}}}")).slant;
+    let slant = |style: &str| {
+        one(&format!(
+            "@font-face{{font-family:A;src:url(a.woff2);font-style:{style}}}"
+        ))
+        .slant
+    };
     assert_eq!(slant("oblique 5deg 15deg"), Some((50, 150)));
-    assert_eq!(slant("oblique 10deg"), Some((100, 100)), "one angle is both ends");
+    assert_eq!(
+        slant("oblique 10deg"),
+        Some((100, 100)),
+        "one angle is both ends"
+    );
     assert_eq!(slant("oblique"), Some((140, 140)), "no angle is 14 degrees");
     assert_eq!(slant("oblique -10deg 20deg"), Some((-100, 200)));
-    assert_eq!(slant("oblique 15deg 5deg"), Some((50, 150)), "the ends in either order");
-    assert_eq!(slant("oblique 500deg"), Some((900, 900)), "clamped to the 90 degrees the spec allows");
+    assert_eq!(
+        slant("oblique 15deg 5deg"),
+        Some((50, 150)),
+        "the ends in either order"
+    );
+    assert_eq!(
+        slant("oblique 500deg"),
+        Some((900, 900)),
+        "clamped to the 90 degrees the spec allows"
+    );
     assert_eq!(slant("italic"), None);
     assert_eq!(slant("normal"), None);
     assert!(one("@font-face{font-family:A;src:url(a.woff2);font-style:oblique 5deg 15deg}").italic);

@@ -228,7 +228,11 @@ mod tests {
             );
             let picture = find_by_id(&doc, &fragment, "b").expect("the picture is laid out");
             assert_eq!((picture.width, picture.height), (50.0, 20.0), "{tag}");
-            assert!(picture.children.is_empty(), "{tag}: {:?}", picture.children.len());
+            assert!(
+                picture.children.is_empty(),
+                "{tag}: {:?}",
+                picture.children.len()
+            );
         }
     }
 
@@ -258,7 +262,10 @@ mod tests {
         let child = "<div id=b style='height:100%'></div>";
         for (label, parent) in [
             ("inset 0", "position:absolute;top:0;right:0;bottom:0;left:0"),
-            ("top and bottom", "position:absolute;top:10px;bottom:30px;left:0;width:100px"),
+            (
+                "top and bottom",
+                "position:absolute;top:10px;bottom:30px;left:0;width:100px",
+            ),
         ] {
             let html = format!(
                 "<body style='margin:0'><div style='position:relative;height:200px'>\
@@ -343,7 +350,10 @@ mod tests {
             ("spread", "justify-content:space-between"),
             ("space around", "justify-content:space-around"),
             ("space evenly", "justify-content:space-evenly"),
-            ("centred, items centred", "justify-content:center;align-items:center"),
+            (
+                "centred, items centred",
+                "justify-content:center;align-items:center",
+            ),
         ] {
             let html = format!(
                 "<body style='margin:0'><div style='display:flex;justify-content:flex-end;width:1000px'>\
@@ -370,7 +380,10 @@ mod tests {
                  <span style='display:block;width:30px'>a</span><span style='display:block;width:70px'>b</span></a></div></body>",
             "b",
         );
-        assert!((column - 70.0).abs() < 1.0, "the widest item is 70, got {column}");
+        assert!(
+            (column - 70.0).abs() < 1.0,
+            "the widest item is 70, got {column}"
+        );
     }
 
     #[test]
@@ -378,7 +391,8 @@ mod tests {
         // A button with a background layer pinned over it (`position:absolute; inset:-1px`, as
         // utility CSS builds them) is as wide as its label, wherever it sits. Measured for its
         // preferred width at a stand-in "unlimited" size, the layer must not stretch it.
-        let layer = "<span style='position:absolute;top:-1px;left:-1px;right:-1px;bottom:-1px'></span>";
+        let layer =
+            "<span style='position:absolute;top:-1px;left:-1px;right:-1px;bottom:-1px'></span>";
         let cases = [
             (
                 "a flex item that does not shrink",
@@ -418,7 +432,10 @@ mod tests {
         for (label, fixed_style) in [
             ("sized", "position:fixed;top:10px;width:306px"),
             ("shrink-wrapped", "position:fixed;top:10px"),
-            ("pinned right", "position:fixed;top:10px;right:20px;width:306px"),
+            (
+                "pinned right",
+                "position:fixed;top:10px;right:20px;width:306px",
+            ),
         ] {
             let html = format!(
                 "<body style='margin:0'><div style='position:relative;width:1200px'>\
@@ -447,7 +464,10 @@ mod tests {
                 fixed.width,
                 fixed.height
             );
-            assert_eq!(fixed.y, 10.0, "{label}: placed against the viewport, not the column");
+            assert_eq!(
+                fixed.y, 10.0,
+                "{label}: placed against the viewport, not the column"
+            );
         }
     }
 
