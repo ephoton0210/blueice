@@ -660,7 +660,10 @@ fn exported_class_publication_stays_unmapped_through_module_wrappers() {
         let positions = map
             .original_positions_at_exact(&artifact.javascript, &queries, 100_000, 16_000_000)
             .unwrap();
-        assert_eq!(positions[0], None);
+        assert_eq!(
+            positions[0], None,
+            "generated class export in {module_kind:?}"
+        );
         let original = positions[1].expect("authored class body");
         assert_eq!(
             (original.line, original.column_utf16),
