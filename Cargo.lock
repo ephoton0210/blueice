@@ -311,6 +311,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "blueice-automation"
+version = "0.1.0"
+dependencies = [
+ "blueice-ipc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "blueice-bluejs"
 version = "0.1.0"
 dependencies = [
@@ -409,6 +418,7 @@ dependencies = [
 name = "blueice-engine"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "blueice-ai-assistant",
  "blueice-ai-gatekeeper",
  "blueice-assistant-settings",

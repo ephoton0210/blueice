@@ -375,8 +375,8 @@ impl<S: Read + Write> CoreConnection<S> {
     /// cannot use it because its HTTP(S) completion may arrive after an
     /// immediately-pipelined representation of the old page. Each outgoing
     /// message gets its own request_id, and replies for other ids are
-    /// skipped rather than consumed, as required on the launcher's shared
-    /// broadcast connection.
+    /// skipped on the shared broadcast connection. Frame broadcasts
+    /// still refresh the corresponding tab cache.
     fn send_and_drain(
         &mut self,
         tab_id: Option<u64>,
@@ -395,10 +395,12 @@ impl<S: Read + Write> CoreConnection<S> {
         loop {
             let (frame_tab_id, request_id, message) =
                 blueice_ipc::read_server_message_with_ids(&mut self.stream)?;
-            if request_id != Some(action_id) && request_id != Some(representation_id) {
-                continue;
-            }
+            let belongs = request_id == Some(action_id) || request_id == Some(representation_id);
             match message {
+                ServerMessage::FrameReady { shm_path, width, height, generation } => {
+                    self.record_frame(frame_tab_id, FrameInfo { shm_path, width, height, generation }, belongs);
+                }
+                _ if !belongs => {}
                 ServerMessage::Representation(snapshot) => return Ok(ToolOutcome { error, snapshot }),
                 ServerMessage::Error { message } => error = Some(message),
                 // `phase-7-local-ai/PLAN.md`'s gatekeeper blocked this
@@ -410,9 +412,6 @@ impl<S: Read + Write> CoreConnection<S> {
                 // result is Phase 12's own future adapter work, not
                 // this slice's.
                 ServerMessage::GatekeeperBlocked { reason, category, url } => error = Some(format!("blocked by the gatekeeper ({category}) for {url}: {reason}")),
-                ServerMessage::FrameReady { shm_path, width, height, generation } => {
-                    self.record_frame(frame_tab_id, FrameInfo { shm_path, width, height, generation }, true);
-                }
                 ServerMessage::Navigated { .. }
                 | ServerMessage::Dom(_)
                 | ServerMessage::BlueTsScriptReports(_)
@@ -922,11 +921,7 @@ impl<S: Read + Write> CoreConnection<S> {
         loop {
             let (frame_tab_id, reply_id, message) =
                 blueice_ipc::read_server_message_with_ids(&mut self.stream)?;
-            if reply_id != Some(request_id) {
-                continue;
-            }
             match message {
-                ServerMessage::Representation(snapshot) => return Ok(snapshot),
                 ServerMessage::FrameReady {
                     shm_path,
                     width,
@@ -941,9 +936,11 @@ impl<S: Read + Write> CoreConnection<S> {
                             height,
                             generation,
                         },
-                        true,
+                        reply_id == Some(request_id),
                     );
                 }
+                _ if reply_id != Some(request_id) => {}
+                ServerMessage::Representation(snapshot) => return Ok(snapshot),
                 ServerMessage::Error { .. }
                 | ServerMessage::GatekeeperBlocked { .. }
                 | ServerMessage::Navigated { .. }
@@ -1009,11 +1006,7 @@ impl<S: Read + Write> CoreConnection<S> {
         loop {
             let (frame_tab_id, reply_id, message) =
                 blueice_ipc::read_server_message_with_ids(&mut self.stream)?;
-            if reply_id != Some(request_id) {
-                continue;
-            }
             match message {
-                ServerMessage::Dom(dump) => return Ok(dump),
                 ServerMessage::FrameReady {
                     shm_path,
                     width,
@@ -1028,9 +1021,11 @@ impl<S: Read + Write> CoreConnection<S> {
                             height,
                             generation,
                         },
-                        true,
+                        reply_id == Some(request_id),
                     );
                 }
+                _ if reply_id != Some(request_id) => {}
+                ServerMessage::Dom(dump) => return Ok(dump),
                 ServerMessage::Error { .. }
                 | ServerMessage::GatekeeperBlocked { .. }
                 | ServerMessage::Navigated { .. }

@@ -73,6 +73,28 @@ impl TabManager {
         self.next_window_id = next;
         Ok(id)
     }
+    pub(crate) fn open_automation_tab(
+        &mut self,
+        context: BrowserContextId,
+    ) -> Result<TabId, String> {
+        let existing_window = self.context_windows(context).next();
+        let window = match existing_window {
+            Some(window) => window,
+            None => {
+                let viewport = self
+                    .window_viewport(WindowId::from_u64(1))
+                    .ok_or("The default browser window is unavailable")?;
+                let window = self.create_window_in_context(context, viewport)?;
+                self.windows
+                    .get_mut(&window)
+                    .expect("just-created window")
+                    .native = false;
+                window
+            }
+        };
+        self.open_tab_in_window(window)
+    }
+
     pub fn configure_window_viewport(
         &mut self,
         id: WindowId,

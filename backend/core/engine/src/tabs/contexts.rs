@@ -95,6 +95,17 @@ impl TabManager {
         self.next_context_id = next;
         Ok(id)
     }
+    pub(crate) fn create_automation_context(&mut self) -> Result<BrowserContextId, String> {
+        let stem = format!("Automation {}", self.next_context_id);
+        let mut name = stem.clone();
+        let mut suffix = 2;
+        while self.validate_context_name(name.clone(), None).is_err() {
+            name = format!("{stem} ({suffix})");
+            suffix += 1;
+        }
+        self.create_context(name)
+    }
+
     pub fn rename_context(&mut self, id: BrowserContextId, name: String) -> Result<(), String> {
         if !self.contexts.contains_key(&id) {
             return Err("Unknown browser context".into());

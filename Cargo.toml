@@ -4,6 +4,7 @@ members = [
     "backend/ai-assistant",
     "backend/ai-gatekeeper",
     "backend/assistant-settings",
+    "backend/automation",
     "backend/bluejs",
     "backend/ecma402",
     "backend/bluets",

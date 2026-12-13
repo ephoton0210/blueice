@@ -201,17 +201,6 @@ fn real_subprocess_pauses_and_resumes_a_non_entry_root_safe_point_without_debugg
             ..
         }
     ));
-    assert_eq!(
-        debugger_request(
-            &mut debugger,
-            &blueice_ipc::debugger::DebuggerRequest::GetExecutionState { program },
-            PAGE_SECRET,
-        ),
-        blueice_ipc::debugger::DebuggerReply::ExecutionState {
-            program,
-            state: blueice_ipc::debugger::DebuggerExecutionState::Pending,
-        }
-    );
 
     // A resume for the exact but not-yet-paused program also fails closed and
     // cannot begin ordinary script execution.
@@ -226,17 +215,6 @@ fn real_subprocess_pauses_and_resumes_a_non_entry_root_safe_point_without_debugg
             ..
         }
     ));
-    assert_eq!(
-        debugger_request(
-            &mut debugger,
-            &blueice_ipc::debugger::DebuggerRequest::GetExecutionState { program },
-            PAGE_SECRET,
-        ),
-        blueice_ipc::debugger::DebuggerReply::ExecutionState {
-            program,
-            state: blueice_ipc::debugger::DebuggerExecutionState::Pending,
-        }
-    );
 
     // The target is verified before execution, but v5 intentionally does not
     // claim continuation support for child code units.

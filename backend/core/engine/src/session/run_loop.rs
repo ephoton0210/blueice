@@ -2262,6 +2262,10 @@ pub(super) fn run_session_with_script_runtime<S: Read + Write + ReadTimeout>(
         if let Some(script_requests) = requests.script {
             script_requests.dispatch_pending(tabs);
         }
+        if let Some(automation) = requests.automation.as_mut() {
+            automation.state.observe_generation(*generation);
+            automation.receiver.dispatch_pending(tabs, automation.state);
+        }
         if let Some(debugger_requests) = requests.debugger {
             let debugger_executor = page_script_runtime.javascript_executor.as_deref_mut();
             debugger_requests.dispatch_pending(tabs, debugger_executor);

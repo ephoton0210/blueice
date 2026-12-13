@@ -414,3 +414,32 @@ fn representation_ignores_a_mismatched_id_and_an_unrelated_reply() {
     let snap = conn.representation(None).unwrap();
     assert_eq!(snap.generation, 2);
 }
+
+#[test]
+fn representation_caches_a_late_frame_without_making_its_tab_the_default() {
+    let (client, server) = UnixStream::pair().unwrap();
+    fake_core(
+        server,
+        vec![Box::new(|msg, stream| {
+            assert!(matches!(msg, ClientMessage::GetRepresentation));
+            blueice_ipc::write_server_message_with_ids(
+                stream,
+                Some(2),
+                Some(99),
+                &ServerMessage::FrameReady {
+                    shm_path: "/tmp/late-representation".into(),
+                    width: 4,
+                    height: 4,
+                    generation: 7,
+                },
+            )
+            .unwrap();
+            reply(stream, &ServerMessage::Representation(sample_snapshot(7)));
+        })],
+    );
+
+    let mut connection = CoreConnection::new(client);
+    assert_eq!(connection.representation(None).unwrap().generation, 7);
+    assert_eq!(connection.last_frame(Some(2)).unwrap().generation, 7);
+    assert!(connection.last_frame(None).is_none());
+}

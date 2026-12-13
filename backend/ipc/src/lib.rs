@@ -39,6 +39,7 @@ pub mod ai;
 pub mod assistant;
 pub mod assistant_page;
 pub mod browser_contexts;
+pub mod automation;
 pub mod compiler;
 pub mod compiler_catalog;
 pub mod compiler_output;
