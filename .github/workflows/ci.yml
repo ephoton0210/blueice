@@ -117,13 +117,13 @@ jobs:
           - { label: "openSUSE Tumbleweed arm64", os: ubuntu-24.04-arm, family: suse, container: "registry.opensuse.org/opensuse/tumbleweed:latest" }
     steps:
       # The distro images are minimal: install what `actions/checkout`, the
-      # Rust toolchain (linker, `ring`'s C build), `setup-node`, the CLDR
+      # Rust toolchain, native OpenSSL transports, `setup-node`, the CLDR
       # `cmp` check, the WPT `git clone` and `rust-cache` need. Must run
       # before checkout so `git` exists for it.
       - name: Install RHEL prerequisites
         if: matrix.family == 'rhel'
         run: |
-          dnf install -y git gcc gcc-c++ make tar gzip xz zstd diffutils tzdata findutils
+          dnf install -y git gcc gcc-c++ make tar gzip xz zstd diffutils tzdata findutils openssl-devel
           command -v curl >/dev/null || dnf install -y curl
       - name: Install SUSE prerequisites
         if: matrix.family == 'suse'
@@ -133,7 +133,7 @@ jobs:
           if [ -f /etc/zypp/repos.d/repo-openh264.repo ]; then
             zypper --non-interactive modifyrepo --disable repo-openh264
           fi
-          zypper --non-interactive install --no-recommends git-core gcc gcc-c++ make tar gzip xz zstd diffutils timezone findutils curl
+          zypper --non-interactive install --no-recommends git-core gcc gcc-c++ make tar gzip xz zstd diffutils timezone findutils curl libopenssl-devel
           # These images declare no PATH of their own, so the first entry a
           # later step adds to GITHUB_PATH (rustup's) would become the whole
           # PATH and `bash` would no longer resolve. Pin the default one.
