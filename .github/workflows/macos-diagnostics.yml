@@ -17,6 +17,7 @@ on:
           - workspace
           - navigation-stages
           - workspace-stages
+          - root-continuation
 
 permissions:
   contents: read
@@ -45,21 +46,29 @@ jobs:
       - name: Verify formatting
         run: cargo fmt --all -- --check
       - name: Build launcher prerequisites
-        if: inputs.check == 'navigation' || inputs.check == 'navigation-stages'
+        if: inputs.check == 'navigation' || inputs.check == 'navigation-stages' || inputs.check == 'root-continuation'
         run: cargo build --locked -p blueice-launcher --bins
-      - name: Repeat the core navigation regression
-        if: inputs.check == 'navigation'
+      - name: Repeat the selected core regression
+        if: inputs.check == 'navigation' || inputs.check == 'root-continuation'
         shell: bash
+        env:
+          DIAGNOSTIC: ${{ inputs.check }}
         run: |
           set -euo pipefail
+          case "$DIAGNOSTIC" in
+            navigation)
+              test_name=core_session::real_script_socket_denials_preserve_each_live_dom_across_tabs_navigation_and_core_replacement
+              ;;
+            root-continuation)
+              test_name=root_control::real_subprocess_pauses_and_resumes_a_non_entry_root_safe_point_without_debugger_leaks
+              ;;
+          esac
           for attempt in $(seq 1 25); do
-            echo "Navigation diagnostic attempt $attempt"
-            cargo test --locked -p blueice-engine --test core_binary \
-              core_session::real_script_socket_denials_preserve_each_live_dom_across_tabs_navigation_and_core_replacement \
-              -- --exact --nocapture
+            echo "$DIAGNOSTIC attempt $attempt"
+            cargo test --locked -p blueice-engine --test core_binary "$test_name" -- --exact --nocapture
           done
       - name: Run the core subprocess suite
-        if: inputs.check == 'navigation'
+        if: inputs.check == 'navigation' || inputs.check == 'root-continuation'
         run: cargo test --locked -p blueice-engine --test core_binary -- --nocapture
       - name: Checkout pinned Test262 corpus
         if: startsWith(inputs.check, 'workspace')
