@@ -460,7 +460,7 @@ jobs:
       - name: Install Chrome for Testing
         run: npm exec --prefix differential-testing puppeteer browsers install chrome
       - name: Build BlueIce subprocesses
-        run: cargo build --workspace --all-targets
+        run: cargo build --locked --workspace --bins
       - name: Check harness helpers
         working-directory: differential-testing
         run: npm test

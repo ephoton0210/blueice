@@ -823,7 +823,7 @@ impl BlueJsChildHost {
                 PreparedScript::BlueTsEmittedClassic {
                     ordinal,
                     program,
-                    mut bound,
+                    bound,
                 } => {
                     let outcome = execute_emitted_classic(
                         &mut self.runtime,
@@ -1167,7 +1167,7 @@ impl BlueJsChildHost {
                 PreparedScript::BlueTsEmittedClassic {
                     ordinal,
                     program,
-                    bound,
+                    mut bound,
                 } => {
                     let Some(document) = self.documents.get(&tab_id) else {
                         return self.fail_debugger_execution_document(tab_id);
