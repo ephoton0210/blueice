@@ -282,11 +282,6 @@ pub(super) fn wrap(
         }
         if depth == 0 && token.is("class") && !targets::es5::class_is_expression(&tokens, index) {
             if let Some(name) = tokens.get(index + 1) {
-                let open = (index + 2..tokens.len())
-                    .find(|index| tokens[*index].is("{"))
-                    .ok_or_else(|| unsupported(module, "System class body is missing"))?;
-                let end = closing(&tokens, open)
-                    .ok_or_else(|| unsupported(module, "System class body is unbalanced"))?;
                 variables.insert(name.text.clone());
                 edits.push(TextEdit {
                     start: token.start,

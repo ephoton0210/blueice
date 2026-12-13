@@ -104,6 +104,7 @@ mod tests {
                 BTreeMap::new(),
                 BTreeMap::new(),
                 None,
+                false,
             );
             let owned = crate::parser::parse_emitted_module(
                 &original.id,
