@@ -31,9 +31,6 @@ fn content_stage_rejection_blocks_navigation_and_leaves_the_page_unchanged() {
                         category: "prompt-injection".to_string(),
                     }
                 }
-                blueice_ipc::gatekeeper::GatekeeperRequest::CheckDownload { .. } => {
-                    panic!("navigation must not send a download review")
-                }
             };
             let _ = blueice_ipc::gatekeeper::write_gatekeeper_reply(&mut stream, &reply);
         }

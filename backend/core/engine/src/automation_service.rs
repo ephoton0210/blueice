@@ -28,7 +28,8 @@ use crate::{Page, TabId, TabManager};
 use base64::Engine as _;
 use blueice_dom::NodeId;
 use blueice_ipc::automation::{
-    AutomationError, AutomationReply, AutomationRequest, Capability, ControllerLease,
+    AutomationError, AutomationReply, AutomationRequest, BrowserContextId, Capability,
+    ControllerLease,
 };
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -288,14 +289,15 @@ pub fn handle_automation_request(
         }
         AutomationRequest::CreateContext => {
             require_controller(state, connection, Capability::Lifecycle, || {
-                AutomationReply::ContextCreated {
-                    context_id: tabs.create_context(),
+                match tabs.create_automation_context() {
+                    Ok(id) => AutomationReply::ContextCreated { context_id: BrowserContextId(id.as_u64()) },
+                    Err(detail) => AutomationReply::Error(AutomationError::Unsupported { detail }),
                 }
             })
         }
         AutomationRequest::CloseContext { context_id } => {
             require_controller(state, connection, Capability::Lifecycle, || {
-                if tabs.close_context(context_id) {
+                if tabs.close_context(crate::BrowserContextId::from_u64(context_id.0)).is_ok() {
                     AutomationReply::ContextClosed { context_id }
                 } else {
                     AutomationReply::Error(AutomationError::NoSuchTarget)
@@ -304,11 +306,15 @@ pub fn handle_automation_request(
         }
         AutomationRequest::OpenTab { context_id } => {
             require_controller(state, connection, Capability::Lifecycle, || {
-                match tabs.open_tab_in_context(context_id) {
-                    Some(tab_id) => AutomationReply::TabOpened {
+                let id = crate::BrowserContextId::from_u64(context_id.0);
+                if tabs.context(id).is_none() {
+                    return AutomationReply::Error(AutomationError::NoSuchTarget);
+                }
+                match tabs.open_automation_tab(id) {
+                    Ok(tab_id) => AutomationReply::TabOpened {
                         tab_id: tab_id.as_u64(),
                     },
-                    None => AutomationReply::Error(AutomationError::NoSuchTarget),
+                    Err(detail) => AutomationReply::Error(AutomationError::Unsupported { detail }),
                 }
             })
         }
@@ -451,7 +457,6 @@ fn resolve_locator(page: &Page, css_selector: &str) -> Result<Vec<u64>, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::BrowserContextId;
 
     fn loaded_tabs() -> (TabManager, TabId) {
         let mut tabs = TabManager::new(320.0, 200.0);
@@ -951,7 +956,15 @@ mod tests {
         ) else {
             panic!("expected ContextCreated")
         };
-        let new_tab = tabs.open_tab_in_context(context_id).unwrap();
+        let AutomationReply::TabOpened { tab_id } = handle_automation_request(
+            &mut tabs,
+            &mut state,
+            connection,
+            AutomationRequest::OpenTab { context_id },
+        ) else {
+            panic!("expected TabOpened")
+        };
+        let new_tab = TabId::from_u64(tab_id);
         assert_eq!(
             handle_automation_request(
                 &mut tabs,
@@ -985,7 +998,7 @@ mod tests {
         let mut state = AutomationServiceState::default();
         let connection = AutomationConnectionId(1);
 
-        let context_id = tabs.default_context();
+        let context_id = BrowserContextId(1);
         assert_eq!(
             handle_automation_request(
                 &mut tabs,
@@ -1016,7 +1029,11 @@ mod tests {
         ) else {
             panic!("expected TabOpened")
         };
-        assert_eq!(tabs.context_of(TabId::from_u64(tab_id)), Some(context_id));
+        assert_eq!(
+            tabs.tab_context(TabId::from_u64(tab_id))
+                .map(crate::BrowserContextId::as_u64),
+            Some(context_id.0)
+        );
     }
 
     #[test]
