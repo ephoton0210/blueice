@@ -151,7 +151,7 @@ fn lighting(machine: &Machine<'_>) -> [[f32; 4]; 2] {
             *total += color * (diffuse + 0.5 * specular);
         }
     }
-    let fog = 1.0 - (-0.05 * 0.05 * dot(p, p) * 1.442695).exp2();
+    let fog = 1.0 - (-0.05 * 0.05 * dot(p, p) * std::f32::consts::LOG2_E).exp2();
     let amount = fog.clamp(0.0, 1.0);
     let [r, g, b] = std::array::from_fn(|lane| {
         let color = base[lane] * lit[lane] * (1.0 - amount) + [0.7, 0.8, 0.9][lane] * amount;
