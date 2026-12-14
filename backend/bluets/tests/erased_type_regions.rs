@@ -299,7 +299,15 @@ fn call_argument_outputs_match_the_complete_native_contract() {
     let root = std::env::var_os("BLUEICE_ERASED_TYPE_REGIONS_OUTPUT")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| {
-            std::env::temp_dir().join(format!("bluets-erased-regions-{}", std::process::id()))
+            let temporary = std::env::temp_dir();
+            // The native CLI does not accept symlink components in its owner
+            // state path. Resolve the system temp alias before creating it.
+            let temporary = if cfg!(unix) {
+                temporary.canonicalize().unwrap()
+            } else {
+                temporary
+            };
+            temporary.join(format!("bluets-erased-regions-{}", std::process::id()))
         });
     for surface in ["legacy", "native"] {
         let mut command = Command::new("node");
