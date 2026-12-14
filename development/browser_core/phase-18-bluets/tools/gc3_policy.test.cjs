@@ -4,7 +4,7 @@
 
 const test = require('node:test'), assert = require('node:assert/strict');
 const {ownerDenial, verify} = require('./gc3_policy.cjs');
-const {executionError, executionScript} = require('./gc3_protocol.cjs');
+const {executionError, executionScript, redactCaptureRoot} = require('./gc3_protocol.cjs');
 const native = require('../../../../backend/bluets/tests/fixtures/gc3_compositions/reference.json');
 
 test('physical framing equals every frozen Native execution command', () => {
@@ -25,6 +25,24 @@ test('capture root aliases preserve the exact framed execution error', () => {
     assert.equal(executionError(JSON.stringify(record) + '\n', ['/tmp/native-capture', root]), expected);
   }
   assert.equal(executionError('unframed stderr\n', ['/tmp/native-capture']), 'unframed stderr\n');
+});
+
+test('Windows verbatim fixture paths retain the full Native diagnostic', () => {
+  const row = native.cases.find(value => value.id ===
+    'jsx-provider-missing-runtime-declarations/missing-runtime-declarations-prod-node16-cjs');
+  const expected = row.diagnostics.find(value => value.message.includes('<root>/')).message;
+  const unrelated = String.raw`\\?\D:\another-fixture\file.cjs`;
+  for (const [root, verbatim] of [
+    [String.raw`D:\a\_temp\gc3-capture`, String.raw`\\?\D:\a\_temp\gc3-capture`],
+    [String.raw`\\server\share\gc3-capture`, String.raw`\\?\UNC\server\share\gc3-capture`],
+  ]) {
+    for (const separator of ['\\', '/']) {
+      const message = expected.replace(/<root>\/[^']+/g, file =>
+        file.replace('<root>', verbatim).replaceAll('/', separator));
+      assert.equal(redactCaptureRoot(message, [root]), expected);
+    }
+    assert.equal(redactCaptureRoot(unrelated, [root]), unrelated);
+  }
 });
 
 test('owner denial cannot be satisfied by a generic compiler rejection', () => {

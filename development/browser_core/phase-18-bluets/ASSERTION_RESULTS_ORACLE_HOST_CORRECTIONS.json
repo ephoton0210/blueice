@@ -47,12 +47,12 @@
     {
       "tool": "gc3_policy.test.cjs",
       "beforeSha256": "ac6ae96d3c894ccb07f81f8304483671582057e3f6e8eae659125f7797816473",
-      "afterSha256": "d76447794baf12c3d378e0f8bfbd1ac5c92e251011c2389a6a2737614c97ad22"
+      "afterSha256": "3329825afb89bec94f44d17f62a481c105c691b78e37a78af943fa7157123727"
     },
     {
       "tool": "gc3_protocol.cjs",
       "beforeSha256": "a495edbe02d6ae5a918540ce3aa534fdc60d14d222d0b292df1e7d5c90922cac",
-      "afterSha256": "59d8d89a4fe2b0da47b0f8bdd8a08ea2a41017bace810b26c3b80d15607d0bef"
+      "afterSha256": "e60b9bd165c7a973f575289e0341263607eb8b14c2970097d078c3cf4bd414be"
     },
     {
       "tool": "ge2_observations.cjs",
