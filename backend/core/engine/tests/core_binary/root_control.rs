@@ -606,22 +606,6 @@ fn real_subprocess_routes_the_bounded_oop_root_safe_point_lifecycle() {
 
     let mut frontend = connect_with_retry(&socket_path, Duration::from_secs(5)).unwrap();
     blueice_ipc::client_handshake(&mut frontend).unwrap();
-    blueice_ipc::write_client_message(
-        &mut frontend,
-        &blueice_ipc::ClientMessage::Navigate {
-            url: format!("http://{addr}"),
-        },
-    )
-    .unwrap();
-    assert!(matches!(
-        blueice_ipc::read_server_message(&mut frontend).unwrap(),
-        blueice_ipc::ServerMessage::Navigated { .. }
-    ));
-    assert!(matches!(
-        blueice_ipc::read_server_message(&mut frontend).unwrap(),
-        blueice_ipc::ServerMessage::FrameReady { generation: 1, .. }
-    ));
-
     let mut debugger = connect_with_retry(&debugger_socket_path, Duration::from_secs(5)).unwrap();
     assert_eq!(
         debugger_request(
@@ -641,6 +625,31 @@ fn real_subprocess_routes_the_bounded_oop_root_safe_point_lifecycle() {
                 blueice_ipc::debugger::DebuggerMetadataCapabilityManifest::empty(),
         }
     );
+    // Hold the program pending while the debugger discovers its root safe points.
+    assert_eq!(
+        debugger_request(
+            &mut debugger,
+            &blueice_ipc::debugger::DebuggerRequest::HoldNextDocument { tab_id: 1 },
+            PAGE_SECRET,
+        ),
+        blueice_ipc::debugger::DebuggerReply::NextDocumentHoldAcquired { tab_id: 1 }
+    );
+    blueice_ipc::write_client_message(
+        &mut frontend,
+        &blueice_ipc::ClientMessage::Navigate {
+            url: format!("http://{addr}"),
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        blueice_ipc::read_server_message(&mut frontend).unwrap(),
+        blueice_ipc::ServerMessage::Navigated { .. }
+    ));
+    assert!(matches!(
+        blueice_ipc::read_server_message(&mut frontend).unwrap(),
+        blueice_ipc::ServerMessage::FrameReady { generation: 1, .. }
+    ));
+
     let realm = match debugger_request(
         &mut debugger,
         &blueice_ipc::debugger::DebuggerRequest::ListPageRealms,

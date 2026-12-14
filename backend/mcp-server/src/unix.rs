@@ -289,6 +289,13 @@ impl<S: Read + Write> CoreConnection<S> {
         tab_id: Option<u64>,
         message: ClientMessage,
     ) -> io::Result<ToolOutcome> {
+        let is_click = matches!(
+            &message,
+            ClientMessage::ActOn {
+                action: NodeAction::Click,
+                ..
+            }
+        );
         let action_id = self.next_request_id();
         blueice_ipc::write_client_message_with_ids(
             &mut self.stream,
@@ -297,10 +304,9 @@ impl<S: Read + Write> CoreConnection<S> {
             &message,
         )?;
 
-        // `session.rs` writes Navigated followed by FrameReady for a
-        // successful navigation. Wait for both before requesting the
-        // representation: doing it sooner can race the background
-        // gatekeeper/fetch and describe the preceding page instead.
+        // A successful navigation emits Navigated and then a frame. A click
+        // can also complete without navigating, with a frame if it repainted
+        // or a snapshot if the action had no effect.
         let mut error = None;
         let mut navigated = false;
         loop {
@@ -352,9 +358,15 @@ impl<S: Read + Write> CoreConnection<S> {
                         },
                         true,
                     );
-                    if navigated {
+                    if navigated || is_click {
                         break;
                     }
+                }
+                ServerMessage::Representation(snapshot) if is_click => {
+                    return Ok(ToolOutcome {
+                        error: None,
+                        snapshot,
+                    });
                 }
                 ServerMessage::Representation(_)
                 | ServerMessage::Dom(_)
@@ -565,22 +577,13 @@ impl<S: Read + Write> CoreConnection<S> {
         action: NodeAction,
         tab_id: Option<u64>,
     ) -> io::Result<ToolOutcome> {
-        // A linked click begins an asynchronous navigation.  Unlike focus
-        // and other immediate actions, it cannot pipeline a representation:
-        // that representation could describe the preceding page. Identify a
-        // current link first, then use the same completion barrier as
-        // `navigate`. An absent/stale/non-link ID keeps the old no-reply
-        // behavior and uses the ordinary pipelined representation instead.
-        if matches!(&action, NodeAction::Click)
-            && self
-                .representation(tab_id)?
-                .nodes
-                .iter()
-                .any(|node| node.id == id && node.role == blueice_ipc::Role::Link)
-        {
-            return self.send_navigation_and_wait(tab_id, ClientMessage::ActOn { id, action });
+        let is_click = matches!(&action, NodeAction::Click);
+        let message = ClientMessage::ActOn { id, action };
+        if is_click {
+            self.send_navigation_and_wait(tab_id, message)
+        } else {
+            self.send_and_drain(tab_id, &message)
         }
-        self.send_and_drain(tab_id, &ClientMessage::ActOn { id, action })
     }
 
     pub fn highlight(&mut self, id: Option<u64>, tab_id: Option<u64>) -> io::Result<ToolOutcome> {
@@ -621,8 +624,8 @@ impl<S: Read + Write> CoreConnection<S> {
                 }
                 _ if reply_id != Some(request_id) => {}
                 ServerMessage::Representation(snapshot) => return Ok(snapshot),
-                ServerMessage::Error { .. }
-                | ServerMessage::GatekeeperBlocked { .. }
+                ServerMessage::Error { message } => return Err(io::Error::other(message)),
+                ServerMessage::GatekeeperBlocked { .. }
                 | ServerMessage::Navigated { .. }
                 | ServerMessage::Dom(_)
                 | ServerMessage::BlueTsScriptReports(_)

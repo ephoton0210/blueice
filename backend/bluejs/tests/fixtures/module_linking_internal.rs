@@ -905,10 +905,14 @@ fn await_registration_refusals_do_not_publish_orphan_frames_or_consume_serials()
     for asynchronous in [false, true] {
         for exhaust_serial in [false, true] {
             let mut vm = Vm::default();
+            // Keep the pending Promise reachable while inspecting its registration.
+            let setup =
+                crate::parse("globalThis.pendingAwaitInput = new Promise(() => {});").unwrap();
+            vm.execute_script(&crate::compile(&setup).unwrap()).unwrap();
             if asynchronous {
                 vm.execute_script(
                     &crate::compile(
-                        &crate::parse("(async () => {await new Promise(() => {}); return 42;})()")
+                        &crate::parse("(async () => {await pendingAwaitInput; return 42;})()")
                             .unwrap(),
                     )
                     .unwrap(),
@@ -920,7 +924,7 @@ fn await_registration_refusals_do_not_publish_orphan_frames_or_consume_serials()
                     entry,
                     &HashMap::from([(
                         entry.to_string(),
-                        compiled_module("await new Promise(() => {}); export const answer = 42;"),
+                        compiled_module("await pendingAwaitInput; export const answer = 42;"),
                     )]),
                 )
                 .unwrap();
