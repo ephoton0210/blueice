@@ -215,6 +215,11 @@
       "afterSha256": "8e76f50d810fb29da8f5fc6df3e4e3087505e2a4451f17467b29867d476d3d49"
     },
     {
+      "tool": "verify_ge5_async_generator_g2_capture.cjs",
+      "beforeSha256": "468a5fd62e5d5e212eee7d4bb01aabb17d42b6d2cf0b6c6098c4da4ebb6ded89",
+      "afterSha256": "885922098b2cd3a24b2507d48ca704d3620bbf748d09a6b5ded9be6a56211a61"
+    },
+    {
       "tool": "verify_ge5_async_roles.cjs",
       "beforeSha256": "8fee5a036f6ab83b69d0932e48825c30669e99977e5a2f202d4ec89e86dc9e05",
       "afterSha256": "9b38045c349eb755eb05a8da6e9e52911a13fa534b3f0f3738dff8bbacbc2008"
