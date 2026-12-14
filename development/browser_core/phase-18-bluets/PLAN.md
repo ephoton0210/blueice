@@ -11132,6 +11132,15 @@ run id/commit hash remain K.13.2.
 
 ### K.13.2 Hosted CI confirmation (2026-10-16)
 
+The main CI workflow splits the pinned Windows oracles into the core,
+checker, project, GE2, three GE5, remaining integration, and unit jobs.
+The superseded Windows x86_64 run `49189455669` recorded 270 minutes of
+completed integration tests in the old `other` job before cancellation.
+The shard coverage test compares the complete set of integration targets
+against the existing Oracle Windows plan. The unit job runs ignored tests
+in library, binary, example, and documentation targets. Both Windows
+architectures run every job, and the CI gate depends on the entire matrix.
+
 The first hosted four-leg run (`38841650342`, commit `1378938df`) passed the
 macOS and Ubuntu `typescript-oracle` legs but failed both Windows legs. Its
 Windows x86_64 build/test/lint job also failed at the unused Unix-only
