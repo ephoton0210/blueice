@@ -205,6 +205,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      # The workspace suite includes non-ignored BlueTSC oracle tests.
+      - name: Install pinned TypeScript and Acorn oracles
+        run: >-
+          npm install --no-save --package-lock=false --ignore-scripts
+          --prefix "${{ runner.temp }}/bluets-oracles"
+          typescript@5.9.3 acorn@8.15.0
+      - name: Select pinned oracle commands
+        run: node development/browser_core/phase-18-bluets/tools/select_oracle_commands.cjs
       # Compare decompressed payloads, not files: the gzip bytes depend on the
       # zlib build bundled with a given Node release, while the table inside
       # is what the pinned CLDR revision actually determines.
@@ -340,6 +348,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools-preview
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install pinned TypeScript and Acorn oracles
+        run: >-
+          npm install --no-save --package-lock=false --ignore-scripts
+          --prefix "${{ runner.temp }}/bluets-oracles"
+          typescript@5.9.3 acorn@8.15.0
+      - name: Select pinned oracle commands
+        run: node development/browser_core/phase-18-bluets/tools/select_oracle_commands.cjs
       - uses: taiki-e/install-action@cargo-llvm-cov
       - uses: Swatinem/rust-cache@v2
       # See development/browser_core/testing/TEST_PLAN.md for the policy
