@@ -111,8 +111,8 @@ jobs:
           - { label: "RHEL UBI 10 arm64", os: ubuntu-24.04-arm, family: rhel, container: "registry.access.redhat.com/ubi10" }
           - { label: "SLE BCI 15.7 x86_64", os: ubuntu-24.04, family: suse, container: "registry.suse.com/bci/bci-base:15.7" }
           - { label: "SLE BCI 15.7 arm64", os: ubuntu-24.04-arm, family: suse, container: "registry.suse.com/bci/bci-base:15.7" }
-          - { label: "openSUSE Leap 15.6 x86_64", os: ubuntu-24.04, family: suse, container: "registry.opensuse.org/opensuse/leap:15.6" }
-          - { label: "openSUSE Leap 15.6 arm64", os: ubuntu-24.04-arm, family: suse, container: "registry.opensuse.org/opensuse/leap:15.6" }
+          - { label: "openSUSE Leap 16.0 x86_64", os: ubuntu-24.04, family: suse, container: "registry.opensuse.org/opensuse/leap:16.0" }
+          - { label: "openSUSE Leap 16.0 arm64", os: ubuntu-24.04-arm, family: suse, container: "registry.opensuse.org/opensuse/leap:16.0" }
           - { label: "openSUSE Tumbleweed x86_64", os: ubuntu-24.04, family: suse, container: "registry.opensuse.org/opensuse/tumbleweed:latest" }
           - { label: "openSUSE Tumbleweed arm64", os: ubuntu-24.04-arm, family: suse, container: "registry.opensuse.org/opensuse/tumbleweed:latest" }
     steps:
