@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+base64 = "0.23"
 blueice-dom = { path = "../dom" }
 blueice-html = { path = "../html" }
 blueice-css = { path = "../css" }
@@ -27,7 +28,6 @@ url = "2"
 blueice-bluets = { path = "../../bluets" }
 blueice-bluets-bluejs = { path = "../../bluets-bluejs" }
 blueice-bluejs = { path = "../../bluejs" }
-base64 = "0.23"
 # Keep the workspace HTTP client free of transparent decompression. Cargo
 # unifies features with blueice-net, whose ranged downloads must inspect the
 # original Content-Encoding and representation byte offsets.
