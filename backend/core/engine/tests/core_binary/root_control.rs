@@ -99,6 +99,16 @@ fn real_subprocess_pauses_and_resumes_a_non_entry_root_safe_point_without_debugg
         }
     );
 
+    // Reserve admission before navigation so scheduler timing cannot run the
+    // fixture while the peer discovers and rejects invalid breakpoint targets.
+    assert_eq!(
+        debugger_request(
+            &mut debugger,
+            &blueice_ipc::debugger::DebuggerRequest::HoldNextDocument { tab_id: 1 },
+            PAGE_SECRET,
+        ),
+        blueice_ipc::debugger::DebuggerReply::NextDocumentHoldAcquired { tab_id: 1 }
+    );
     blueice_ipc::write_client_message(
         &mut frontend,
         &blueice_ipc::ClientMessage::Navigate {
@@ -222,6 +232,9 @@ fn real_subprocess_pauses_and_resumes_a_non_entry_root_safe_point_without_debugg
             ..
         }
     ));
+    // Cross idle scheduler turns deliberately: the invalid child arm must not
+    // release the negotiated document hold before a valid root arm arrives.
+    thread::sleep(Duration::from_millis(100));
     // Pending is one-way for this program. A single check after the
     // rejected commands proves none started it within the discovery window.
     assert_eq!(
@@ -319,6 +332,16 @@ fn real_subprocess_pauses_and_resumes_a_non_entry_root_safe_point_without_debugg
 
     // A replacement realm must make every old target stale before it can
     // affect the pending module declaration in the successor document.
+    // Reserve admission before navigation so scheduler timing cannot run the
+    // fixture while the peer discovers and rejects invalid breakpoint targets.
+    assert_eq!(
+        debugger_request(
+            &mut debugger,
+            &blueice_ipc::debugger::DebuggerRequest::HoldNextDocument { tab_id: 1 },
+            PAGE_SECRET,
+        ),
+        blueice_ipc::debugger::DebuggerReply::NextDocumentHoldAcquired { tab_id: 1 }
+    );
     blueice_ipc::write_client_message(
         &mut frontend,
         &blueice_ipc::ClientMessage::Navigate {
@@ -396,6 +419,14 @@ fn real_subprocess_pauses_and_resumes_a_non_entry_root_safe_point_without_debugg
             ..
         }
     ));
+    assert_eq!(
+        debugger_request(
+            &mut debugger,
+            &blueice_ipc::debugger::DebuggerRequest::ReleaseNextDocumentHold { tab_id: 1 },
+            PAGE_SECRET,
+        ),
+        blueice_ipc::debugger::DebuggerReply::NextDocumentHoldReleased { tab_id: 1 }
+    );
 
     blueice_ipc::write_client_message(&mut frontend, &blueice_ipc::ClientMessage::Shutdown)
         .unwrap();
