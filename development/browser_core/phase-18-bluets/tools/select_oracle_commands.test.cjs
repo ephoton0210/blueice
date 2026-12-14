@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { compilerPath } = require('./ge5_inputs.cjs');
 const { oracleCommands, appendEnvironment, appendGe5Environment } = require('./select_oracle_commands.cjs');
 
 test('selects explicit npm shims on Windows and Unix', () => {
@@ -62,4 +63,12 @@ test('exports the real compiler digest and a fresh directory for GE5 observation
     } finally {
         fs.rmSync(directory, { recursive: true, force: true });
     }
+});
+
+test('selects the built GE5 compiler on Windows and Unix', () => {
+    const root = path.resolve('workspace');
+    const built = path.join(root, 'artifacts', 'real-bluetsc.exe');
+    assert.equal(compilerPath(root, { BLUEICE_GE5_CLI_BINARY: built }, 'win32'), built);
+    assert.equal(compilerPath(root, {}, 'win32'), path.join(root, 'target', 'debug', 'bluetsc.exe'));
+    assert.equal(compilerPath(root, {}, 'linux'), path.join(root, 'target', 'debug', 'bluetsc'));
 });

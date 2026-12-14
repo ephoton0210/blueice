@@ -14,7 +14,7 @@ const forms=new Map([['ge1_downlevel/called-imported-heritage',[51,102]],['ge1_d
 const selected=input.cases.flatMap((row,index)=>forms.has(row.form)?[index]:[]);
 const observations=JSON.parse(fs.readFileSync(0,'utf8'));assert.deepEqual(observations.map(row=>row.index),selected);assert.equal(selected.length,661);
 const ts=require(path.join(root,'backend/bluets/tests/fixtures/oracle_support/load_typescript.cjs'))(process.env.BLUEICE_BLUETSC_ORACLE||'tsc');
-const compilerSha256=graph.sha256(fs.readFileSync(path.join(root,'target/debug/bluetsc'))),verified=[],failures=[],mutations=[];
+const compilerSha256=graph.sha256(fs.readFileSync(graph.compilerPath(root))),verified=[],failures=[],mutations=[];
 for(const row of observations) {
   const original=graph.resolve(input,input.cases[row.index],parents),expected=reference.cases[row.index];
   assert.equal(row.id,expected.id);assert.equal(row.compilerSha256,compilerSha256);assert.equal(row.repeatBuilds,2);assert.deepEqual(row.options,original.options);

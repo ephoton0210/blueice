@@ -6,6 +6,8 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),os=require('node:os'),cp=require('node:child_process'),crypto=require('node:crypto');
 const repo=path.resolve(__dirname,'../../../..'),directory=path.join(repo,'backend/bluets/tests/fixtures/string_intrinsics');
 const resolve=require(path.join(repo,'backend/bluets/tests/fixtures/oracle_support/resolve_package.cjs'));
+const relativeFixturePath = require(path.join(repo,
+    'backend/bluets/tests/fixtures/oracle_support/fixture_paths.cjs'));
 const implementation=resolve(process.env.BLUEICE_BLUETSC_ORACLE,'typescript','lib/typescript.js'),ts=require(implementation);assert.equal(ts.version,'5.9.3');
 const verify=process.argv[2]==='--verify';assert.deepEqual(process.argv.slice(2),verify?['--verify']:[]);
 const inputPath=path.join(directory,'cases.json'),bytes=fs.readFileSync(inputPath),input=JSON.parse(bytes),referencePath=path.join(directory,'reference.json');
@@ -20,7 +22,9 @@ function compile(root,files,options,emit){
  host.getSourceFile=(file,version,...rest)=>{const relative=path.relative(path.dirname(implementation),file);if(relative.startsWith('..'+path.sep)||path.isAbsolute(relative))return get(file,version,...rest);const key=file+':'+version;if(!cache.has(key))cache.set(key,get(file,version,...rest));if(fs.existsSync(file))libraries[path.basename(file)]=sha(fs.readFileSync(file));return cache.get(key);};
  const output={};host.writeFile=(file,text)=>{const relative=path.relative(root,file).replaceAll('\\','/');assert(!relative.startsWith('../'));const data=Buffer.from(text,'utf8');output[relative]=data.toString('utf8');fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,data);};
  const program=ts.createProgram(files.map(file=>path.join(root,file)),options,host),errors=ts.sortAndDeduplicateDiagnostics(ts.getPreEmitDiagnostics(program));if(emit&&!errors.length)program.emit();
- return {accepts:errors.length===0,diagnostics:errors.map(d=>diagnostic(d,root)),output,selectedInputs:program.getSourceFiles().map(file=>path.relative(root,file.fileName).replaceAll('\\','/')).filter(file=>!file.startsWith('../')).sort()};
+ return {accepts:errors.length===0,diagnostics:errors.map(d=>diagnostic(d,root)),output,selectedInputs:program.getSourceFiles()
+    .map(file => relativeFixturePath(root, file.fileName))
+    .filter(file => file !== null).sort()};
 }
 const observations=[],authoringErrors=[];let consumers=0,runtime=0;
 for(const profile of input.profiles)for(const entry of input.cases){

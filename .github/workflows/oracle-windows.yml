@@ -14,7 +14,7 @@ on:
       - ".github/workflows/oracle-windows.yml"
       - "backend/bluets/tests/**"
       - "backend/bluets-bluejs/tests/**"
-      - "development/browser_core/phase-18-bluets/tools/oracle_shards.cjs"
+      - "development/browser_core/phase-18-bluets/tools/**"
 
 env:
   CARGO_INCREMENTAL: "0"
@@ -42,6 +42,12 @@ jobs:
         with:
           node-version: 24
       - uses: Swatinem/rust-cache@v2
+      - name: Keep Windows oracle fixtures on the runner volume
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
       - name: Install pinned TypeScript and Acorn oracles
         run: >-
           npm install --no-save --package-lock=false --ignore-scripts

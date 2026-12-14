@@ -10,7 +10,7 @@ const forms=new Map(['class-expression-named','class-expression-anonymous','clas
 assert.equal(graph.sha256(fs.readFileSync(path.join(root,'backend/bluets/tests/fixtures/ge5_source_maps/cases.json'))),'5b736263464566250127ae12beddc7dae3c488f48fcec018261c198ccc59e12e');
 assert.equal(graph.sha256(fs.readFileSync(path.join(root,'backend/bluets/tests/fixtures/ge5_source_maps/reference.json'))),'166af4ea3dd8b1af12aeb0c76c9f3f4a7f8b47aab0971bb2e93e72d01ded32f3');
 const rows=JSON.parse(fs.readFileSync(0,'utf8')),selected=input.cases.flatMap((row,index)=>forms.has(row.form)?[index]:[]);assert.deepEqual(rows.map(row=>row.index),selected);assert.equal(rows.length,140);
-const compilerSha256=graph.sha256(fs.readFileSync(path.join(root,'target/debug/bluetsc')));
+const compilerSha256=graph.sha256(fs.readFileSync(graph.compilerPath(root)));
 const ts=require(path.join(root,'backend/bluets/tests/fixtures/oracle_support/load_typescript.cjs'))(process.env.BLUEICE_BLUETSC_ORACLE||'tsc');
 (async()=>{const verified=[],failures=[],runtime=[],prelude=[],mainFrames=[],controls=[],syntax=[];
 for(const row of rows) {

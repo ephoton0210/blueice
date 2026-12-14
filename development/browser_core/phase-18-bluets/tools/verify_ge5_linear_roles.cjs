@@ -26,7 +26,7 @@ const form = delegateProfile ? 'delegate-external-return-finally' : loopProfile 
 const selected = input.cases.flatMap((row, index) => row.form === 'ge1_downlevel/' + form
   && graph.resolve(input, row, parents).options.target === 'ES5' ? [index] : []);
 assert.deepEqual(observations.map(row => row.index), selected); assert.equal(selected.length, 7);
-const compilerSha256 = graph.sha256(fs.readFileSync(path.join(root, 'target/debug/bluetsc'))), verified = [], failures = [], mutations = [];
+const compilerSha256 = graph.sha256(fs.readFileSync(graph.compilerPath(root))), verified = [], failures = [], mutations = [];
 (async()=>{
 for (const row of observations) {
   assert.equal(row.compilerSha256, compilerSha256); assert.equal(row.repeatBuilds, 2);
