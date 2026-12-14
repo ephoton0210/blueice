@@ -112,7 +112,7 @@ function validateOracleHostCorrections(contract, record, readTool) {
 function oracleHostCorrections(contract) {
     const bytes = fs.readFileSync(path.join(phase, 'ASSERTION_RESULTS_ORACLE_HOST_CORRECTIONS.json'));
     const digest = sha(bytes);
-    assert.equal(digest, '0bf28729b14a376762be64acf3999cd823083536066682a7eb6439b291895ffb');
+    assert.equal(digest, '2d948b4cb3d516663f9a7e54969d78d6362abafccce97cc94c66e9a3384975d7');
     const checkoutPath = path.join(phase,'ERASED_TYPE_REGIONS_CHECKOUT_IO_CORRECTION.json');
     const checkout = fs.existsSync(checkoutPath) ? JSON.parse(fs.readFileSync(checkoutPath)) : null;
     validateOracleHostCorrections(contract, JSON.parse(bytes), name => {

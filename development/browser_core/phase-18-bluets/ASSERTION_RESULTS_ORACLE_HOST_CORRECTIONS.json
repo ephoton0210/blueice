@@ -57,7 +57,7 @@
     {
       "tool": "ge2_observations.cjs",
       "beforeSha256": "636cdd1f55831402f73a7230e40b8977a37cf0285fdd84c7e96701b58f4fc55a",
-      "afterSha256": "4617fc6de420a6182b50bda37c6701d2cc0266fc42b6e37b5d8084b569ce6291"
+      "afterSha256": "ff93ef0b87547dc3b5753c8c9c7bce09be75de04df37051bda2af175c9b73462"
     },
     {
       "tool": "ge2_observations.test.cjs",
