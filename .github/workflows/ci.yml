@@ -311,6 +311,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
+    env:
+      CARGO_LLVM_COV_TARGET_DIR: ${{ github.workspace }}/target/llvm-cov-target
     steps:
       - uses: actions/checkout@v4
       # `cargo llvm-cov --workspace` compiles BlueJS integration tests whose
@@ -384,6 +386,8 @@ jobs:
       - name: Generate coverage and enforce threshold
         run: |
           set -o pipefail
+          # The GE5 oracles and Cargo tests must read the same instrumented CLI.
+          export BLUEICE_GE5_CLI_BINARY="$CARGO_LLVM_COV_TARGET_DIR/debug/bluetsc"
           cargo llvm-cov --workspace \
             --ignore-filename-regex 'extension/src/main\.rs$|frontend-reference/src/main\.rs$|mcp-server/src/main\.rs$|mcp-server/src/server\.rs$|ai-assistant/src/bin/blueice-ai-assistant\.rs$' \
             --failure-mode all \
