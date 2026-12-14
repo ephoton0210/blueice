@@ -537,13 +537,15 @@ fn await_terminal_bluets_execution(debugger: &mut UnixStream, program: DebuggerP
     loop {
         match debugger_request(debugger, DebuggerRequest::GetExecutionState { program }) {
             DebuggerReply::ExecutionState {
+                program: reply_program,
                 state: DebuggerExecutionState::Completed,
-                ..
-            } => break,
+            } if reply_program == program => break,
             DebuggerReply::ExecutionState {
+                program: reply_program,
                 state: DebuggerExecutionState::Pending,
-                ..
-            } if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+            } if reply_program == program && Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(20));
+            }
             reply => panic!("BlueTS execution did not complete: {reply:?}"),
         }
     }
