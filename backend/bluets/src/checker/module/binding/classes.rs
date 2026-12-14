@@ -214,7 +214,7 @@ impl ModuleChecker<'_> {
     ) -> bool {
         receiver.is("this")
             && matches!(
-                scope.get("this"),
+                scope.get("this").map(Type::object_type),
                 Some(Type::Record(_) | Type::CallableRecord { .. })
             )
     }
