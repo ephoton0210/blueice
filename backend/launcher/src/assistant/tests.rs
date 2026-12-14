@@ -616,7 +616,7 @@ fn the_assistants_priority_is_lowered_as_configured() {
     );
     assert_eq!(talk(rig.supervisor.public_socket(), b"hi"), b"hi");
     let pid = resident_pid(&rig).expect("resident");
-    assert_eq!(niceness(pid), niceness(std::process::id()) + 10);
+    assert_eq!(niceness(pid), 10);
 }
 
 #[test]
