@@ -11132,12 +11132,13 @@ run id/commit hash remain K.13.2.
 
 ### K.13.2 Hosted CI confirmation (2026-10-16)
 
-The main CI workflow splits the pinned Windows oracles into the core,
-checker, project, GE2, three GE5, remaining integration, and unit jobs.
+The main CI and standalone Oracle Windows workflows split the pinned oracles
+into the core, checker, project, GE2, three GE5, remaining integration, and
+unit jobs using the same script.
 The superseded Windows x86_64 run `49189455669` recorded 270 minutes of
 completed integration tests in the old `other` job before cancellation.
 The shard coverage test compares the complete set of integration targets
-against the existing Oracle Windows plan. The unit job runs ignored tests
+against the original four-job plan. The unit job runs ignored tests
 in library, binary, example, and documentation targets. Both Windows
 architectures run every job, and the CI gate depends on the entire matrix.
 
