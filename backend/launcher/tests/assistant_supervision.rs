@@ -11,6 +11,8 @@
 //! a cutover. The model is a scripted loopback server and the page a local web
 //! server, so nothing leaves the machine.
 
+mod common;
+
 use blueice_assistant_settings::{AssistantSettings, BackendKind, LoopbackSettings};
 use blueice_ipc::{
     client_handshake, read_server_message, write_client_message, AiSnapshot, ClientMessage,
@@ -19,6 +21,7 @@ use blueice_ipc::{
 use blueice_launcher::control::{
     read_control_reply, write_control_request, ControlReply, ControlRequest,
 };
+use common::{assert_absolute_niceness, niceness};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::unix::net::UnixStream;
@@ -303,18 +306,6 @@ fn names(snapshot: &AiSnapshot) -> Vec<String> {
         .collect()
 }
 
-/// A live process's niceness, read the portable way.
-fn niceness(pid: u32) -> i32 {
-    let output = Command::new("ps")
-        .args(["-o", "ni=", "-p", &pid.to_string()])
-        .output()
-        .expect("ps is needed for this test");
-    String::from_utf8_lossy(&output.stdout)
-        .trim()
-        .parse()
-        .expect("a niceness")
-}
-
 fn page_url() -> String {
     format!("http://{}", serve(PAGE, "text/html"))
 }
@@ -342,9 +333,8 @@ fn the_assistant_starts_on_first_use_translates_and_is_then_reused() {
     assert_eq!(names(&client.snapshot()), ["你好", "世界"]);
     let first = launcher.assistant_pids();
     assert_eq!(first.len(), 1, "exactly one assistant: {first:?}");
-    // The default setting lowers its priority (niceness 10) relative to the
-    // launcher that started it.
-    assert_eq!(niceness(first[0]), niceness(launcher.child.id()) + 10);
+    // The default setting applies an absolute niceness of 10.
+    assert_absolute_niceness(first[0], niceness(launcher.child.id()), 10);
 
     client.navigate(&url);
     assert_eq!(names(&client.snapshot()), ["你好", "世界"]);
