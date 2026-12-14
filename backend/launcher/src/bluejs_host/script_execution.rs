@@ -619,11 +619,19 @@ pub(super) fn bluets_compiler_options(
             ),
     }
     .map_err(|_| "verified page-host BlueTS typings are unavailable")?;
+    let mut ambient_declaration_modules = vec![ambient_declaration];
+    if matches!(page_dom_profile, PageDomProfile::File) {
+        // File pages already schedule cleanup for this native BlueJS constructor.
+        ambient_declaration_modules.push(blueice_bluets::ModuleSource::new(
+            "blueice:///profiles/core-script-dom-rejections-v16/intrinsics.d.ts",
+            "declare const FinalizationRegistry: FinalizationRegistryConstructor;",
+        ));
+    }
     let mut options = CompilerOptions {
         runtime_policy: RuntimePolicy::Checked,
         resolver_fingerprint: graph.resolver_fingerprint.clone(),
         require_declared_global_calls: true,
-        ambient_declaration_modules: vec![ambient_declaration],
+        ambient_declaration_modules,
         ..CompilerOptions::default()
     };
     // The transport and BlueJS child already use the smaller page-host source
