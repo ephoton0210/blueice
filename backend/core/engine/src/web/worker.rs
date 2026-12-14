@@ -177,6 +177,15 @@ impl ScriptWorker {
         }
     }
 
+    /// Lets a test hold a submitted thread turn open until it chooses to release it.
+    #[cfg(test)]
+    pub(crate) fn with_pending_completion() -> (Self, impl FnOnce()) {
+        let (jobs, pending) = channel();
+        let (completion, done) = channel();
+        let worker = Self::with(Backend::Thread { jobs, done });
+        (worker, move || drop((pending, completion)))
+    }
+
     /// Starts a thread and builds the realm in it for `doc`. Fails with the
     /// reason when the realm cannot be built.
     pub fn spawn(doc: Document, url: &str, viewport: (f64, f64)) -> Result<Self, String> {
