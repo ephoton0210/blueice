@@ -350,6 +350,9 @@ jobs:
       # A deliberately killed instrumented subprocess can leave an invalid
       # raw profile. Keep valid profiles, their warnings, and both line gates.
       - name: Generate coverage and enforce threshold
+        env:
+          # Instrumented browser tests compete for the shared runner CPU.
+          RUST_TEST_THREADS: "2"
         run: |
           set -o pipefail
           cargo llvm-cov --workspace \
