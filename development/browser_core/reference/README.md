@@ -18,7 +18,7 @@ git clone --depth 1 https://github.com/v8/v8.git v8
 git submodule update --init -- development/browser_core/reference/test262
 ```
 
-`python3 backend/bluejs/test262/run.py --fetch --corpus <dir>` instead downloads and manifest-verifies the same revision into `<dir>` (copy or symlink that directory here to reuse it). `cldr-json/` (also gitignored, pinned in CI) is only the input for the CLDR-provider reproducibility check, not for compiling tests.
+`python3 backend/bluejs/test262/run.py --fetch --corpus <dir>` downloads and manifest-verifies the same revision for running the corpus from `<dir>`. To compile the Rust tests with that download, copy its contents into `test262/`. Git requires the submodule path to be a directory. `cldr-json/` (also gitignored, pinned in CI) is only the input for the CLDR-provider reproducibility check, not for compiling tests.
 
 **`wpt/` (the WPT/html5lib-tests tree-construction corpus) is fetched differently** -- it's a small subdirectory of an enormous monorepo, so a sparse partial clone keeps it to tens of megabytes instead of attempting a full checkout of `web-platform-tests/wpt`:
 
