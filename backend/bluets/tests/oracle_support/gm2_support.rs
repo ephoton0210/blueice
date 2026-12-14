@@ -109,12 +109,11 @@ pub fn build_args() -> Vec<String> {
     .map(str::to_string)
     .to_vec()
 }
+#[path = "project_paths.rs"]
+mod project_paths;
+
 pub fn relative(root: &Path, text: &str) -> String {
-    let text = text.replace('\\', "/");
-    let root = root.to_string_lossy().replace('\\', "/");
-    text.strip_prefix(&(root + "/"))
-        .unwrap_or(&text)
-        .to_string()
+    project_paths::relative_to(root, text)
 }
 pub fn events(root: &Path, text: &str) -> Value {
     let mut result = Vec::new();
@@ -185,7 +184,7 @@ fn diagnostic(root: &Path, inputs: &Value, ts: &Value) -> Value {
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    json!({"code":ts["code"],"message":ts["message"].as_str().unwrap().replace(root.to_str().unwrap(),"<root>"),
+    json!({"code":ts["code"],"message":project_paths::redact_diagnostic(root, ts["message"].as_str().unwrap()),
         "module":module,"start":start,"length":length,"related":related})
 }
 pub fn snapshot(root: &Path, inputs: &Value, output: &Output) -> Value {

@@ -406,12 +406,14 @@ jobs:
         with:
           node-version: 24
       - uses: Swatinem/rust-cache@v2
-      - name: Keep Windows oracle fixtures on the runner volume
+      - name: Configure the Windows oracle test environment
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
           "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          # Limit concurrent in-process TypeScript compiler loads.
+          "RUST_TEST_THREADS=2" >> $env:GITHUB_ENV
       - name: Install pinned TypeScript and Acorn oracles
         run: >-
           npm install --no-save --package-lock=false --ignore-scripts

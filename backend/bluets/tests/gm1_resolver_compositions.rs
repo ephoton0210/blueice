@@ -176,7 +176,7 @@ fn actual_diagnostic(ts: &Value, root: &Path, row: &Value) -> Value {
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    json!({"code":ts["code"],"message":ts["message"].as_str().unwrap().replace(&root.to_string_lossy().to_string(),"<root>"),"module":module,"start":start,"length":length,"related":related})
+    json!({"code":ts["code"],"message":project_paths::redact_diagnostic(root, ts["message"].as_str().unwrap()),"module":module,"start":start,"length":length,"related":related})
 }
 fn outputs(root: &Path) -> BTreeMap<String, String> {
     fn visit(root: &Path, path: &Path, outputs: &mut BTreeMap<String, String>) {
