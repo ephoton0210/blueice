@@ -479,6 +479,7 @@ fn invalid(message: &'static str) -> io::Error {
 mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     struct PhysicalFixture {
         directory: PathBuf,
@@ -487,8 +488,10 @@ mod tests {
 
     impl PhysicalFixture {
         fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let fixture_id = NEXT.fetch_add(1, Ordering::Relaxed);
             let directory = std::env::temp_dir().join(format!(
-                "blueice-catalog-roots-{}-{}",
+                "blueice-catalog-roots-{}-{}-{fixture_id}",
                 std::process::id(),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)

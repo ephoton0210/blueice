@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 pub mod ai;
+pub mod automation;
 pub mod compiler;
 pub mod compiler_catalog;
 pub mod compiler_output;

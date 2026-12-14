@@ -209,28 +209,17 @@ pub fn default_rendezvous_socket_path() -> PathBuf {
 pub(crate) fn rendezvous_socket_dir() -> PathBuf {
     match std::env::var_os("XDG_RUNTIME_DIR") {
         Some(dir) => PathBuf::from(dir).join("blueice"),
-        None => std::env::temp_dir().join(format!("blueice-{}", unsafe { libc_getuid() })),
+        None => std::env::temp_dir().join(format!("blueice-{}", current_uid())),
     }
 }
 
-// A tiny, deliberately minimal stand-in for `libc::getuid()` rather than
-// adding a whole `libc` dependency for one syscall: reads the real UID
-// via the `/proc/self/status` line every Linux (BlueIce's only
-// currently-supported target -- see `blueice-core`'s own `UnixListener`
-// dependency, already Unix-only) exposes, falling back to the process
-// ID if that ever fails so the path is still unique per-process rather
-// than panicking.
-unsafe fn libc_getuid() -> u32 {
-    std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|status| {
-            status
-                .lines()
-                .find_map(|line| line.strip_prefix("Uid:"))
-                .and_then(|rest| rest.split_whitespace().next())
-                .and_then(|s| s.parse().ok())
-        })
-        .unwrap_or_else(std::process::id)
+extern "C" {
+    fn getuid() -> u32;
+}
+
+fn current_uid() -> u32 {
+    // SAFETY: getuid takes no arguments and is valid in any Unix process.
+    unsafe { getuid() }
 }
 
 /// One [`ServerMessage`] reply as relayed through the broker's

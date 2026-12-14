@@ -67,6 +67,7 @@ fn socket_alone_uses_default_width_height_and_frame_dir() {
     assert_eq!(parsed.frame_dir, None);
     assert_eq!(parsed.gatekeeper_socket, None);
     assert_eq!(parsed.script_socket, None);
+    assert_eq!(parsed.automation_socket, None);
     assert_eq!(parsed.script_session_token, None);
     assert_eq!(parsed.debugger_socket, None);
     assert!(!parsed.debugger_bounded_values);
@@ -179,6 +180,8 @@ fn every_flag_is_parsed() {
         "/tmp/script.sock",
         "--script-session-token",
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "--automation-socket",
+        "/tmp/automation.sock",
         "--debugger-socket",
         "/tmp/debugger.sock",
         "--compiler-socket",
@@ -198,6 +201,7 @@ fn every_flag_is_parsed() {
             frame_dir: Some(PathBuf::from("/tmp/frames")),
             gatekeeper_socket: Some(PathBuf::from("/tmp/gk.sock")),
             script_socket: Some(PathBuf::from("/tmp/script.sock")),
+            automation_socket: Some(PathBuf::from("/tmp/automation.sock")),
             script_session_token: Some("a".repeat(64)),
             debugger_socket: Some(PathBuf::from("/tmp/debugger.sock")),
             debugger_bounded_values: false,

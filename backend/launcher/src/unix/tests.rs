@@ -381,6 +381,18 @@ fn default_rendezvous_socket_path_is_per_user_not_system_wide() {
 }
 
 #[test]
+fn socket_uid_matches_an_independent_process() {
+    let output = std::process::Command::new("id").arg("-u").output().unwrap();
+    assert!(output.status.success());
+    let uid = std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .trim()
+        .parse::<u32>()
+        .unwrap();
+    assert_eq!(current_uid(), uid);
+}
+
+#[test]
 fn rendezvous_socket_dir_prefers_xdg_runtime_dir_when_set() {
     // SAFETY: no other test in this crate reads or writes `XDG_RUNTIME_DIR`,
     // and this crate's own binaries never run in-process during unit tests.

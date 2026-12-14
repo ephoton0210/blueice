@@ -19,6 +19,7 @@ pub(super) fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, Str
     let mut frame_dir = None;
     let mut gatekeeper_socket = None;
     let mut script_socket = None;
+    let mut automation_socket = None;
     let mut script_session_token = None;
     let mut debugger_socket = None;
     let mut debugger_bounded_values = false;
@@ -71,6 +72,7 @@ pub(super) fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, Str
             "--frame-dir" => frame_dir = Some(PathBuf::from(value()?)),
             "--gatekeeper-socket" => gatekeeper_socket = Some(PathBuf::from(value()?)),
             "--script-socket" => script_socket = Some(PathBuf::from(value()?)),
+            "--automation-socket" => automation_socket = Some(PathBuf::from(value()?)),
             "--script-session-token" => script_session_token = Some(value()?),
             "--debugger-socket" => debugger_socket = Some(PathBuf::from(value()?)),
             "--debugger-bounded-values" => debugger_bounded_values = true,
@@ -479,6 +481,7 @@ pub(super) fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, Str
         frame_dir,
         gatekeeper_socket,
         script_socket,
+        automation_socket,
         script_session_token,
         debugger_socket,
         debugger_bounded_values,
