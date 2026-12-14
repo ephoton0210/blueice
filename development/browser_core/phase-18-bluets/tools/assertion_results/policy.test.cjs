@@ -48,11 +48,13 @@ const check = (metadata = record, actual = tools) => validate(contract, metadata
     name === 'ci_inventory_checkout.test.cjs' ? projectCheckoutIoTool(contract,checkout,actual.get(name)) : actual.get(name));
 const sha = value => crypto.createHash('sha256').update(value).digest('hex');
 
-test('accept exactly two derived repairs and retain constraints on all 621 originals', () => {
+test('accept only recorded repairs and retain constraints on all 621 tools', () => {
     const actual = check();
     assert.equal(Object.keys(actual).length, 621);
-    assert.deepEqual(Object.keys(actual).filter(name => actual[name] !== contract.preservation.originalToolHashes[name]),
-        ['record_gt4_overload_chains.cjs', 'record_gt8_return_context.cjs']);
+    const expected = [...record.changes.map(change => path.basename(change.path)),
+        ...record.windowsPortabilityChanges.map(change => change.tool)].sort();
+    assert.deepEqual(Object.keys(actual).filter(name => actual[name] !== contract.preservation.originalToolHashes[name]).sort(),
+        expected);
 });
 test('reject omitted, duplicate and additional exceptions', () => {
     for (const changes of [[], [record.changes[0]], [...record.changes, record.changes[0]],
@@ -88,10 +90,17 @@ test('reject either recorder left unpatched', () => {
     }
 });
 test('reject edits to the shared host or another original tool', () => {
-    for (const name of ['virtual_compiler_host.cjs', 'account_inventory_rows.py']) {
+    for (const name of ['virtual_compiler_host.cjs', 'account_inventory_rows.py', 'ge2_observations.cjs']) {
         const actual = new Map(tools);
         actual.set(name, Buffer.concat([actual.get(name), Buffer.from('\n')]));
         assert.throws(() => check(record, actual));
+    }
+});
+test('Windows portability records reject foreign, duplicate and mismatched baselines', () => {
+    const changes = record.windowsPortabilityChanges;
+    for (const extra of [changes[0], {...changes[0], tool: 'foreign.cjs'},
+        {...changes[0], tool: 'virtual_compiler_host.cjs'}]) {
+        assert.throws(() => check({...record, windowsPortabilityChanges: [...changes, extra]}));
     }
 });
 test('reject declarations of fixture, expectation, compiler or regression changes', () => {

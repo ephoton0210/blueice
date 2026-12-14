@@ -144,13 +144,13 @@ function execute(input, row, outputs) {
     if (supplied) scenarios.push({ name: 'missingGlobals', supplied: false, branch: 'commonjs' });
     if (row.runtimeModule === 'UMD') scenarios.push({ name: 'amdBranch', supplied, branch: 'amd' });
     return Object.fromEntries(scenarios.map(scenario => {
-      const result = spawnSync(process.execPath, [__filename, '--run', root, JSON.stringify(row), String(scenario.supplied), scenario.branch],
-        { encoding: 'utf8', timeout: 10000, maxBuffer: 2 * 1024 * 1024 });
+      const result = spawnSync(process.execPath, [__filename, '--run', root, String(scenario.supplied), scenario.branch],
+        { input: JSON.stringify(row), encoding: 'utf8', timeout: 10000, maxBuffer: 2 * 1024 * 1024 });
       if (result.error) throw result.error;
       return [scenario.name, { exit: result.status, stdout: result.stdout, stderr: result.stderr.replaceAll(root, '<root>') }];
     }));
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
 module.exports = { owned, write, sourceFiles, inspect, execute };
-if (process.argv[2] === '--run') run(process.argv[3], JSON.parse(process.argv[4]), process.argv[5] === 'true', process.argv[6])
+if (process.argv[2] === '--run') run(process.argv[3], JSON.parse(fs.readFileSync(0, 'utf8')), process.argv[4] === 'true', process.argv[5])
   .catch(error => { process.stderr.write(error.name + ': ' + error.message); process.exitCode = 1; });

@@ -6,7 +6,19 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const ts = require(path.resolve(__dirname, '../../../../backend/bluets/tests/fixtures/oracle_support/load_typescript.cjs'))(process.env.BLUEICE_BLUETSC_ORACLE || 'tsc');
-const { inspect } = require('./ge2_observations.cjs');
+const { execute, inspect } = require('./ge2_observations.cjs');
+
+test('runtime execution accepts fixtures larger than the Windows command line', () => {
+  const row = {
+    files: {'main.ts': '/*' + 'ä'.repeat(40_000) + '*/ export const result = 42;'},
+    options: {},
+    runtimeEntry: 'main.cjs',
+    runtimeModule: 'CommonJS',
+  };
+  assert.deepEqual(execute({}, row, {'main.cjs': 'exports.result = 42;'}), {
+    configured: {exit: 0, stdout: '{"result":42,"live":null}', stderr: ''},
+  });
+});
 
 test('Node createRequire aliases retain dependencies despite source-name collisions', () => {
   for (const builtin of ['module', 'node:module']) {

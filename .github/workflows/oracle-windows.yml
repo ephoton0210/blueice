@@ -66,6 +66,11 @@ jobs:
           backend/bluets/tests/fixtures/oracle_support/normalize_map_source.test.cjs
           backend/bluets/tests/fixtures/oracle_support/redact_root.test.cjs
           backend/bluets/tests/fixtures/oracle_support/resolve_package.test.cjs
+          development/browser_core/phase-18-bluets/tools/assertion_results/policy.test.cjs
+          development/browser_core/phase-18-bluets/tools/gc3_policy.test.cjs
+          development/browser_core/phase-18-bluets/tools/ge2_observations.test.cjs
+          development/browser_core/phase-18-bluets/tools/gm2_state_paths.test.cjs
+          development/browser_core/phase-18-bluets/tools/virtual_compiler_host.test.cjs
           development/browser_core/phase-18-bluets/tools/select_oracle_commands.test.cjs
       - name: Verify shard assignment
         run: node --test development/browser_core/phase-18-bluets/tools/oracle_shards.test.cjs

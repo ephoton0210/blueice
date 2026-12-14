@@ -92,6 +92,18 @@ function validateOracleHostCorrections(contract, record, readTool) {
         assert(Buffer.from(readTool(name)).equals(Buffer.from(repaired)), name + ': actual repaired bytes');
         expected[name] = change.afterSha256;
     }
+    const windowsTools = new Set();
+    for (const change of record.windowsPortabilityChanges) {
+        const name = change.tool;
+        assert(Object.hasOwn(expected, name) && !names.includes(name)
+            && name !== 'ci_inventory_checkout.test.cjs' && !windowsTools.has(name),
+        name + ': unique existing Windows portability tool');
+        assert.equal(change.beforeSha256, expected[name], name + ': original baseline');
+        assert.match(change.afterSha256, /^[0-9a-f]{64}$/);
+        assert.notEqual(change.afterSha256, change.beforeSha256);
+        windowsTools.add(name);
+        expected[name] = change.afterSha256;
+    }
     for (const [name, digest] of Object.entries(expected))
         assert.equal(sha(readTool(name)), digest, name + ': all original tools remain constrained');
     return expected;
@@ -100,7 +112,7 @@ function validateOracleHostCorrections(contract, record, readTool) {
 function oracleHostCorrections(contract) {
     const bytes = fs.readFileSync(path.join(phase, 'ASSERTION_RESULTS_ORACLE_HOST_CORRECTIONS.json'));
     const digest = sha(bytes);
-    assert.equal(digest, '287056fd44b301bdd1d58f165a381bda0bcbca59b4371004115b87232616f646');
+    assert.equal(digest, '0bf28729b14a376762be64acf3999cd823083536066682a7eb6439b291895ffb');
     const checkoutPath = path.join(phase,'ERASED_TYPE_REGIONS_CHECKOUT_IO_CORRECTION.json');
     const checkout = fs.existsSync(checkoutPath) ? JSON.parse(fs.readFileSync(checkoutPath)) : null;
     validateOracleHostCorrections(contract, JSON.parse(bytes), name => {
@@ -165,12 +177,12 @@ function capture() {
         const root = path.resolve(explicit);
         assert(!fs.existsSync(root), 'never overwrite an earlier assertion observation');
         fs.mkdirSync(root, {recursive:true});
-        return root;
+        return fs.realpathSync.native(root);
     }
     const parent = process.env.BLUEICE_ASSERTION_RESULTS_OBSERVATIONS ||
         process.env.BLUEICE_GE5_ROLE_REPORT_DIRECTORY || os.tmpdir();
     fs.mkdirSync(parent, {recursive:true});
-    return fs.mkdtempSync(path.join(path.resolve(parent), 'bluets-assertion-results-'));
+    return fs.mkdtempSync(path.join(fs.realpathSync.native(parent), 'bluets-assertion-results-'));
 }
 
 function completeMap(text, product, authored, name) {

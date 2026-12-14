@@ -54,3 +54,8 @@ backend/bluets/src/emitter/system_helpers.v1.js text eol=lf
 # generated compatibility JSON byte-identical after native Windows checkout.
 development/browser_core/phase-18-bluets/COMPATIBILITY_*.json text eol=lf
 development/browser_core/phase-18-bluets/COMPATIBILITY_INVENTORY.md text eol=lf
+# Oracle evidence records raw hashes of the frozen policies and their tools.
+development/browser_core/phase-18-bluets/ASSERTION_RESULTS_*.json text eol=lf
+development/browser_core/phase-18-bluets/ERASED_TYPE_REGIONS_CHECKOUT_IO_CORRECTION.json text eol=lf
+development/browser_core/phase-18-bluets/GC3_FROZEN_MATRIX.json text eol=lf
+development/browser_core/phase-18-bluets/tools/** text eol=lf

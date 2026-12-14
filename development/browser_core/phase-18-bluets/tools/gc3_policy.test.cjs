@@ -4,13 +4,27 @@
 
 const test = require('node:test'), assert = require('node:assert/strict');
 const {ownerDenial, verify} = require('./gc3_policy.cjs');
-const {executionScript} = require('./gc3_protocol.cjs');
+const {executionError, executionScript} = require('./gc3_protocol.cjs');
 const native = require('../../../../backend/bluets/tests/fixtures/gc3_compositions/reference.json');
 
 test('physical framing equals every frozen Native execution command', () => {
   for (const row of native.cases.filter(row => row.execution)) {
     assert.equal(executionScript(row.execution.format === 'ESM'), row.execution.command[2]);
   }
+});
+
+test('capture root aliases preserve the exact framed execution error', () => {
+  const row = native.cases.find(value => value.execution?.stderr.includes('Require stack:'));
+  const expected = row.execution.stderr;
+  for (const root of ['/private/tmp/native-capture', 'D:\\a\\_temp\\native-capture']) {
+    const record = JSON.parse(expected);
+    record.message = record.message.replace(/<root>\/[^\n]+/g, value => {
+      const path = value.replace('<root>', root);
+      return root.includes('\\') ? path.replaceAll('/', '\\') : path;
+    });
+    assert.equal(executionError(JSON.stringify(record) + '\n', ['/tmp/native-capture', root]), expected);
+  }
+  assert.equal(executionError('unframed stderr\n', ['/tmp/native-capture']), 'unframed stderr\n');
 });
 
 test('owner denial cannot be satisfied by a generic compiler rejection', () => {
