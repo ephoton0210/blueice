@@ -156,6 +156,16 @@ fn niceness(pid: u32) -> i32 {
         .expect("a niceness")
 }
 
+fn assert_assistant_niceness(pid: u32, launcher_nice: i32, configured: i32) {
+    let actual = niceness(pid);
+    // The setting is an absolute niceness. The OS can deny an attempt to
+    // raise priority, leaving the child at its inherited niceness.
+    assert!(
+        actual == configured || (configured < launcher_nice && actual == launcher_nice),
+        "expected assistant niceness {configured}, got {actual} (launcher: {launcher_nice})"
+    );
+}
+
 fn page_url() -> String {
     format!("http://{}", serve(PAGE, "text/html"))
 }
@@ -432,7 +442,7 @@ fn an_agents_proposal_takes_effect_only_after_the_person_approves_it_and_then_at
     let launcher_nice = niceness(stack.child.id());
 
     let before = use_the_assistant(&stack, &mut client, &url);
-    assert_eq!(niceness(before), launcher_nice + 10);
+    assert_assistant_niceness(before, launcher_nice, 10);
 
     // The rule-base blocks a request for higher priority; the person is never asked.
     match stack.control(&ControlRequest::ProposeAssistantSettings {
@@ -553,7 +563,7 @@ fn an_agents_proposal_takes_effect_only_after_the_person_approves_it_and_then_at
     );
     let after = use_the_assistant(&stack, &mut client, &url);
     assert_ne!(after, before);
-    assert_eq!(niceness(after), launcher_nice + 12);
+    assert_assistant_niceness(after, launcher_nice, 12);
 }
 
 #[test]
@@ -622,7 +632,7 @@ fn a_denied_proposal_changes_nothing_and_a_direct_edit_by_the_person_may_exceed_
     }
     let after = use_the_assistant(&stack, &mut client, &url);
     assert_ne!(after, before);
-    assert_eq!(niceness(after), launcher_nice);
+    assert_assistant_niceness(after, launcher_nice, 0);
 }
 
 #[test]
