@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Public filesystem/process observations for the frozen G-M2 workflows.
+use super::project_paths;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
@@ -109,9 +110,6 @@ pub fn build_args() -> Vec<String> {
     .map(str::to_string)
     .to_vec()
 }
-#[path = "project_paths.rs"]
-mod project_paths;
-
 pub fn relative(root: &Path, text: &str) -> String {
     project_paths::relative_to(root, text)
 }
