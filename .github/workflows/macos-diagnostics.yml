@@ -19,6 +19,7 @@ permissions:
   contents: read
 
 env:
+  CARGO_BUILD_JOBS: "2"
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
@@ -55,4 +56,4 @@ jobs:
               -- --exact --nocapture
           done
       - name: Run the core subprocess suite
-        run: cargo test --locked -p blueice-engine --test core_binary -- --nocapture
+        run: cargo test --locked -p blueice-engine --test core_binary -- --nocapture --test-threads=2
