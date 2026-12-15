@@ -34,6 +34,29 @@ use std::fs::OpenOptions;
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// A stable, non-secret identifier for a live frame directory. Launcher gives
+/// each core generation a different directory, so this distinguishes a v2
+/// generation counter reset from an older v1 frame. It is not a global
+/// process identity: reusing the same directory in a later independent run
+/// also reuses this identifier.
+pub fn frame_source_id(dir: &Path) -> u64 {
+    let mut hash = 0xcbf29ce484222325_u64;
+    // `FrameReady.shm_path` itself uses `to_string_lossy`; hash the same
+    // spelling so a snapshot and a mapped frame agree even for a non-UTF-8
+    // directory name that the JSON wire cannot represent losslessly.
+    for byte in dir.to_string_lossy().as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+/// Returns the source identifier of a frame referenced by `FrameReady`.
+pub fn frame_source_id_for_path(shm_path: &str) -> u64 {
+    let path = Path::new(shm_path);
+    frame_source_id(path.parent().unwrap_or_else(|| Path::new("")))
+}
+
 /// How many of one tab's most recent frame files to keep on disk. Small
 /// enough to keep disk usage bounded regardless of session length,
 /// generous enough that a client which has received a `FrameReady` but not
@@ -95,6 +118,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn frame_source_changes_with_core_directory_not_frame_generation() {
+        let first = Path::new("/tmp/blueice-frames");
+        let second = Path::new("/tmp/blueice-frames-cutover-1");
+        assert_ne!(frame_source_id(first), frame_source_id(second));
+        assert_eq!(
+            frame_source_id_for_path("/tmp/blueice-frames/frame-1-42.rgba"),
+            frame_source_id_for_path("/tmp/blueice-frames/frame-1-43.rgba")
+        );
+        assert_eq!(
+            frame_source_id_for_path("/tmp/blueice-frames-cutover-1/frame-1-1.rgba"),
+            frame_source_id(second)
+        );
+        #[cfg(unix)]
+        let non_unicode = {
+            use std::os::unix::ffi::OsStrExt;
+            PathBuf::from(std::ffi::OsStr::from_bytes(b"/tmp/frames-\xff"))
+        };
+        #[cfg(windows)]
+        let non_unicode = {
+            use std::os::windows::ffi::OsStringExt;
+            // An unpaired UTF-16 surrogate exercises Windows' lossy path encoding.
+            PathBuf::from(std::ffi::OsString::from_wide(&[
+                0x0058, 0x003a, 0x005c, 0xd800,
+            ]))
+        };
+        #[cfg(any(unix, windows))]
+        {
+            let wire_path = non_unicode
+                .join("frame-1-1.rgba")
+                .to_string_lossy()
+                .into_owned();
+            assert_eq!(
+                frame_source_id(&non_unicode),
+                frame_source_id_for_path(&wire_path)
+            );
+        }
+    }
+
+    #[test]
     fn write_then_map_round_trips_the_bytes() {
         let dir = std::env::temp_dir().join(format!("blueice-shm-test-{}", std::process::id()));
         let bytes = [1u8, 2, 3, 4, 5, 6, 7, 8];
@@ -139,20 +201,20 @@ mod tests {
     fn frames_older_than_the_retention_window_are_deleted() {
         let dir =
             std::env::temp_dir().join(format!("blueice-shm-test-prune-{}", std::process::id()));
-        for gen in 1..=RETAINED_GENERATIONS {
-            write_frame(&dir, 1, gen, &[gen as u8]).unwrap();
+        for frame_generation in 1..=RETAINED_GENERATIONS {
+            write_frame(&dir, 1, frame_generation, &[frame_generation as u8]).unwrap();
         }
         // Still within the window: nothing pruned yet.
-        assert!(frame_path(&dir, 1, 1).exists());
+        assert!(dir.join("frame-1-1.rgba").exists());
 
         // One more generation pushes generation 1 out of the window.
         let latest = write_frame(&dir, 1, RETAINED_GENERATIONS + 1, &[99]).unwrap();
         assert!(
-            !frame_path(&dir, 1, 1).exists(),
+            !dir.join("frame-1-1.rgba").exists(),
             "generation 1 must be pruned once it's outside the retention window"
         );
         assert!(
-            frame_path(&dir, 1, 2).exists(),
+            dir.join("frame-1-2.rgba").exists(),
             "generation 2 is still within the window"
         );
         assert_eq!(

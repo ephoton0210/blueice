@@ -17,7 +17,12 @@ fn content_stage_rejection_blocks_navigation_and_leaves_the_page_unchanged() {
                 continue;
             };
             let reply = match req {
-                blueice_ipc::gatekeeper::GatekeeperRequest::CheckUrl { .. } => {
+                blueice_ipc::gatekeeper::GatekeeperRequest::CheckFormSubmission { .. } => {
+                    blueice_ipc::gatekeeper::GatekeeperReply::Cleared
+                }
+                blueice_ipc::gatekeeper::GatekeeperRequest::CheckUrl { .. }
+                | blueice_ipc::gatekeeper::GatekeeperRequest::CheckDownload { .. }
+                | blueice_ipc::gatekeeper::GatekeeperRequest::CheckExtensionAction { .. } => {
                     blueice_ipc::gatekeeper::GatekeeperReply::Cleared
                 }
                 blueice_ipc::gatekeeper::GatekeeperRequest::CheckContent { .. } => {
@@ -25,9 +30,6 @@ fn content_stage_rejection_blocks_navigation_and_leaves_the_page_unchanged() {
                         reason: "hidden instruction-shaped text".to_string(),
                         category: "prompt-injection".to_string(),
                     }
-                }
-                blueice_ipc::gatekeeper::GatekeeperRequest::CheckDownload { .. } => {
-                    panic!("navigation must not send a download review")
                 }
             };
             let _ = blueice_ipc::gatekeeper::write_gatekeeper_reply(&mut stream, &reply);

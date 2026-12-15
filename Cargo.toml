@@ -1,8 +1,10 @@
 [workspace]
 resolver = "2"
 members = [
+    "backend/ai-assistant",
     "backend/ai-gatekeeper",
     "backend/automation",
+    "backend/assistant-settings",
     "backend/bluejs",
     "backend/ecma402",
     "backend/bluets",
@@ -20,6 +22,7 @@ members = [
     "backend/frontend-reference",
     "backend/i18n",
     "backend/launcher",
+    "backend/loopback-model",
     "backend/mcp-server",
     "backend/ipc",
     "backend/net",

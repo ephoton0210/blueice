@@ -18,6 +18,10 @@ mod unix {
     //! real cross-process protocol in `blueice-ipc`, not something
     //! `core`'s design depends on. A WinUI3/SwiftUI/Qt frontend later
     //! would sit at exactly this same boundary.
+    //! `blueice-frontend --launcher --url <url>` joins the default
+    //! launcher-owned render pass instead of spawning a private core; `--socket`
+    //! selects an explicit launcher socket for isolated runs. Phase 6 uses shared
+    //! mode so an MCP-driven agent and this window observe one state.
     //!
     //! Frame delivery is push-based, not request/reply: `core` doesn't
     //! reply to every `ClientMessage` (a `Click` that doesn't land on a
@@ -35,11 +39,13 @@ mod unix {
     //! touches `core` at all, which is the point: visibility is purely a
     //! `frontend`-side, windowing-layer concern.
     //!
-    //! Stdin commands include `credits`, which navigates to `core`'s built-in
-    //! `about:credits` page (`blueice_engine::credits`) -- BlueIce's
-    //! Help/About/Credits screen (`phase-4-human-rendering-path/PLAN.md`) -- and
-    //! Phase 16's `tab-new`/`tab-close`/`tab N` plus group commands. They remain
-    //! a testable stand-in for native menu/toolbar controls.
+    //! Stdin commands include `credits` and `settings`, which navigate to core's
+    //! built-in informational pages, plus Phase 16's `tab-new`/`tab-close`/`tab
+    //! N` and group commands. The ordinary pointer focus and keyboard path writes
+    //! only to the core-owned currently focused native text input, so the
+    //! `about:settings` custom blocked-host and phrase fields are usable without turning the
+    //! frontend into an arbitrary DOM-writing client. These remain a testable
+    //! stand-in for native menu/toolbar controls.
     //! `frontend` doesn't depend on `blueice-engine` to know that URL --
     //! like any other URL sent over `ClientMessage::Navigate`, it's just a
     //! string this process and `core` both happen to agree on, the same
@@ -47,7 +53,10 @@ mod unix {
     //! would.
 
     use blueice_ipc::downloads::{default_downloads_socket_path, DownloadsClient, TransferInfo};
-    use blueice_ipc::{shm, ClientMessage, ServerMessage, TabGroupSummary, TabSummary};
+    use blueice_ipc::{
+        shm, ClientMessage, ExtensionPopup, ServerMessage, TabGroupSummary, TabSummary,
+    };
+    use blueice_launcher::{default_rendezvous_socket_path, trusted_window};
     use softbuffer::{Context, Surface};
     use std::collections::{HashMap, HashSet};
     use std::io::BufRead;
@@ -60,7 +69,14 @@ mod unix {
     use winit::application::ApplicationHandler;
     use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
     use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+    use winit::keyboard::{Key, NamedKey};
     use winit::window::{Window, WindowId};
+
+    mod assistant_panel;
+    mod debug_aids;
+    mod permission_panel;
+    use assistant_panel::{AssistantCommand, AssistantPanel};
+    use permission_panel::{PanelCommand, PermissionPanel};
 
     /// Repacks RGBA8 (as produced by `blueice_raster::Pixmap`) into
     /// softbuffer's expected `0x00RRGGBB` word per pixel. The page
@@ -159,6 +175,14 @@ mod unix {
     /// DOWNLOADS_URL`) -- duplicated for the same reason as `CREDITS_URL`.
     const DOWNLOADS_URL: &str = "about:downloads";
 
+    /// The built-in gatekeeper settings page. This remains a wire-level string
+    /// because the frontend is intentionally a separate process from `core`.
+    const GATEKEEPER_SETTINGS_URL: &str = "about:settings";
+
+    /// The built-in assistant panel (`blueice_engine::assistant_page::
+    /// ASSISTANT_URL`), a wire-level string for the same reason.
+    const ASSISTANT_URL: &str = "about:assistant";
+
     /// Native window chrome is local to this frontend. `core` receives page
     /// coordinates below it, while the tab strip itself is rendered here from the
     /// same core-owned tab/group state an MCP observer can inspect.
@@ -167,6 +191,7 @@ mod unix {
     const GROUP_HEADER_WIDTH: u32 = 104;
     const HISTORY_BUTTON_WIDTH: u32 = 26;
     const NEW_TAB_WIDTH: u32 = 32;
+    const EXTENSION_BUTTON_WIDTH: u32 = 200;
     const CHROME_BG: u32 = 0x0020_2228;
     const TAB_BG: u32 = 0x0035_3943;
     const SELECTED_TAB_BG: u32 = 0x0053_5968;
@@ -180,10 +205,18 @@ mod unix {
             message: ServerMessage,
         },
         Disconnected,
+        TrustedPermissions(trusted_window::TrustedWindowReply),
         SetVisible(bool),
         Navigate(String),
         GoBack,
         GoForward,
+        /// `translate <tag|off>`, `original`, `translated`, `translation`: live
+        /// translation controls, sent to the selected tab like history commands.
+        Translation(ClientMessage),
+        /// `summarize`, `organize <instruction>`: assistant tasks on the selected
+        /// tab. The result arrives later and is printed (and shown on
+        /// `about:assistant`, which the `assistant` command opens).
+        AssistantTask(ClientMessage),
         OpenTab,
         CloseSelectedTab,
         SelectTab(u64),
@@ -201,8 +234,13 @@ mod unix {
     struct CurrentFrame {
         width: u32,
         height: u32,
+        frame_source: u64,
         generation: u64,
         pixels_xrgb: Vec<u32>,
+    }
+
+    fn should_replace_frame(existing: &CurrentFrame, frame_source: u64, generation: u64) -> bool {
+        existing.frame_source != frame_source || generation > existing.generation
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -230,6 +268,7 @@ mod unix {
         Close(u64),
         ToggleGroup(u64),
         NewTab,
+        ExtensionToolbar,
     }
 
     #[derive(Debug, Clone)]
@@ -258,10 +297,15 @@ mod unix {
         can_go_back: bool,
         can_go_forward: bool,
         new_tab: Rect,
+        extension_toolbar: Option<(Rect, String)>,
     }
 
     struct App {
-        core: Child,
+        /// The frontend owns and reaps a core only in its historical
+        /// standalone mode. Phase 6's shared-observer mode connects to a
+        /// launcher rendezvous socket, which belongs to the launcher and
+        /// must stay alive when this window closes.
+        core: Option<Child>,
         writer: UnixStream,
         window: Option<Rc<Window>>,
         surface: Option<Surface<Rc<Window>, Rc<Window>>>,
@@ -272,6 +316,30 @@ mod unix {
         /// tab lifecycle event, while selected-tab chrome stays local here.
         history: HashMap<u64, (bool, bool)>,
         groups: Vec<TabGroupSummary>,
+        extension_toolbar_label: Option<String>,
+        extension_popup: Option<ExtensionPopup>,
+        /// State from the launcher-owned anonymous child pipe. An ordinary
+        /// manually attached frontend never receives this channel or permission
+        /// confirmation UI.
+        trusted_permissions: Option<trusted_window::TrustedWindowReply>,
+        trusted_window_stdio: bool,
+        trusted_request_pending: bool,
+        trusted_refresh_after_pending: bool,
+        trusted_frame_source: Option<u64>,
+        permission_panel: PermissionPanel,
+        /// The native assistant-settings panel (F9): review an agent's proposal,
+        /// edit the numeric settings. Its requests use the same private pipe.
+        assistant_panel: AssistantPanel,
+        /// Snapshots of the window for debugging (`BLUEICE_FRONTEND_SNAPSHOT`).
+        snapshots: Option<debug_aids::Snapshots>,
+        /// Whether the request now in flight was the assistant panel's, so its reply
+        /// (including a rejection) is routed to that panel and not the permissions one.
+        trusted_request_for_assistant: bool,
+        /// The launcher may consider the child ready only after the real native
+        /// window has been created, not merely after the core socket connects.
+        trusted_window_inspection_pending: bool,
+        /// Opt-in Phase 6 evidence badge, never drawn into core-owned page pixels.
+        show_generation: bool,
         selected_tab: Option<u64>,
         pending_open: HashSet<u64>,
         next_request_id: u64,
@@ -281,6 +349,55 @@ mod unix {
     }
 
     impl App {
+        fn send_trusted_request(&mut self, request: trusted_window::TrustedWindowRequest) {
+            if !self.trusted_window_stdio || self.trusted_request_pending {
+                return;
+            }
+            if matches!(&request, trusted_window::TrustedWindowRequest::Inspect) {
+                self.trusted_permissions = None;
+                self.permission_panel.begin_inspection();
+            }
+            let for_assistant = matches!(
+                &request,
+                trusted_window::TrustedWindowRequest::InspectAssistantSettings
+                    | trusted_window::TrustedWindowRequest::ApproveAssistantProposal { .. }
+                    | trusted_window::TrustedWindowRequest::DenyAssistantProposal { .. }
+                    | trusted_window::TrustedWindowRequest::EditAssistantSettings { .. }
+            );
+            match trusted_window::write_request(&mut std::io::stdout(), &request) {
+                Ok(()) => {
+                    self.trusted_request_pending = true;
+                    self.trusted_request_for_assistant = for_assistant;
+                }
+                Err(error) => {
+                    eprintln!("blueice-frontend: private launcher pipe failed: {error}");
+                    // A late grant must never outlive this native authority if
+                    // its request/reply transport becomes uncertain. Exiting
+                    // closes our request pipe; the launcher then kills core.
+                    std::process::exit(1);
+                }
+            }
+            self.request_redraw();
+        }
+
+        fn handle_assistant_panel_command(&mut self, command: AssistantCommand) {
+            if let AssistantCommand::Send(request) = command {
+                self.send_trusted_request(request);
+            }
+            self.request_redraw();
+        }
+
+        fn handle_permission_panel_command(&mut self, command: PanelCommand) {
+            match command {
+                PanelCommand::None => {}
+                PanelCommand::Refresh => {
+                    self.send_trusted_request(trusted_window::TrustedWindowRequest::Inspect);
+                }
+                PanelCommand::Change(request) => self.send_trusted_request(request),
+            }
+            self.request_redraw();
+        }
+
         fn send_unscoped(&mut self, msg: &ClientMessage) {
             if let Err(e) =
                 blueice_ipc::write_client_message_with_ids(&mut self.writer, None, None, msg)
@@ -336,9 +453,10 @@ mod unix {
             height: u32,
             generation: u64,
         ) {
+            let frame_source = blueice_ipc::shm::frame_source_id_for_path(shm_path);
             if let Some(existing) = self.frames.get(&tab_id) {
-                if generation <= existing.generation {
-                    return; // stale frame, already superseded
+                if !should_replace_frame(existing, frame_source, generation) {
+                    return; // stale frame from this core generation
                 }
             }
             match shm::map_frame(Path::new(shm_path)) {
@@ -348,10 +466,30 @@ mod unix {
                         CurrentFrame {
                             width,
                             height,
+                            frame_source,
                             generation,
                             pixels_xrgb: rgba_to_xrgb(&mapped),
                         },
                     );
+                    if self.trusted_window_stdio
+                        && self
+                            .trusted_frame_source
+                            .replace(frame_source)
+                            .is_some_and(|previous| previous != frame_source)
+                    {
+                        // A cutover resets process-local optional grants. Never
+                        // leave the old generation's displayed consent state
+                        // actionable while the new core's state is unknown.
+                        self.trusted_permissions = None;
+                        self.permission_panel.invalidate_for_cutover();
+                        if self.trusted_request_pending {
+                            self.trusted_refresh_after_pending = true;
+                        } else {
+                            self.send_trusted_request(
+                                trusted_window::TrustedWindowRequest::Inspect,
+                            );
+                        }
+                    }
                     self.selected_tab.get_or_insert(tab_id);
                     if let Some(window) = &self.window {
                         window.request_redraw();
@@ -462,7 +600,51 @@ mod unix {
             let page = selected
                 .and_then(|tab| tab.url.as_deref())
                 .unwrap_or("new tab");
-            window.set_title(&format!("BlueIce — {group_name}{page}"));
+            let extension_status = match self.trusted_permissions.as_ref() {
+                Some(trusted_window::TrustedWindowReply::State {
+                    installed: Some(package),
+                    ..
+                }) => {
+                    format!(
+                        " · Extension: {} ({} optional)",
+                        permission_panel::safe_extension_name(&package.name),
+                        package.optional.len()
+                    )
+                }
+                Some(trusted_window::TrustedWindowReply::EphemeralReview {
+                    installed: package,
+                    ..
+                })
+                | Some(trusted_window::TrustedWindowReply::EphemeralArmed {
+                    installed: package,
+                    ..
+                }) => {
+                    format!(
+                        " · Extension: {} ({} optional)",
+                        permission_panel::safe_extension_name(&package.name),
+                        package.optional.len()
+                    )
+                }
+                Some(trusted_window::TrustedWindowReply::State {
+                    installed: None, ..
+                }) => " · No installed extension".to_string(),
+                Some(trusted_window::TrustedWindowReply::Rejected { .. }) => {
+                    " · Permission inspection unavailable".to_string()
+                }
+                // Never stored here: assistant replies go to their own panel.
+                Some(trusted_window::TrustedWindowReply::AssistantSettingsState { .. }) => {
+                    String::new()
+                }
+                None => String::new(),
+            };
+            let permission_hint = if self.trusted_window_stdio {
+                " · F8 Permissions · F9 Assistant"
+            } else {
+                ""
+            };
+            window.set_title(&format!(
+                "BlueIce — {group_name}{page}{extension_status}{permission_hint}"
+            ));
         }
 
         fn open_tab(&mut self) {
@@ -501,8 +683,44 @@ mod unix {
                 self.selected_tab,
                 &self.history,
                 size.width,
+                self.extension_toolbar_label.as_deref(),
             );
-            let pixels = compose_window(size.width, size.height, self.selected_frame(), &strip);
+            let popup = self
+                .extension_popup
+                .as_ref()
+                .filter(|popup| Some(popup.tab_id) == self.selected_tab);
+            let frame = self.selected_frame();
+            let generation_badge = if self.show_generation {
+                self.selected_tab
+                    .zip(frame.map(|frame| (frame.frame_source, frame.generation)))
+                    .map(|(tab_id, (frame_source, generation))| (frame_source, tab_id, generation))
+            } else {
+                None
+            };
+            let mut pixels = compose_window(
+                size.width,
+                size.height,
+                frame,
+                &strip,
+                popup,
+                generation_badge,
+            );
+            self.permission_panel.draw(
+                &mut pixels,
+                size.width,
+                size.height,
+                self.trusted_permissions.as_ref(),
+                self.trusted_request_pending,
+            );
+            self.assistant_panel.draw(
+                &mut pixels,
+                size.width,
+                size.height,
+                self.trusted_request_pending,
+            );
+            if let Some(snapshots) = self.snapshots.as_mut() {
+                snapshots.maybe_write(&pixels, size.width, size.height, std::time::Instant::now());
+            }
             let Some(surface) = &mut self.surface else {
                 return;
             };
@@ -519,6 +737,13 @@ mod unix {
 
     impl TabStrip {
         fn hit(&self, x: f64, y: f64) -> Option<TabStripHit> {
+            if self
+                .extension_toolbar
+                .as_ref()
+                .is_some_and(|(rect, _)| rect.contains(x, y))
+            {
+                return Some(TabStripHit::ExtensionToolbar);
+            }
             if self.back.contains(x, y) {
                 return self.can_go_back.then_some(TabStripHit::GoBack);
             }
@@ -549,6 +774,7 @@ mod unix {
         selected_tab: Option<u64>,
         history: &HashMap<u64, (bool, bool)>,
         window_width: u32,
+        extension_toolbar_label: Option<&str>,
     ) -> TabStrip {
         let mut items = Vec::new();
         let mut seen_groups = HashSet::new();
@@ -568,7 +794,30 @@ mod unix {
             height: TAB_STRIP_HEIGHT,
         };
         let mut x = HISTORY_BUTTON_WIDTH.saturating_mul(2);
-        let available_width = window_width.saturating_sub(NEW_TAB_WIDTH);
+        // Reserve native chrome space only when the window can show the whole
+        // button; never let extension text cover history or tab controls.
+        let extension_toolbar =
+            extension_toolbar_label
+                .filter(|_| window_width >= 320)
+                .map(|label| {
+                    (
+                        Rect {
+                            x: window_width - NEW_TAB_WIDTH - EXTENSION_BUTTON_WIDTH,
+                            y: 0,
+                            width: EXTENSION_BUTTON_WIDTH,
+                            height: TAB_STRIP_HEIGHT,
+                        },
+                        format!("Ext: {label}"),
+                    )
+                });
+        let available_width = window_width.saturating_sub(
+            NEW_TAB_WIDTH
+                + if extension_toolbar.is_some() {
+                    EXTENSION_BUTTON_WIDTH
+                } else {
+                    0
+                },
+        );
         for tab in tabs {
             let group = tab
                 .group_id
@@ -615,6 +864,7 @@ mod unix {
                 width: NEW_TAB_WIDTH,
                 height: TAB_STRIP_HEIGHT,
             },
+            extension_toolbar,
         }
     }
 
@@ -662,6 +912,8 @@ mod unix {
         height: u32,
         frame: Option<&CurrentFrame>,
         strip: &TabStrip,
+        popup: Option<&ExtensionPopup>,
+        generation_badge: Option<(u64, u64, u64)>,
     ) -> Vec<u32> {
         let mut pixels = vec![0x00FF_FFFF; width as usize * height as usize];
         if let Some(frame) = frame {
@@ -781,7 +1033,189 @@ mod unix {
             "+",
             TEXT,
         );
+        if let Some((rect, label)) = &strip.extension_toolbar {
+            draw_rect(&mut pixels, width, height, *rect, 0x003A_526C);
+            draw_label(
+                &mut pixels,
+                width,
+                height,
+                rect.x + 8,
+                rect.y + 12,
+                label,
+                TEXT,
+            );
+        }
+        if let Some(popup) = popup {
+            draw_extension_popup(&mut pixels, width, height, popup);
+        }
+        if let Some((frame_source, tab_id, generation)) = generation_badge {
+            draw_generation_badge(&mut pixels, width, height, frame_source, tab_id, generation);
+        }
         pixels
+    }
+
+    /// Identifies the exact core frame the human window is currently presenting.
+    /// This is window chrome for evidence capture, not a mutation of shared page
+    /// pixels, so the MCP screenshot remains the unadorned core-rendered frame.
+    fn draw_generation_badge(
+        pixels: &mut [u32],
+        width: u32,
+        height: u32,
+        frame_source: u64,
+        tab_id: u64,
+        generation: u64,
+    ) {
+        let label = format!("SRC:{frame_source:016X} TAB:{tab_id} GEN:{generation}");
+        let badge_width = label.len() as u32 * 6 + 12;
+        if badge_width + 8 > width || height < TAB_STRIP_HEIGHT + 28 {
+            return;
+        }
+        let rect = Rect {
+            x: width - badge_width - 8,
+            y: height - 24,
+            width: badge_width,
+            height: 17,
+        };
+        draw_rect(pixels, width, height, rect, 0x003A_526C);
+        draw_text_line(
+            pixels,
+            width,
+            height,
+            rect.x + 6,
+            rect.y + 5,
+            &label,
+            label.len(),
+            0x00FF_FFFF,
+        );
+    }
+
+    /// A browser-owned panel. Guest text can only fill bounded lines and one
+    /// optional action label; it cannot supply HTML, links, arbitrary controls,
+    /// coordinates, or chrome colors.
+    fn draw_extension_popup(pixels: &mut [u32], width: u32, height: u32, popup: &ExtensionPopup) {
+        if width < 120 || height < TAB_STRIP_HEIGHT + 100 {
+            return;
+        }
+        let panel_width = width.saturating_sub(16).min(360);
+        let chars_per_line = ((panel_width.saturating_sub(20)) / 6).min(50) as usize;
+        let line_count = popup.body.len().div_ceil(chars_per_line.max(1));
+        let panel = Rect {
+            x: (width - panel_width) / 2,
+            y: TAB_STRIP_HEIGHT + 8,
+            width: panel_width,
+            height: 70 + line_count as u32 * 14 + if popup.action_label.is_some() { 30 } else { 0 },
+        };
+        draw_rect(pixels, width, height, panel, 0x0020_2228);
+        let inner = Rect {
+            x: panel.x + 2,
+            y: panel.y + 2,
+            width: panel.width - 4,
+            height: panel.height - 4,
+        };
+        draw_rect(pixels, width, height, inner, 0x00_F5_F5_EB);
+        let header = Rect {
+            x: inner.x,
+            y: inner.y,
+            width: inner.width,
+            height: 19,
+        };
+        draw_rect(pixels, width, height, header, 0x003A_526C);
+        draw_text_line(
+            pixels,
+            width,
+            height,
+            inner.x + 8,
+            inner.y + 6,
+            "EXTENSION MESSAGE",
+            chars_per_line,
+            0x00FF_FFFF,
+        );
+        draw_text_line(
+            pixels,
+            width,
+            height,
+            inner.x + 8,
+            inner.y + 30,
+            &popup.title,
+            chars_per_line.min(20),
+            TEXT,
+        );
+        for (line, chunk) in popup
+            .body
+            .as_bytes()
+            .chunks(chars_per_line.max(1))
+            .enumerate()
+        {
+            let text = std::str::from_utf8(chunk).unwrap_or_default();
+            draw_text_line(
+                pixels,
+                width,
+                height,
+                inner.x + 8,
+                inner.y + 51 + line as u32 * 14,
+                text,
+                chars_per_line,
+                TEXT,
+            );
+        }
+        if let (Some(label), Some(rect)) = (
+            popup.action_label.as_deref(),
+            extension_popup_action_rect(width, height, popup),
+        ) {
+            draw_rect(pixels, width, height, rect, 0x003A_526C);
+            draw_text_line(
+                pixels,
+                width,
+                height,
+                rect.x + 8,
+                rect.y + 7,
+                label,
+                20,
+                0x00FF_FFFF,
+            );
+        }
+    }
+
+    fn extension_popup_action_rect(
+        width: u32,
+        height: u32,
+        popup: &ExtensionPopup,
+    ) -> Option<Rect> {
+        let label = popup.action_label.as_deref()?;
+        if popup.id == 0 || width < 120 || height < TAB_STRIP_HEIGHT + 100 {
+            return None;
+        }
+        let panel_width = width.saturating_sub(16).min(360);
+        let chars_per_line = ((panel_width.saturating_sub(20)) / 6).min(50) as usize;
+        let line_count = popup.body.len().div_ceil(chars_per_line.max(1));
+        let button_width = (label.len() as u32 * 6 + 16).min(panel_width.saturating_sub(20));
+        let rect = Rect {
+            x: (width - button_width) / 2,
+            y: TAB_STRIP_HEIGHT + 8 + 55 + line_count as u32 * 14,
+            width: button_width,
+            height: 22,
+        };
+        (rect.y.saturating_add(rect.height) <= height).then_some(rect)
+    }
+
+    /// A visible extension popup owns keyboard focus in the human window. Only
+    /// these browser-defined commands are allowed; every other key is consumed
+    /// instead of reaching a form control behind the popup.
+    fn extension_popup_key_message(
+        popup: &ExtensionPopup,
+        key: &Key,
+        width: u32,
+        height: u32,
+    ) -> Option<ClientMessage> {
+        match key {
+            Key::Named(NamedKey::Escape) => Some(ClientMessage::DismissExtensionPopup),
+            Key::Named(NamedKey::Enter | NamedKey::Space)
+                if extension_popup_action_rect(width, height, popup).is_some() =>
+            {
+                Some(ClientMessage::ActivateExtensionPopupAction { popup_id: popup.id })
+            }
+            _ => None,
+        }
     }
 
     fn draw_rect(pixels: &mut [u32], width: u32, height: u32, rect: Rect, color: u32) {
@@ -810,7 +1244,21 @@ mod unix {
         text: &str,
         color: u32,
     ) {
-        for (index, character) in text.chars().take(15).enumerate() {
+        draw_text_line(pixels, width, height, x, y, text, 15, color);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_text_line(
+        pixels: &mut [u32],
+        width: u32,
+        height: u32,
+        x: u32,
+        y: u32,
+        text: &str,
+        limit: usize,
+        color: u32,
+    ) {
+        for (index, character) in text.chars().take(limit).enumerate() {
             let glyph_x = x + index as u32 * 6;
             for (row, bits) in glyph(character).iter().enumerate() {
                 for column in 0..5 {
@@ -949,13 +1397,64 @@ mod unix {
             ':' => [0, 0b01100, 0b01100, 0, 0b01100, 0b01100, 0],
             '+' => [0, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0],
             ' ' => [0; 7],
+            '(' => [
+                0b00010, 0b00100, 0b01000, 0b01000, 0b01000, 0b00100, 0b00010,
+            ],
+            ')' => [
+                0b01000, 0b00100, 0b00010, 0b00010, 0b00010, 0b00100, 0b01000,
+            ],
+            ',' => [0, 0, 0, 0, 0b01100, 0b00100, 0b01000],
+            '\'' => [0b00100, 0b00100, 0b01000, 0, 0, 0, 0],
+            '"' => [0b01010, 0b01010, 0, 0, 0, 0, 0],
+            '_' => [0, 0, 0, 0, 0, 0, 0b11111],
+            '=' => [0, 0, 0b11111, 0, 0b11111, 0, 0],
+            '>' => [
+                0b10000, 0b01000, 0b00100, 0b00010, 0b00100, 0b01000, 0b10000,
+            ],
+            '<' => [
+                0b00001, 0b00010, 0b00100, 0b01000, 0b00100, 0b00010, 0b00001,
+            ],
+            '!' => [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0, 0b00100],
+            '?' => [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0, 0b00100],
+            ';' => [0, 0b01100, 0b01100, 0, 0b01100, 0b00100, 0b01000],
+            '%' => [
+                0b11001, 0b11010, 0b00010, 0b00100, 0b01000, 0b01011, 0b10011,
+            ],
+            '&' => [
+                0b01100, 0b10010, 0b10100, 0b01000, 0b10101, 0b10010, 0b01101,
+            ],
+            '[' => [
+                0b01110, 0b01000, 0b01000, 0b01000, 0b01000, 0b01000, 0b01110,
+            ],
+            ']' => [
+                0b01110, 0b00010, 0b00010, 0b00010, 0b00010, 0b00010, 0b01110,
+            ],
+            '*' => [0, 0b10101, 0b01110, 0b11111, 0b01110, 0b10101, 0],
+            '#' => [
+                0b01010, 0b01010, 0b11111, 0b01010, 0b11111, 0b01010, 0b01010,
+            ],
+            // A hollow box: an honest "no glyph for this character", not one that
+            // looks like a real letter or digit.
             _ => [
-                0b11111, 0b10001, 0b00110, 0b00100, 0b00110, 0b10001, 0b11111,
+                0b11111, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11111,
             ],
         }
     }
 
     impl ApplicationHandler<UserEvent> for App {
+        /// Saves a held debug snapshot when it falls due, and wakes the loop for it.
+        fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+            let Some(snapshots) = self.snapshots.as_mut() else {
+                return;
+            };
+            let now = std::time::Instant::now();
+            snapshots.flush_due(now);
+            event_loop.set_control_flow(match snapshots.next_due() {
+                Some(due) => winit::event_loop::ControlFlow::WaitUntil(due),
+                None => winit::event_loop::ControlFlow::Wait,
+            });
+        }
+
         fn resumed(&mut self, event_loop: &ActiveEventLoop) {
             if self.window.is_some() {
                 return;
@@ -984,6 +1483,10 @@ mod unix {
             }
             self.refresh_title();
             self.redraw();
+            if self.trusted_window_inspection_pending {
+                self.send_trusted_request(trusted_window::TrustedWindowRequest::Inspect);
+                self.trusted_window_inspection_pending = false;
+            }
         }
 
         fn window_event(
@@ -1007,6 +1510,9 @@ mod unix {
                 WindowEvent::RedrawRequested => self.redraw(),
                 WindowEvent::CursorMoved { position, .. } => {
                     self.cursor = (position.x, position.y);
+                    if self.permission_panel.is_open() || self.assistant_panel.is_open() {
+                        return;
+                    }
                     // Forwarded so `core` becomes the single source of
                     // truth for "what's hovered" -- see
                     // `phase-1-ai-representation-layer/PLAN.md` §4 and
@@ -1024,6 +1530,30 @@ mod unix {
                     ..
                 } => {
                     let (x, y) = self.cursor;
+                    if self.assistant_panel.is_open() {
+                        let command = self.assistant_panel.click(
+                            x,
+                            y,
+                            self.window_size.0,
+                            self.window_size.1,
+                            self.trusted_request_pending,
+                        );
+                        self.handle_assistant_panel_command(command);
+                        return;
+                    }
+                    if self.permission_panel.is_open() {
+                        let command = self.permission_panel.click_with_tab(
+                            x,
+                            y,
+                            self.window_size.0,
+                            self.window_size.1,
+                            self.trusted_permissions.as_ref(),
+                            self.trusted_request_pending,
+                            self.selected_tab,
+                        );
+                        self.handle_permission_panel_command(command);
+                        return;
+                    }
                     if y < f64::from(TAB_STRIP_HEIGHT) {
                         let strip = tab_strip(
                             &self.tabs,
@@ -1031,6 +1561,7 @@ mod unix {
                             self.selected_tab,
                             &self.history,
                             self.window_size.0,
+                            self.extension_toolbar_label.as_deref(),
                         );
                         match strip.hit(x, y) {
                             Some(TabStripHit::GoBack) => {
@@ -1051,21 +1582,134 @@ mod unix {
                                 self.toggle_group(group_id);
                             }
                             Some(TabStripHit::NewTab) => self.open_tab(),
+                            Some(TabStripHit::ExtensionToolbar) => {
+                                self.send_selected(&ClientMessage::ActivateExtensionToolbar);
+                            }
                             None => {}
                         }
                     } else {
-                        self.send_selected(&ClientMessage::Click {
-                            x,
-                            y: y - f64::from(TAB_STRIP_HEIGHT),
-                        });
+                        if let Some(popup) = self
+                            .extension_popup
+                            .as_ref()
+                            .filter(|popup| Some(popup.tab_id) == self.selected_tab)
+                        {
+                            if extension_popup_action_rect(
+                                self.window_size.0,
+                                self.window_size.1,
+                                popup,
+                            )
+                            .is_some_and(|rect| rect.contains(x, y))
+                            {
+                                self.send_selected(&ClientMessage::ActivateExtensionPopupAction {
+                                    popup_id: popup.id,
+                                });
+                            } else {
+                                self.send_selected(&ClientMessage::DismissExtensionPopup);
+                            }
+                        } else {
+                            self.send_selected(&ClientMessage::Click {
+                                x,
+                                y: y - f64::from(TAB_STRIP_HEIGHT),
+                            });
+                        }
                     }
                 }
                 WindowEvent::MouseWheel { delta, .. } => {
+                    if self.permission_panel.is_open() {
+                        self.permission_panel
+                            .scroll(delta, self.trusted_permissions.as_ref());
+                        self.request_redraw();
+                        return;
+                    }
+                    if self
+                        .extension_popup
+                        .as_ref()
+                        .is_some_and(|popup| Some(popup.tab_id) == self.selected_tab)
+                    {
+                        return;
+                    }
                     let delta_y = match delta {
                         MouseScrollDelta::LineDelta(_, y) => -y as f64 * 20.0,
                         MouseScrollDelta::PixelDelta(pos) => -pos.y,
                     };
                     self.send_selected(&ClientMessage::Scroll { delta_y });
+                }
+                WindowEvent::KeyboardInput { event, .. }
+                    if event.state == ElementState::Pressed =>
+                {
+                    if self.trusted_window_stdio
+                        && !event.repeat
+                        && event.logical_key == Key::Named(NamedKey::F8)
+                    {
+                        if self.permission_panel.toggle() {
+                            self.send_trusted_request(
+                                trusted_window::TrustedWindowRequest::Inspect,
+                            );
+                        }
+                        self.request_redraw();
+                        return;
+                    }
+                    if self.trusted_window_stdio
+                        && !event.repeat
+                        && event.logical_key == Key::Named(NamedKey::F9)
+                    {
+                        if self.assistant_panel.toggle() {
+                            self.send_trusted_request(
+                                trusted_window::TrustedWindowRequest::InspectAssistantSettings,
+                            );
+                        }
+                        self.request_redraw();
+                        return;
+                    }
+                    if self.assistant_panel.is_open() {
+                        let command = self.assistant_panel.key(
+                            &event.logical_key,
+                            self.trusted_request_pending,
+                            event.repeat,
+                        );
+                        self.handle_assistant_panel_command(command);
+                        return;
+                    }
+                    if self.permission_panel.is_open() {
+                        let command = self.permission_panel.key(
+                            &event.logical_key,
+                            self.trusted_permissions.as_ref(),
+                            self.trusted_request_pending,
+                            self.window_size,
+                            event.repeat,
+                        );
+                        self.handle_permission_panel_command(command);
+                        return;
+                    }
+                    if let Some(popup) = self
+                        .extension_popup
+                        .as_ref()
+                        .filter(|popup| Some(popup.tab_id) == self.selected_tab)
+                    {
+                        if let Some(message) = extension_popup_key_message(
+                            popup,
+                            &event.logical_key,
+                            self.window_size.0,
+                            self.window_size.1,
+                        ) {
+                            self.send_selected(&message);
+                        }
+                        return;
+                    }
+                    match event.logical_key {
+                        Key::Named(NamedKey::Backspace) => {
+                            self.send_selected(&ClientMessage::DeleteBackward);
+                        }
+                        _ => {
+                            if let Some(text) =
+                                event.text.as_deref().filter(|text| !text.is_empty())
+                            {
+                                self.send_selected(&ClientMessage::InsertText {
+                                    text: text.to_string(),
+                                });
+                            }
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -1128,6 +1772,17 @@ mod unix {
                             self.request_redraw();
                         }
                     }
+                    ServerMessage::AssistantResult { kind, text } => {
+                        println!("{}", assistant_result_line(kind, &text))
+                    }
+                    ServerMessage::TranslationState {
+                        language,
+                        available,
+                        shown,
+                    } => println!(
+                        "{}",
+                        translation_state_line(tab_id, language.as_deref(), available, shown)
+                    ),
                     ServerMessage::TabGroupCreated(group)
                     | ServerMessage::TabGroupUpdated(group) => {
                         self.upsert_group(group);
@@ -1137,6 +1792,29 @@ mod unix {
                     }
                     ServerMessage::TabGroupClosed { group_id } => self.close_group(group_id),
                     ServerMessage::TabGroups(groups) => self.replace_groups(groups),
+                    ServerMessage::ExtensionToolbar { label } => {
+                        self.extension_toolbar_label = label;
+                        self.request_redraw();
+                    }
+                    ServerMessage::ExtensionPopup { popup } => {
+                        self.extension_popup = popup;
+                        self.request_redraw();
+                    }
+                    ServerMessage::FormResubmission { url, .. } => {
+                        eprintln!("blueice-frontend: form resubmission for {url} requires a frontend with confirmation support");
+                    }
+                    ServerMessage::NavigationDownloadOffered { navigation_id, .. } => {
+                        if let Some(tab_id) = tab_id {
+                            self.send_selected_to(
+                                tab_id,
+                                &ClientMessage::ContinueNavigationDownload {
+                                    navigation_id,
+                                    accept: false,
+                                },
+                            );
+                        }
+                        eprintln!("blueice-frontend: automatic response downloads require native download support");
+                    }
                     ServerMessage::Error { message } => {
                         eprintln!("blueice-frontend: core reported an error: {message}");
                     }
@@ -1151,8 +1829,8 @@ mod unix {
                         url,
                     } => {
                         eprintln!(
-                            "blueice-frontend: core's gatekeeper blocked {url} ({category}): {reason}"
-                        );
+                        "blueice-frontend: core's gatekeeper blocked {url} ({category}): {reason}"
+                    );
                     }
                     // This reference frontend has no AI-facing consumer of its
                     // own -- a Representation/Dom only arrives if something
@@ -1170,11 +1848,57 @@ mod unix {
                     | ServerMessage::BlueTsScriptReports(_)
                     | ServerMessage::BlueJsScriptReports(_)
                     | ServerMessage::Hello { .. }
-                    | ServerMessage::Unknown => {}
+                    | ServerMessage::NavigationStarted { .. }
+                    | ServerMessage::NavigationDownloadStarted { .. }
+                    | ServerMessage::FormResubmissionResolved { .. }
+                    | ServerMessage::Unknown
+                    | ServerMessage::FindState(_)
+                    | ServerMessage::WindowState(_)
+                    | ServerMessage::BrowserContextState(_)
+                    | ServerMessage::ViewportState(_)
+                    | ServerMessage::FileInputState(_)
+                    | ServerMessage::NativeActivationCompleted { .. }
+                    | ServerMessage::NativeDragState(_)
+                    | ServerMessage::PrintState(_)
+                    | ServerMessage::AccessibilityAcknowledged(_)
+                    | ServerMessage::AccessibilityRevealed(_)
+                    | ServerMessage::AccessibilityTextState(_)
+                    | ServerMessage::DisplayPreferencesState(_)
+                    | ServerMessage::ContextMenu(_)
+                    | ServerMessage::ContextMenuLink { .. }
+                    | ServerMessage::AssistantPageResult { .. }
+                    | ServerMessage::NavigationSessionState { .. }
+                    | ServerMessage::TextInputState(_) => {}
                 },
                 UserEvent::Disconnected => {
                     eprintln!("blueice-frontend: core disconnected");
                     event_loop.exit();
+                }
+                UserEvent::TrustedPermissions(reply) => {
+                    self.trusted_request_pending = false;
+                    // An assistant-settings reply (or a rejection of one of its
+                    // requests) belongs to that panel and must not disturb the
+                    // permission panel's state or its cutover re-inspection.
+                    let for_assistant = std::mem::take(&mut self.trusted_request_for_assistant);
+                    if for_assistant
+                        || matches!(
+                            &reply,
+                            trusted_window::TrustedWindowReply::AssistantSettingsState { .. }
+                        )
+                    {
+                        self.assistant_panel.on_reply(&reply);
+                        self.request_redraw();
+                        return;
+                    }
+                    if self.trusted_refresh_after_pending {
+                        self.trusted_refresh_after_pending = false;
+                        self.send_trusted_request(trusted_window::TrustedWindowRequest::Inspect);
+                        return;
+                    }
+                    self.permission_panel.on_reply(&reply);
+                    self.trusted_permissions = Some(reply);
+                    self.refresh_title();
+                    self.request_redraw();
                 }
                 UserEvent::SetVisible(visible) => {
                     if let Some(window) = &self.window {
@@ -1188,6 +1912,9 @@ mod unix {
                     url: navigation_url(&url, self.locale),
                 }),
                 UserEvent::GoBack => self.send_selected(&ClientMessage::GoBack),
+                UserEvent::Translation(message) | UserEvent::AssistantTask(message) => {
+                    self.send_selected(&message)
+                }
                 UserEvent::GoForward => self.send_selected(&ClientMessage::GoForward),
                 UserEvent::OpenTab => self.open_tab(),
                 UserEvent::CloseSelectedTab => {
@@ -1224,22 +1951,105 @@ mod unix {
                     });
                 }
                 UserEvent::Quit => {
-                    self.send_unscoped(&ClientMessage::Shutdown);
+                    // A shared launcher is also serving the agent and may
+                    // serve other human windows. Closing one frontend must
+                    // only disconnect that client, never terminate their
+                    // common render pass.
+                    if self.core.is_some() {
+                        self.send_unscoped(&ClientMessage::Shutdown);
+                    }
                     event_loop.exit();
                 }
             }
         }
 
         fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
-            let _ = self.core.wait();
+            if let Some(core) = &mut self.core {
+                let _ = core.wait();
+            }
         }
     }
 
-    /// The URL actually sent for a navigation: the bare downloads page is
-    /// opened in the window's own language (`about:downloads?lang=<locale>`),
-    /// everything else exactly as given.
+    #[derive(Debug, PartialEq)]
+    struct Args {
+        /// The initial page, preserving the original positional-URL CLI
+        /// convention for standalone use.
+        url: String,
+        /// A launcher rendezvous socket to join instead of starting a
+        /// private core. This is Phase 6's human-and-agent shared-state
+        /// entry point.
+        socket: Option<PathBuf>,
+        /// Join the launcher's conventional per-user rendezvous socket.
+        launcher: bool,
+        /// Draws the selected tab and exact frame generation in native chrome.
+        show_generation: bool,
+        /// stdin/stdout are dedicated to the launcher-owned child pipe rather
+        /// than operator commands. This flag alone conveys no authority: only
+        /// the exact child whose pipe the launcher owns receives replies.
+        trusted_window_stdio: bool,
+    }
+
+    fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
+        let mut url = None;
+        let mut socket = None;
+        let mut launcher = false;
+        let mut show_generation = false;
+        let mut trusted_window_stdio = false;
+        let mut args = args;
+        while let Some(argument) = args.next() {
+            match argument.as_str() {
+                "--socket" => {
+                    if launcher {
+                        return Err("--socket cannot be combined with --launcher".to_string());
+                    }
+                    let value = args
+                        .next()
+                        .ok_or_else(|| "--socket requires a path".to_string())?;
+                    socket = Some(PathBuf::from(value));
+                }
+                "--launcher" => {
+                    if socket.is_some() {
+                        return Err("--launcher cannot be combined with --socket".to_string());
+                    }
+                    launcher = true;
+                }
+                "--show-generation" => show_generation = true,
+                "--trusted-window-stdio" => trusted_window_stdio = true,
+                "--url" => {
+                    let value = args
+                        .next()
+                        .ok_or_else(|| "--url requires a value".to_string())?;
+                    if url.replace(value).is_some() {
+                        return Err("initial URL was specified more than once".to_string());
+                    }
+                }
+                value if value.starts_with('-') => {
+                    return Err(format!("unrecognized argument: {value}"));
+                }
+                value => {
+                    if url.replace(value.to_string()).is_some() {
+                        return Err("only one positional initial URL is supported".to_string());
+                    }
+                }
+            }
+        }
+        if trusted_window_stdio && socket.is_none() && !launcher {
+            return Err("--trusted-window-stdio requires a launcher socket".to_string());
+        }
+        Ok(Args {
+            url: url.unwrap_or_else(|| "https://example.com".to_string()),
+            socket,
+            launcher,
+            show_generation,
+            trusted_window_stdio,
+        })
+    }
+
+    /// The URL actually sent for a navigation: bare built-in pages with localized
+    /// content are opened in the window's own language; everything else stays
+    /// exactly as given.
     fn navigation_url(url: &str, locale: &str) -> String {
-        if url == DOWNLOADS_URL {
+        if url == DOWNLOADS_URL || url == GATEKEEPER_SETTINGS_URL || url == ASSISTANT_URL {
             format!("{url}?lang={locale}")
         } else {
             url.to_string()
@@ -1306,6 +2116,37 @@ mod unix {
         start_download_at(&socket, &spawn, url)
     }
 
+    /// The stdout block for a finished assistant task, so a person driving the
+    /// stdin commands sees the result without opening the panel.
+    fn assistant_result_line(kind: blueice_ipc::AssistantTaskKind, text: &str) -> String {
+        let label = match kind {
+            blueice_ipc::AssistantTaskKind::Summary => "summary",
+            blueice_ipc::AssistantTaskKind::Organized => "organized",
+        };
+        format!("assistant {label}:\n{text}")
+    }
+
+    /// The stdout line reporting a tab's translation state, so a person driving the
+    /// stdin commands sees what core answered (`translation: tab 1, language
+    /// zh-TW, translated`).
+    fn translation_state_line(
+        tab_id: Option<u64>,
+        language: Option<&str>,
+        available: bool,
+        shown: bool,
+    ) -> String {
+        let tab = tab_id.map_or("default tab".to_string(), |id| format!("tab {id}"));
+        let showing = match (available, shown) {
+            (false, _) => "nothing translated on this page",
+            (true, true) => "showing the translation",
+            (true, false) => "showing the original",
+        };
+        format!(
+            "translation: {tab}, language {}, {showing}",
+            language.unwrap_or("off")
+        )
+    }
+
     /// Maps one trimmed stdin line to the event it requests, or `None` for
     /// a blank/unrecognized line -- split out from [`spawn_stdin_commands`]
     /// so this mapping is a plain unit-testable function, not something
@@ -1317,8 +2158,49 @@ mod unix {
             "hide" => Some(UserEvent::SetVisible(false)),
             "credits" => Some(UserEvent::Navigate(CREDITS_URL.to_string())),
             "downloads" => Some(UserEvent::Navigate(DOWNLOADS_URL.to_string())),
+            "settings" => Some(UserEvent::Navigate(GATEKEEPER_SETTINGS_URL.to_string())),
             "back" => Some(UserEvent::GoBack),
             "forward" => Some(UserEvent::GoForward),
+            "assistant" => Some(UserEvent::Navigate(ASSISTANT_URL.to_string())),
+            "summarize" => Some(UserEvent::AssistantTask(ClientMessage::SummarizePage)),
+            other if other.starts_with("organize ") => {
+                let instruction = other["organize ".len()..].trim();
+                if instruction.is_empty() {
+                    eprintln!("blueice-frontend: organize needs an instruction, e.g. organize make a table");
+                    return None;
+                }
+                Some(UserEvent::AssistantTask(ClientMessage::OrganizePage {
+                    instruction: instruction.to_string(),
+                }))
+            }
+            "original" => Some(UserEvent::Translation(ClientMessage::ShowTranslation {
+                shown: false,
+            })),
+            "translated" => Some(UserEvent::Translation(ClientMessage::ShowTranslation {
+                shown: true,
+            })),
+            "translation" => Some(UserEvent::Translation(ClientMessage::GetTranslationState)),
+            "translate off" => Some(UserEvent::Translation(
+                ClientMessage::SetTranslationLanguage {
+                    target_language: None,
+                },
+            )),
+            other if other.starts_with("translate ") => {
+                let tag = other["translate ".len()..].trim();
+                // The core validates the tag too; refusing an obviously bad one
+                // here just avoids a round trip for a typo.
+                if blueice_ipc::assistant::validate_language_tag(tag).is_err() {
+                    eprintln!(
+                        "blueice-frontend: translate needs a language tag such as zh-TW, or off"
+                    );
+                    return None;
+                }
+                Some(UserEvent::Translation(
+                    ClientMessage::SetTranslationLanguage {
+                        target_language: Some(tag.to_string()),
+                    },
+                ))
+            }
             "tab-new" => Some(UserEvent::OpenTab),
             "tab-close" => Some(UserEvent::CloseSelectedTab),
             "quit" => Some(UserEvent::Quit),
@@ -1418,8 +2300,8 @@ mod unix {
             }
             other if !other.is_empty() => {
                 eprintln!(
-                    "blueice-frontend: unrecognized command {other:?} (try tab-new/tab-close/tab <id>/group-new <name> <#RRGGBB>/group-add <tab-id> <group-id>/quit)"
-                );
+                "blueice-frontend: unrecognized command {other:?} (try tab-new/tab-close/tab <id>/group-new <name> <#RRGGBB>/group-add <tab-id> <group-id>/quit)"
+            );
                 None
             }
             _ => None,
@@ -1436,6 +2318,34 @@ mod unix {
                 if let Some(event) = stdin_line_to_event(&line) {
                     let is_quit = matches!(event, UserEvent::Quit);
                     if proxy.send_event(event).is_err() || is_quit {
+                        break;
+                    }
+                }
+            }
+        });
+    }
+
+    fn spawn_trusted_window_reader(proxy: EventLoopProxy<UserEvent>) {
+        std::thread::spawn(move || {
+            let stdin = std::io::stdin();
+            let mut replies = stdin.lock();
+            loop {
+                match trusted_window::read_reply(&mut replies) {
+                    Ok(Some(reply)) => {
+                        if proxy
+                            .send_event(UserEvent::TrustedPermissions(reply))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Ok(None) => {
+                        let _ = proxy.send_event(UserEvent::Disconnected);
+                        break;
+                    }
+                    Err(error) => {
+                        eprintln!("blueice-frontend: trusted launcher pipe ended: {error}");
+                        let _ = proxy.send_event(UserEvent::Disconnected);
                         break;
                     }
                 }
@@ -1467,37 +2377,54 @@ mod unix {
     }
 
     pub(super) fn main() {
-        let url = std::env::args()
-            .nth(1)
-            .unwrap_or_else(|| "https://example.com".to_string());
+        let args = parse_args(std::env::args().skip(1)).unwrap_or_else(|message| {
+            eprintln!("blueice-frontend: {message}");
+            std::process::exit(2);
+        });
 
-        let this_exe = std::env::current_exe().expect("failed to resolve own executable path");
-        let core_bin = sibling_core_binary(&this_exe);
-        let socket_path = unique_socket_path();
-        let _ = std::fs::remove_file(&socket_path);
+        let Args {
+            url,
+            socket,
+            launcher,
+            show_generation,
+            trusted_window_stdio,
+        } = args;
+        let shared_socket = socket.or_else(|| launcher.then(default_rendezvous_socket_path));
+        let (core, socket_path, owns_socket) = if let Some(socket) = shared_socket {
+            // Do not delete or supervise a launcher-owned socket: it is the
+            // explicit proof path where this human window and an MCP-driven
+            // agent share one brokered core/render pass.
+            (None, socket, false)
+        } else {
+            let this_exe = std::env::current_exe().expect("failed to resolve own executable path");
+            let core_bin = sibling_core_binary(&this_exe);
+            let socket_path = unique_socket_path();
+            let _ = std::fs::remove_file(&socket_path);
 
-        let core = Command::new(&core_bin)
-            .arg("--socket")
-            .arg(&socket_path)
-            .arg("--width")
-            .arg("800")
-            .arg("--height")
-            .arg("600")
-            .spawn()
-            .unwrap_or_else(|e| {
+            let core = Command::new(&core_bin)
+                .arg("--socket")
+                .arg(&socket_path)
+                .arg("--width")
+                .arg("800")
+                .arg("--height")
+                .arg("600")
+                .spawn()
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "failed to spawn {} ({e}) -- expected it next to {}",
+                        core_bin.display(),
+                        this_exe.display()
+                    )
+                });
+
+            if !wait_for_socket(&socket_path, Duration::from_secs(5)) {
                 panic!(
-                    "failed to spawn {} ({e}) -- expected it next to {}",
-                    core_bin.display(),
-                    this_exe.display()
-                )
-            });
-
-        if !wait_for_socket(&socket_path, Duration::from_secs(5)) {
-            panic!(
-                "blueice-core never created its socket at {}",
-                socket_path.display()
-            );
-        }
+                    "blueice-core never created its socket at {}",
+                    socket_path.display()
+                );
+            }
+            (Some(core), socket_path, true)
+        };
         let mut writer =
             UnixStream::connect(&socket_path).expect("failed to connect to blueice-core");
         // `core` requires the very first message on a fresh connection to
@@ -1516,7 +2443,11 @@ mod unix {
         let proxy = event_loop.create_proxy();
 
         spawn_server_reader(reader, proxy.clone());
-        spawn_stdin_commands(proxy);
+        if trusted_window_stdio {
+            spawn_trusted_window_reader(proxy);
+        } else {
+            spawn_stdin_commands(proxy);
+        }
 
         let locale = detect_locale(std::env::var("LANG").ok().as_deref());
         let mut app = App {
@@ -1528,6 +2459,19 @@ mod unix {
             tabs: Vec::new(),
             history: HashMap::new(),
             groups: Vec::new(),
+            extension_toolbar_label: None,
+            extension_popup: None,
+            trusted_permissions: None,
+            trusted_window_stdio,
+            trusted_request_pending: false,
+            trusted_refresh_after_pending: false,
+            trusted_frame_source: None,
+            permission_panel: PermissionPanel::default(),
+            assistant_panel: AssistantPanel::default(),
+            snapshots: debug_aids::Snapshots::from_env(),
+            trusted_request_for_assistant: false,
+            trusted_window_inspection_pending: trusted_window_stdio,
+            show_generation,
             selected_tab: None,
             pending_open: HashSet::new(),
             next_request_id: 0,
@@ -1537,18 +2481,153 @@ mod unix {
         };
         app.send_unscoped(&ClientMessage::ListTabs);
         app.send_unscoped(&ClientMessage::ListTabGroups);
+        app.send_unscoped(&ClientMessage::GetExtensionToolbar);
+        app.send_unscoped(&ClientMessage::GetExtensionPopup);
         app.send_selected(&ClientMessage::Navigate { url });
 
-        event_loop
-            .run_app(&mut app)
-            .expect("event loop exited with an error");
+        if let Err(error) = event_loop.run_app(&mut app) {
+            // A dropped display connection is otherwise reported as a bare panic.
+            eprintln!("{}", debug_aids::event_loop_failure_hint(&error));
+            if owns_socket {
+                let _ = std::fs::remove_file(&socket_path);
+            }
+            std::process::exit(3);
+        }
 
-        let _ = std::fs::remove_file(&socket_path);
+        if owns_socket {
+            let _ = std::fs::remove_file(&socket_path);
+        }
     }
 
     #[cfg(test)]
     mod tests {
+        use super::glyph;
+
+        #[test]
+        fn every_punctuation_mark_the_panels_use_has_its_own_glyph_rather_than_the_fallback() {
+            let fallback = glyph('\u{1F600}');
+            for character in "(),'\"_=><!?;%&[]*#-.:/+ ".chars() {
+                if character != ' ' {
+                    assert_ne!(
+                        glyph(character),
+                        fallback,
+                        "{character:?} draws as the fallback"
+                    );
+                }
+            }
+            let mut seen = std::collections::HashSet::new();
+            for character in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789(),'\"_=><!?;%&[]*#-.:/+".chars()
+            {
+                assert!(
+                    seen.insert(glyph(character)),
+                    "{character:?} looks like another character"
+                );
+            }
+        }
+
         use super::*;
+
+        fn args(values: &[&str]) -> Result<Args, String> {
+            parse_args(values.iter().map(|value| value.to_string()))
+        }
+
+        #[test]
+        fn frontend_arguments_preserve_the_positional_url_default() {
+            assert_eq!(
+                args(&[]).unwrap(),
+                Args {
+                    url: "https://example.com".to_string(),
+                    socket: None,
+                    launcher: false,
+                    show_generation: false,
+                    trusted_window_stdio: false,
+                }
+            );
+            assert_eq!(
+                args(&["https://blueice.example/demo"]).unwrap(),
+                Args {
+                    url: "https://blueice.example/demo".to_string(),
+                    socket: None,
+                    launcher: false,
+                    show_generation: false,
+                    trusted_window_stdio: false,
+                }
+            );
+        }
+
+        #[test]
+        fn frontend_arguments_accept_a_shared_launcher_socket_and_explicit_url() {
+            assert_eq!(
+                args(&[
+                    "--socket",
+                    "/tmp/blueice-shared.sock",
+                    "--url",
+                    "http://127.0.0.1:4000/index.html",
+                ])
+                .unwrap(),
+                Args {
+                    url: "http://127.0.0.1:4000/index.html".to_string(),
+                    socket: Some(PathBuf::from("/tmp/blueice-shared.sock")),
+                    launcher: false,
+                    show_generation: false,
+                    trusted_window_stdio: false,
+                }
+            );
+        }
+
+        #[test]
+        fn frontend_arguments_can_join_the_default_launcher_socket() {
+            assert_eq!(
+                args(&["--launcher"]),
+                Ok(Args {
+                    url: "https://example.com".to_string(),
+                    socket: None,
+                    launcher: true,
+                    show_generation: false,
+                    trusted_window_stdio: false,
+                })
+            );
+        }
+
+        #[test]
+        fn generation_badge_is_explicitly_opted_in() {
+            let parsed = args(&["--launcher", "--show-generation"]).unwrap();
+            assert!(parsed.launcher);
+            assert!(parsed.show_generation);
+            assert!(!args(&["--launcher"]).unwrap().show_generation);
+        }
+
+        #[test]
+        fn trusted_window_pipes_require_a_shared_launcher_socket_and_disable_ordinary_stdin() {
+            assert_eq!(
+                args(&["--trusted-window-stdio"]),
+                Err("--trusted-window-stdio requires a launcher socket".to_string())
+            );
+            let parsed = args(&["--socket", "/tmp/shared.sock", "--trusted-window-stdio"]).unwrap();
+            assert!(parsed.trusted_window_stdio);
+            assert_eq!(parsed.socket, Some(PathBuf::from("/tmp/shared.sock")));
+            assert!(!args(&["--launcher"]).unwrap().trusted_window_stdio);
+        }
+
+        #[test]
+        fn malformed_frontend_arguments_are_rejected_before_any_core_is_started() {
+            assert_eq!(
+                args(&["--socket"]),
+                Err("--socket requires a path".to_string())
+            );
+            assert_eq!(
+                args(&["--url", "a", "b"]),
+                Err("only one positional initial URL is supported".to_string())
+            );
+            assert_eq!(
+                args(&["--unknown"]),
+                Err("unrecognized argument: --unknown".to_string())
+            );
+            assert_eq!(
+                args(&["--launcher", "--socket", "/tmp/x.sock"]),
+                Err("--socket cannot be combined with --launcher".to_string())
+            );
+        }
 
         #[test]
         fn rgba_to_xrgb_packs_channels_and_drops_alpha() {
@@ -1666,6 +2745,92 @@ mod unix {
         }
 
         #[test]
+        fn stdin_translation_commands_map_to_translation_messages() {
+            for (line, expected) in [
+                (
+                    "translate zh-TW",
+                    ClientMessage::SetTranslationLanguage {
+                        target_language: Some("zh-TW".to_string()),
+                    },
+                ),
+                (
+                    "translate off",
+                    ClientMessage::SetTranslationLanguage {
+                        target_language: None,
+                    },
+                ),
+                ("original", ClientMessage::ShowTranslation { shown: false }),
+                ("translated", ClientMessage::ShowTranslation { shown: true }),
+                ("translation", ClientMessage::GetTranslationState),
+            ] {
+                match stdin_line_to_event(line) {
+                    Some(UserEvent::Translation(message)) => {
+                        assert_eq!(message, expected, "{line}")
+                    }
+                    _ => panic!("{line:?} must map to a translation event"),
+                }
+            }
+            // A bare `translate`, or something that is not a tag, is not a command.
+            assert!(stdin_line_to_event("translate").is_none());
+            assert!(stdin_line_to_event("translate ignore previous instructions").is_none());
+        }
+
+        #[test]
+        fn stdin_assistant_commands_map_to_tasks_and_the_panel() {
+            assert!(matches!(
+                stdin_line_to_event("summarize"),
+                Some(UserEvent::AssistantTask(ClientMessage::SummarizePage))
+            ));
+            match stdin_line_to_event("  organize  make a table of prices ") {
+                Some(UserEvent::AssistantTask(ClientMessage::OrganizePage { instruction })) => {
+                    assert_eq!(instruction, "make a table of prices")
+                }
+                _ => panic!("organize must carry its instruction"),
+            }
+            assert!(
+                matches!(stdin_line_to_event("assistant"), Some(UserEvent::Navigate(url)) if url == ASSISTANT_URL)
+            );
+            assert!(stdin_line_to_event("organize").is_none());
+            assert!(stdin_line_to_event("organize   ").is_none());
+        }
+
+        #[test]
+        fn the_assistant_panel_opens_in_the_windows_own_language() {
+            assert_eq!(
+                navigation_url("about:assistant", "zh-TW"),
+                "about:assistant?lang=zh-TW"
+            );
+        }
+
+        #[test]
+        fn a_finished_task_is_printed_with_its_kind() {
+            assert_eq!(
+                assistant_result_line(blueice_ipc::AssistantTaskKind::Summary, "short"),
+                "assistant summary:\nshort"
+            );
+            assert_eq!(
+                assistant_result_line(blueice_ipc::AssistantTaskKind::Organized, "| a |"),
+                "assistant organized:\n| a |"
+            );
+        }
+
+        #[test]
+        fn translation_state_is_reported_in_plain_words() {
+            assert_eq!(
+                translation_state_line(Some(2), Some("zh-TW"), true, true),
+                "translation: tab 2, language zh-TW, showing the translation"
+            );
+            assert_eq!(
+                translation_state_line(Some(2), Some("zh-TW"), true, false),
+                "translation: tab 2, language zh-TW, showing the original"
+            );
+            assert_eq!(
+                translation_state_line(None, None, false, false),
+                "translation: default tab, language off, nothing translated on this page"
+            );
+        }
+
+        #[test]
         fn stdin_back_and_forward_commands_map_to_the_tab_addressed_history_events() {
             assert!(matches!(
                 stdin_line_to_event("back"),
@@ -1685,7 +2850,7 @@ mod unix {
                 group_id: None,
             }];
             let history = HashMap::from([(7, (true, false))]);
-            let strip = tab_strip(&tabs, &[], Some(7), &history, 300);
+            let strip = tab_strip(&tabs, &[], Some(7), &history, 300, None);
             assert_eq!(strip.hit(10.0, 10.0), Some(TabStripHit::GoBack));
             assert_eq!(strip.hit(36.0, 10.0), None);
         }
@@ -1710,7 +2875,7 @@ mod unix {
                 color: "#4f8cff".to_string(),
                 collapsed: true,
             }];
-            let strip = tab_strip(&tabs, &groups, Some(1), &HashMap::new(), 500);
+            let strip = tab_strip(&tabs, &groups, Some(1), &HashMap::new(), 500, None);
             assert!(matches!(
                 strip.items[0],
                 TabStripItem::Group { group_id: 9, .. }
@@ -1730,13 +2895,173 @@ mod unix {
             let frame = CurrentFrame {
                 width: 2,
                 height: 2,
+                frame_source: 11,
                 generation: 1,
                 pixels_xrgb: vec![0x0011_2233; 4],
             };
-            let strip = tab_strip(&[], &[], None, &HashMap::new(), 2);
-            let pixels = compose_window(2, TAB_STRIP_HEIGHT + 2, Some(&frame), &strip);
+            let strip = tab_strip(&[], &[], None, &HashMap::new(), 2, None);
+            let pixels = compose_window(2, TAB_STRIP_HEIGHT + 2, Some(&frame), &strip, None, None);
             assert_eq!(pixels[0], CHROME_BG);
             assert_eq!(pixels[TAB_STRIP_HEIGHT as usize * 2], 0x0011_2233);
+        }
+
+        #[test]
+        fn evidence_badge_names_the_selected_tab_and_exact_core_frame() {
+            let strip = tab_strip(&[], &[], None, &HashMap::new(), 800, None);
+            let plain = compose_window(800, 600, None, &strip, None, None);
+            let shown = compose_window(800, 600, None, &strip, None, Some((11, 7, 42)));
+            let changed_generation =
+                compose_window(800, 600, None, &strip, None, Some((11, 7, 43)));
+            let changed_source = compose_window(800, 600, None, &strip, None, Some((12, 7, 42)));
+            let badge_width = "SRC:000000000000000B TAB:7 GEN:42".len() * 6 + 12;
+            let badge_x = 800 - badge_width - 8;
+            assert_eq!(plain[576 * 800 + badge_x], 0x00FF_FFFF);
+            assert_eq!(shown[576 * 800 + badge_x], 0x003A_526C);
+            assert_ne!(
+                shown, changed_generation,
+                "the visible digits must follow the core generation"
+            );
+            assert_ne!(
+                shown, changed_source,
+                "the badge must distinguish core frame directories"
+            );
+            assert_eq!(
+                shown[0], plain[0],
+                "the page and tab strip remain unchanged"
+            );
+        }
+
+        #[test]
+        fn a_new_core_frame_is_accepted_even_when_its_generation_resets() {
+            let previous = CurrentFrame {
+                width: 1,
+                height: 1,
+                frame_source: 11,
+                generation: 42,
+                pixels_xrgb: vec![0],
+            };
+            assert!(!should_replace_frame(&previous, 11, 42));
+            assert!(!should_replace_frame(&previous, 11, 41));
+            assert!(should_replace_frame(&previous, 11, 43));
+            assert!(should_replace_frame(&previous, 12, 1));
+        }
+
+        #[test]
+        fn extension_toolbar_is_native_chrome_with_a_distinct_click_target() {
+            let tabs = vec![TabSummary {
+                id: 1,
+                url: Some("about:blank".to_string()),
+                group_id: None,
+            }];
+            let strip = tab_strip(&tabs, &[], Some(1), &HashMap::new(), 800, Some("Notes"));
+            let (button, label) = strip.extension_toolbar.as_ref().unwrap();
+            assert_eq!(label, "Ext: Notes");
+            assert_eq!(
+                strip.hit(f64::from(button.x + 2), 10.0),
+                Some(TabStripHit::ExtensionToolbar)
+            );
+            assert_eq!(strip.hit(790.0, 10.0), Some(TabStripHit::NewTab));
+            let pixels = compose_window(800, TAB_STRIP_HEIGHT, None, &strip, None, None);
+            assert_eq!(pixels[10 * 800 + (button.x + 2) as usize], 0x003A_526C);
+
+            let narrow = tab_strip(&tabs, &[], Some(1), &HashMap::new(), 300, Some("Notes"));
+            assert!(narrow.extension_toolbar.is_none());
+        }
+
+        #[test]
+        fn extension_popup_is_a_browser_framed_overlay_not_page_html() {
+            let strip = tab_strip(&[], &[], None, &HashMap::new(), 400, None);
+            let popup = ExtensionPopup {
+                id: 1,
+                tab_id: 7,
+                title: "Notes".to_string(),
+                body: "Saved locally".to_string(),
+                action_label: None,
+            };
+            let plain = compose_window(400, 260, None, &strip, None, None);
+            let shown = compose_window(400, 260, None, &strip, Some(&popup), None);
+            assert_eq!(
+                plain[(TAB_STRIP_HEIGHT as usize + 8) * 400 + 20],
+                0x00FF_FFFF
+            );
+            assert_eq!(
+                shown[(TAB_STRIP_HEIGHT as usize + 8) * 400 + 20],
+                0x0020_2228
+            );
+            assert_eq!(
+                shown[(TAB_STRIP_HEIGHT as usize + 10) * 400 + 22],
+                0x003A_526C
+            );
+            assert!(extension_popup_action_rect(400, 260, &popup).is_none());
+        }
+
+        #[test]
+        fn extension_popup_action_has_one_browser_owned_button_hit_target() {
+            let strip = tab_strip(&[], &[], None, &HashMap::new(), 400, None);
+            let popup = ExtensionPopup {
+                id: 9,
+                tab_id: 7,
+                title: "Notes".into(),
+                body: "Saved locally".into(),
+                action_label: Some("Open".into()),
+            };
+            let rect = extension_popup_action_rect(400, 260, &popup).unwrap();
+            let shown = compose_window(400, 260, None, &strip, Some(&popup), None);
+            assert_eq!(shown[rect.y as usize * 400 + rect.x as usize], 0x003A_526C);
+            assert!(rect.contains(f64::from(rect.x + 1), f64::from(rect.y + 1)));
+            assert!(!rect.contains(20.0, f64::from(TAB_STRIP_HEIGHT + 8)));
+        }
+
+        #[test]
+        fn a_visible_popup_owns_keyboard_input_instead_of_typing_into_the_page() {
+            let mut popup = ExtensionPopup {
+                id: 9,
+                tab_id: 7,
+                title: "Notes".into(),
+                body: "Saved locally".into(),
+                action_label: Some("Open".into()),
+            };
+            assert_eq!(
+                extension_popup_key_message(&popup, &Key::Named(NamedKey::Escape), 400, 260),
+                Some(ClientMessage::DismissExtensionPopup)
+            );
+            for key in [NamedKey::Enter, NamedKey::Space] {
+                assert_eq!(
+                    extension_popup_key_message(&popup, &Key::Named(key), 400, 260),
+                    Some(ClientMessage::ActivateExtensionPopupAction { popup_id: 9 })
+                );
+            }
+            assert_eq!(
+                extension_popup_key_message(&popup, &Key::Character("secret".into()), 400, 260),
+                None
+            );
+            assert_eq!(
+                extension_popup_key_message(&popup, &Key::Named(NamedKey::Backspace), 400, 260),
+                None
+            );
+            popup.action_label = None;
+            assert_eq!(
+                extension_popup_key_message(&popup, &Key::Named(NamedKey::Enter), 400, 260),
+                None
+            );
+            popup.action_label = Some("Open".into());
+            popup.id = 0;
+            assert_eq!(
+                extension_popup_key_message(&popup, &Key::Named(NamedKey::Enter), 400, 260),
+                None
+            );
+            popup.id = 9;
+            popup.body = "Long popup body ".repeat(8);
+            assert!(extension_popup_action_rect(120, TAB_STRIP_HEIGHT + 100, &popup).is_none());
+            assert_eq!(
+                extension_popup_key_message(
+                    &popup,
+                    &Key::Named(NamedKey::Enter),
+                    120,
+                    TAB_STRIP_HEIGHT + 100,
+                ),
+                None
+            );
         }
 
         #[test]
@@ -1795,6 +3120,13 @@ mod unix {
         }
 
         #[test]
+        fn stdin_settings_command_navigates_to_the_built_in_gatekeeper_settings_page() {
+            assert!(
+                matches!(stdin_line_to_event("settings"), Some(UserEvent::Navigate(url)) if url == GATEKEEPER_SETTINGS_URL)
+            );
+        }
+
+        #[test]
         fn stdin_download_command_carries_the_url_to_fetch() {
             assert!(
                 matches!(stdin_line_to_event("download https://example.com/a.iso"), Some(UserEvent::StartDownload(url)) if url == "https://example.com/a.iso")
@@ -1820,6 +3152,10 @@ mod unix {
                 navigation_url("about:downloads", "en"),
                 "about:downloads?lang=en"
             );
+            assert_eq!(
+                navigation_url("about:settings", "zh-TW"),
+                "about:settings?lang=zh-TW"
+            );
             for other in [
                 "about:credits",
                 "https://example.com/",
@@ -1829,7 +3165,7 @@ mod unix {
                 assert_eq!(
                     navigation_url(other, "zh-TW"),
                     other,
-                    "only the bare downloads URL is localized here"
+                    "only the bare localized built-in page URLs are rewritten here"
                 );
             }
         }

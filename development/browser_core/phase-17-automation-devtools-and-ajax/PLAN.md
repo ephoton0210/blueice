@@ -4,6 +4,8 @@
 
 **Status**: Slice 1 ("foundations and safe inspection") is done, all four items — see "Wiring design" below for the concrete detail on each. BlueIce still has no page debugger, Selenium/WebDriver server, full Playwright-compatible client surface, Postman-like API/SOAP client, `fetch`, `XMLHttpRequest`, or script-originated request path — that is Slices 2 through 4's own scope, not started.
 
+BlueIce has multi-tab/context IPC/MCP control, sealed compiler queries and a bounded owner-scoped BlueJS debugger endpoint with generation-fenced execution controls. Puppeteer still drives Chromium only in the differential-test harness. Complete native DevTools, Selenium/WebDriver/BiDi, Playwright/CDP adapters, API/SOAP workbench, `fetch`, `XMLHttpRequest` and the general page-originated request service remain open.
+
 ## Objective
 
 Give BlueIce the capabilities users expect from Chrome DevTools, Playwright and Selenium, plus a Postman-like HTTP/SOAP workbench and a page JavaScript debugger, while preserving its central invariant: every human, AI and automation client observes and acts on the same `core`, `Page`, script realm and render pass. Add complete standards-profiled AJAX (`fetch` and `XMLHttpRequest`), PJAX-compatible history/document-update semantics, and a declared complete SOAP interoperability profile so pages and API operators can dynamically receive, validate and send data without full-document navigation.
@@ -12,7 +14,7 @@ This phase is feature-equivalence work, not a claim of immediate drop-in protoco
 
 ## Current-state correction
 
-Puppeteer currently drives a real Chromium only inside Phase 15's differential-testing harness. It is not an API for driving BlueIce. Likewise, BlueIce's `navigate`, DOM snapshot, screenshot, click and multi-tab MCP tools are valuable foundations, but do not yet provide locator waiting, isolated browser contexts, automation event streams, breakpoints/stepping, network observation/interception, a manual HTTP/SOAP workspace or browser Web APIs for asynchronous data exchange.
+Puppeteer currently drives a real Chromium only inside Phase 15's differential-testing harness. It is not an API for driving BlueIce. Core context identities, compiler/MCP catalog queries and bounded BlueJS debugger control are now implemented. Full storage isolation, locator waiting, standard automation streams, complete debugger/DevTools UI, network observation/interception, the HTTP/SOAP workspace and browser Web APIs for asynchronous data exchange remain separate requirements. Context identities do not establish full cookie/cache/storage partitioning.
 
 ## Decisions
 

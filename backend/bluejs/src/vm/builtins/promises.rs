@@ -1035,8 +1035,19 @@ impl Vm {
             PromiseJob::DynamicImport { target, .. } => {
                 self.stack.push(Value::Object(*target));
             }
-            PromiseJob::ModuleAwait { value, .. } | PromiseJob::AsyncAwait { value, .. } => {
+            PromiseJob::ModuleAwait { value, .. } => {
                 self.stack.push(value.clone());
+            }
+            PromiseJob::AsyncAwait {
+                continuation,
+                value,
+                ..
+            } => {
+                self.stack.push(value.clone());
+                if let Some(state) = self.async_continuations.get(continuation) {
+                    self.stack.push(Value::Object(state.target));
+                    self.stack.extend(state.generator.map(Value::Object));
+                }
             }
             PromiseJob::AsyncGeneratorYield {
                 generator,
@@ -1061,6 +1072,14 @@ impl Vm {
                 self.stack.push(value.clone());
             }
         }
+        // Module/async execution can temporarily replace the operand stack.
+        // Scoped roots preserve the popped job across that displacement
+        // without drawing from the persistent root ID counter.
+        let references = self.stack[root_base..]
+            .iter()
+            .filter_map(Value::object_id)
+            .collect();
+        self.heap.push_scoped_roots(references, Vec::new());
         let result: Result<(), RuntimeError> = (|| {
             match job {
                 PromiseJob::Reaction {
@@ -1209,6 +1228,7 @@ impl Vm {
             Ok(())
         })();
         self.stack.truncate(root_base);
+        self.heap.pop_scoped_roots();
         result?;
         Ok(true)
     }
