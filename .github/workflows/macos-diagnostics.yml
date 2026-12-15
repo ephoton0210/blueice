@@ -15,6 +15,7 @@ on:
         options:
           - navigation
           - workspace
+          - navigation-stages
 
 permissions:
   contents: read
@@ -28,6 +29,8 @@ jobs:
   diagnostic:
     runs-on: macos-26-intel
     timeout-minutes: 90
+    env:
+      BLUEICE_NAV_DIAGNOSTICS: ${{ inputs.check == 'navigation-stages' && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -44,7 +47,7 @@ jobs:
         if: ${{ !startsWith(inputs.check, 'workspace') }}
         run: cargo build --locked -p blueice-downloads --bin blueice-downloads
       - name: Build launcher prerequisites
-        if: inputs.check == 'navigation'
+        if: inputs.check == 'navigation' || inputs.check == 'navigation-stages'
         run: cargo build --locked -p blueice-launcher --bins
       - name: Repeat the core navigation regression
         if: inputs.check == 'navigation'
@@ -124,3 +127,12 @@ jobs:
           cargo test --locked -p blueice-bluejs --test node_differential number_format_range_matrix_matches_node -- --ignored
           cargo test --locked -p blueice-bluejs --test node_differential intl_locale_data_matrix_matches_node -- --ignored
           cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Repeat the core subprocess suite with stage traces
+        if: inputs.check == 'navigation-stages'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 25); do
+            echo "Core stage diagnostic attempt $attempt"
+            cargo test --locked -p blueice-engine --test core_binary -- --nocapture
+          done
