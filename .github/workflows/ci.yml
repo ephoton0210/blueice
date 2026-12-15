@@ -452,6 +452,7 @@ jobs:
       # compare.js and trend.js intentionally have no similarity threshold:
       # known MVP rendering gaps are evidence to review, not test failures.
       - name: Capture and compare against Chromium
+        timeout-minutes: 20
         working-directory: differential-testing
         env:
           PUPPETEER_EXECUTABLE_PATH: /usr/bin/google-chrome
