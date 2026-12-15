@@ -18,6 +18,7 @@ on:
       - "development/browser_core/phase-18-bluets/tools/**"
 
 env:
+  CARGO_BUILD_JOBS: "2"
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
@@ -59,7 +60,7 @@ jobs:
           ${{ (matrix.shard == 'other' || startsWith(matrix.shard, 'ge5-')) && '--ge5-bluets-only' || '' }}
       - name: Verify cross-platform oracle support
         run: >-
-          node --test
+          node --test --test-concurrency=2
           backend/bluets/tests/fixtures/oracle_support/fixture_paths.test.cjs
           backend/bluets/tests/fixtures/oracle_support/normalize_map_source.test.cjs
           backend/bluets/tests/fixtures/oracle_support/redact_root.test.cjs

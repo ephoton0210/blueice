@@ -459,7 +459,7 @@ jobs:
           ${{ (matrix.shard == 'full' || matrix.shard == 'other' || startsWith(matrix.shard, 'ge5-')) && '--ge5' || '' }}
       - name: Verify cross-platform oracle support
         run: >-
-          node --test
+          node --test --test-concurrency=2
           backend/bluets/tests/fixtures/oracle_support/fixture_paths.test.cjs
           backend/bluets/tests/fixtures/oracle_support/normalize_map_source.test.cjs
           backend/bluets/tests/fixtures/oracle_support/redact_root.test.cjs
@@ -479,7 +479,7 @@ jobs:
         # none may be skipped: one that fails fails the job.
         env:
           FORCE_COLOR: "0"
-        run: cargo test -p blueice-bluets -p blueice-bluets-bluejs --no-fail-fast -- --ignored
+        run: cargo test -p blueice-bluets -p blueice-bluets-bluejs --no-fail-fast -- --ignored --test-threads=2
       - name: Verify Windows Oracle shard coverage
         if: matrix.shard != 'full'
         run: node --test .github/scripts/windows-oracle-shards.test.cjs
