@@ -18,6 +18,8 @@ on:
           - navigation-stages
           - workspace-stages
           - root-continuation
+          - workspace-stages-macos15
+          - macos15-cold-fonts
 
 permissions:
   contents: read
@@ -29,10 +31,11 @@ env:
 
 jobs:
   diagnostic:
-    runs-on: macos-26-intel
+    runs-on: ${{ contains(inputs.check, 'macos15') && 'macos-15-intel' || 'macos-26-intel' }}
     timeout-minutes: 90
     env:
-      BLUEICE_NAV_DIAGNOSTICS: ${{ endsWith(inputs.check, '-stages') && '1' || '0' }}
+      BLUEICE_NAV_DIAGNOSTICS: ${{ (contains(inputs.check, '-stages') || contains(inputs.check, 'macos15')) && '1' || '0' }}
+      BLUEICE_FONT_DIAGNOSTICS: ${{ contains(inputs.check, 'macos15') && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -43,13 +46,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: macos-diagnostic
+      - name: Use bundled fonts on macOS 15
+        if: contains(inputs.check, 'macos15')
+        run: echo "BLUEICE_NO_SYSTEM_FONTS=1" >> "$GITHUB_ENV"
       - name: Verify formatting
         run: cargo fmt --all -- --check
       - name: Build downloads prerequisite
         if: ${{ !startsWith(inputs.check, 'workspace') }}
         run: cargo build --locked -p blueice-downloads --bin blueice-downloads
       - name: Build launcher prerequisites
-        if: inputs.check == 'navigation' || inputs.check == 'navigation-stages' || inputs.check == 'root-continuation'
+        if: inputs.check == 'navigation' || inputs.check == 'navigation-stages' || inputs.check == 'root-continuation' || inputs.check == 'macos15-cold-fonts'
         run: cargo build --locked -p blueice-launcher --bins
       - name: Repeat the selected core regression
         if: inputs.check == 'navigation' || inputs.check == 'root-continuation'
@@ -71,7 +77,7 @@ jobs:
             cargo test --locked -p blueice-engine --test core_binary "$test_name" -- --exact --nocapture
           done
       - name: Run the core subprocess suite
-        if: inputs.check == 'navigation' || inputs.check == 'root-continuation'
+        if: inputs.check == 'navigation' || inputs.check == 'root-continuation' || inputs.check == 'macos15-cold-fonts'
         run: cargo test --locked -p blueice-engine --test core_binary -- --nocapture
       - name: Checkout pinned Test262 corpus
         if: startsWith(inputs.check, 'workspace')
