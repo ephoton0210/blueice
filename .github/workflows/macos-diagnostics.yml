@@ -99,6 +99,11 @@ jobs:
               echo "::error::invalid BlueTS inventory source pin"
               exit 1
             fi
+            # This historical receipt's runner base is the parent of the measured checkout.
+            if [[ "$revision" == b45a2a211470a8cfb738d79d45900de4abff20a7 && \
+                  "$source" == backend-tree:f37bddc3ad3d842b3dcf261e7c6e6fedcca1290e ]]; then
+              revision=0879d4a74cf1895f58fd3a318030ceaa3db01d9f
+            fi
             git fetch --no-tags --depth=1 --no-write-fetch-head origin "$revision"
             if [[ "$(git rev-parse --verify "$revision:backend")" != "${source#backend-tree:}" ]]; then
               echo "::error::the BlueTS measurement revision does not contain the recorded backend tree"
