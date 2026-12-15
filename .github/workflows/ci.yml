@@ -417,13 +417,13 @@ jobs:
         run: node development/browser_core/phase-18-bluets/tools/select_oracle_commands.cjs
       - name: Verify cross-platform oracle support
         run: >-
-          node --test
+          node --test --test-concurrency=2
           backend/bluets/tests/fixtures/oracle_support/fixture_paths.test.cjs
           backend/bluets/tests/fixtures/oracle_support/normalize_map_source.test.cjs
           backend/bluets/tests/fixtures/oracle_support/redact_root.test.cjs
           backend/bluets/tests/fixtures/oracle_support/resolve_package.test.cjs
           development/browser_core/phase-18-bluets/tools/select_oracle_commands.test.cjs
-          development/browser_core/phase-18-bluets/tools/measure_compatibility_cases.test.cjs
+          .github/scripts/measure-compatibility-cases.test.cjs
       - name: Run every pinned TypeScript 5.9.3 oracle of BlueTSC and its direct bridge
         # Every `#[ignore]` test of the two crates is a differential suite against
         # the pinned compiler (accepted/rejected matrices, emitted JavaScript run
@@ -431,7 +431,7 @@ jobs:
         # none may be skipped: one that fails fails the job.
         env:
           FORCE_COLOR: "0"
-        run: cargo test -p blueice-bluets -p blueice-bluets-bluejs --no-fail-fast -- --ignored
+        run: cargo test -p blueice-bluets -p blueice-bluets-bluejs --no-fail-fast -- --ignored --test-threads=2
       - name: Report Windows symlink exclusions
         if: runner.os == 'Windows' && always()
         run: node development/browser_core/phase-18-bluets/tools/report_windows_symlink_tests.cjs
