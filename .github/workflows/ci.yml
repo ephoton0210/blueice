@@ -8,6 +8,8 @@ on:
   workflow_dispatch:
 
 env:
+  # Bound peak memory when compiling several large Rust crates.
+  CARGO_BUILD_JOBS: "2"
   # All-target and coverage builds create many test binaries. Keep runner disk
   # usage bounded without changing assertions or LLVM coverage instrumentation.
   CARGO_INCREMENTAL: "0"
@@ -254,7 +256,7 @@ jobs:
       - name: Build
         run: cargo build --workspace --all-targets
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --workspace -- --test-threads=2
       - name: NumberFormat Node differential matrix
         run: >-
           cargo test -p blueice-bluejs --test node_differential
@@ -369,13 +371,13 @@ jobs:
             --ignore-filename-regex 'extension/src/main\.rs$|frontend-reference/src/main\.rs$|mcp-server/src/main\.rs$|mcp-server/src/server\.rs$|ai-assistant/src/bin/blueice-ai-assistant\.rs$' \
             --failure-mode all \
             --fail-under-lines 90 \
-            --summary-only \
+            --summary-only -- --test-threads=2 \
             | tee coverage-summary.txt
       - name: Enforce BlueJS 88 percent line coverage
         run: |
           # Measure BlueJS independently of workspace instrumentation.
           cargo llvm-cov clean --workspace
-          cargo llvm-cov -p blueice-bluejs --failure-mode all --fail-under-lines 88 --summary-only
+          cargo llvm-cov -p blueice-bluejs --failure-mode all --fail-under-lines 88 --summary-only -- --test-threads=2
       - name: Publish summary
         if: always()
         run: |
