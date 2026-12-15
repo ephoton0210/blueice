@@ -205,6 +205,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: Fetch the recorded BlueTS inventory source
+        run: node .github/scripts/ensure-bluets-inventory-source.cjs
       # The workspace suite includes non-ignored BlueTSC oracle tests.
       - name: Install pinned TypeScript and Acorn oracles
         run: >-
@@ -256,7 +258,9 @@ jobs:
       # Check exact-path ownership trust and byte-sensitive checkout artifacts
       # before the expensive Rust gate, using isolated temporary Git configs.
       - name: Verify inventory checkout boundaries
-        run: node --test development/browser_core/phase-18-bluets/tools/ci_inventory_checkout.test.cjs
+        run: >-
+          node --test development/browser_core/phase-18-bluets/tools/ci_inventory_checkout.test.cjs
+          .github/scripts/ensure-bluets-inventory-source.test.cjs
       - name: Build
         run: cargo build --workspace --all-targets
       - name: Test
@@ -353,6 +357,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: Fetch the recorded BlueTS inventory source
+        run: node .github/scripts/ensure-bluets-inventory-source.cjs
       - name: Install pinned TypeScript and Acorn oracles
         run: >-
           npm install --no-save --package-lock=false --ignore-scripts
