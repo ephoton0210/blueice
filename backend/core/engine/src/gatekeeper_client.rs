@@ -307,6 +307,9 @@ mod tests {
                         reason: "hidden text".to_string(),
                         category: "prompt-injection".to_string(),
                     },
+                    GatekeeperRequest::CheckDownload { .. } => {
+                        panic!("navigation must not send a download review")
+                    }
                 };
                 let _ = write_gatekeeper_reply(&mut stream, &reply);
             }

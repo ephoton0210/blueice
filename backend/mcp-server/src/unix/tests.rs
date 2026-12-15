@@ -66,13 +66,22 @@ fn reply_tab(stream: &mut UnixStream, tab_id: u64, msg: &ServerMessage) {
 }
 
 #[test]
-fn navigate_pipelines_get_representation_and_returns_the_resulting_snapshot() {
+fn navigate_waits_for_the_frame_and_returns_the_resulting_snapshot() {
     let (client, server) = UnixStream::pair().unwrap();
     fake_core(
         server,
         vec![
             Box::new(|msg, s| {
                 assert!(matches!(msg, ClientMessage::Navigate { .. }));
+                s.set_read_timeout(Some(std::time::Duration::from_millis(50)))
+                    .unwrap();
+                let error = blueice_ipc::read_client_message(s)
+                    .expect_err("the snapshot request must wait for navigation to finish");
+                assert!(matches!(
+                    error.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ));
+                s.set_read_timeout(None).unwrap();
                 reply(
                     s,
                     &ServerMessage::Navigated {
@@ -133,7 +142,7 @@ fn navigate_failure_is_reported_but_still_returns_the_current_snapshot() {
 }
 
 #[test]
-fn send_and_drain_reports_gatekeeper_blocked_as_an_error() {
+fn navigate_reports_gatekeeper_blocked_as_an_error() {
     let (client, server) = UnixStream::pair().unwrap();
     fake_core(
         server,
@@ -168,30 +177,32 @@ fn send_and_drain_reports_gatekeeper_blocked_as_an_error() {
 
 #[test]
 fn act_on_click_with_no_navigable_effect_still_returns_cleanly() {
-    // the real ambiguity this design exists to avoid: an ActOn
-    // Click that doesn't land on a link produces zero replies of
-    // its own (blueice_engine::session's documented behavior) --
-    // proven here by never scripting a reply to the ActOn at all,
-    // only to the pipelined GetRepresentation.
-    let (client, server) = UnixStream::pair().unwrap();
-    fake_core(
-        server,
-        vec![
-            Box::new(|msg, _s| {
-                assert!(matches!(msg, ClientMessage::ActOn { .. }));
-                // no reply -- matches a Click that hit nothing
-            }),
-            Box::new(|msg, s| {
-                assert!(matches!(msg, ClientMessage::GetRepresentation));
-                reply(s, &ServerMessage::Representation(sample_snapshot(0)));
-            }),
-        ],
-    );
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let core = thread::spawn(move || {
+        let (tab, request, message) =
+            blueice_ipc::read_client_message_with_ids(&mut server).unwrap();
+        assert!(matches!(
+            message,
+            ClientMessage::ActOn {
+                id: 2,
+                action: NodeAction::Click
+            }
+        ));
+        assert!(request.is_some());
+        blueice_ipc::write_server_message_with_ids(
+            &mut server,
+            tab,
+            request,
+            &ServerMessage::Representation(sample_snapshot(0)),
+        )
+        .unwrap();
+    });
 
     let mut conn = CoreConnection::new(client);
-    let outcome = conn.act(1, NodeAction::Click, None).unwrap();
+    let outcome = conn.act(2, NodeAction::Click, None).unwrap();
     assert_eq!(outcome.error, None);
     assert_eq!(outcome.snapshot.nodes[0].id, 1);
+    core.join().unwrap();
 }
 
 #[test]
@@ -369,13 +380,13 @@ fn dom_still_caches_a_frame_ready_seen_along_the_way() {
 }
 
 #[test]
-fn representation_caches_a_late_frame_from_an_earlier_navigation() {
+fn representation_caches_a_late_frame_from_an_earlier_action() {
     let (client, server) = UnixStream::pair().unwrap();
     fake_core(
         server,
         vec![
             Box::new(|msg, _| {
-                assert!(matches!(msg, ClientMessage::Navigate { .. }));
+                assert!(matches!(msg, ClientMessage::Highlight { .. }));
             }),
             Box::new(|msg, stream| {
                 assert!(matches!(msg, ClientMessage::GetRepresentation));
@@ -401,7 +412,7 @@ fn representation_caches_a_late_frame_from_an_earlier_navigation() {
     );
 
     let mut conn = CoreConnection::new(client);
-    conn.navigate("https://example.com", Some(1)).unwrap();
+    conn.highlight(None, Some(1)).unwrap();
     assert!(conn.last_frame(Some(1)).is_none());
     conn.representation(Some(1)).unwrap();
     assert_eq!(conn.last_frame(Some(1)).unwrap().generation, 7);
@@ -688,7 +699,7 @@ fn send_and_drain_ignores_a_reply_carrying_a_different_requests_id() {
         server,
         vec![
             Box::new(|msg, s| {
-                assert!(matches!(msg, ClientMessage::Navigate { .. }));
+                assert!(matches!(msg, ClientMessage::Highlight { .. }));
                 // A stray reply tagged with a request_id that
                 // belongs to neither of this call's own two
                 // outgoing messages -- stands in for another
@@ -716,7 +727,7 @@ fn send_and_drain_ignores_a_reply_carrying_a_different_requests_id() {
     );
 
     let mut conn = CoreConnection::new(client);
-    let outcome = conn.navigate("https://example.com", None).unwrap();
+    let outcome = conn.highlight(None, None).unwrap();
     assert_eq!(
         outcome.error, None,
         "the stray, differently-tagged Error must not be attributed to this call"
@@ -788,10 +799,15 @@ fn list_tabs_returns_what_core_reports() {
             reply(
                 s,
                 &ServerMessage::Tabs(vec![
-                    TabSummary { id: 1, url: None },
+                    TabSummary {
+                        id: 1,
+                        url: None,
+                        group_id: None,
+                    },
                     TabSummary {
                         id: 2,
                         url: Some("https://example.com".to_string()),
+                        group_id: None,
                     },
                 ]),
             );
@@ -803,10 +819,15 @@ fn list_tabs_returns_what_core_reports() {
     assert_eq!(
         tabs,
         vec![
-            TabSummary { id: 1, url: None },
+            TabSummary {
+                id: 1,
+                url: None,
+                group_id: None
+            },
             TabSummary {
                 id: 2,
-                url: Some("https://example.com".to_string())
+                url: Some("https://example.com".to_string()),
+                group_id: None
             }
         ]
     );
@@ -998,14 +1019,25 @@ fn list_tabs_still_caches_a_frame_ready_seen_along_the_way() {
             );
             reply(
                 s,
-                &ServerMessage::Tabs(vec![TabSummary { id: 1, url: None }]),
+                &ServerMessage::Tabs(vec![TabSummary {
+                    id: 1,
+                    url: None,
+                    group_id: None,
+                }]),
             );
         })],
     );
 
     let mut conn = CoreConnection::new(client);
     let tabs = conn.list_tabs().unwrap();
-    assert_eq!(tabs, vec![TabSummary { id: 1, url: None }]);
+    assert_eq!(
+        tabs,
+        vec![TabSummary {
+            id: 1,
+            url: None,
+            group_id: None
+        }]
+    );
     assert_eq!(conn.last_frame(None).unwrap().generation, 11);
 }
 
@@ -1102,11 +1134,21 @@ fn navigate_addresses_the_given_tab_id_on_the_wire() {
                 url: "https://example.com".to_string(),
             },
         );
+        reply_tab(
+            &mut server,
+            7,
+            &ServerMessage::FrameReady {
+                shm_path: "/tmp/addressed".into(),
+                width: 10,
+                height: 10,
+                generation: 1,
+            },
+        );
         let (tab_id, _, msg) = blueice_ipc::read_client_message_with_ids(&mut server).unwrap();
         assert_eq!(
             tab_id,
             Some(7),
-            "the pipelined GetRepresentation must be addressed to the same tab"
+            "GetRepresentation must be addressed to the same tab"
         );
         assert!(matches!(msg, ClientMessage::GetRepresentation));
         reply_tab(

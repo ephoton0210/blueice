@@ -771,6 +771,7 @@ fn capture_v1_tabs_filters_for_the_matching_request_id_and_ignores_other_traffic
             &ServerMessage::Tabs(vec![TabSummary {
                 id: 1,
                 url: Some("about:blank".to_string()),
+                group_id: None,
             }]),
         )
         .unwrap();
@@ -782,7 +783,8 @@ fn capture_v1_tabs_filters_for_the_matching_request_id_and_ignores_other_traffic
         tabs,
         vec![TabSummary {
             id: 1,
-            url: Some("about:blank".to_string())
+            url: Some("about:blank".to_string()),
+            group_id: None
         }]
     );
     responder.join().unwrap();
@@ -915,12 +917,18 @@ fn replay_tabs_navigates_the_first_tab_and_opens_the_rest() {
         TabSummary {
             id: 1,
             url: Some("about:blank".to_string()),
+            group_id: None,
         },
         TabSummary {
             id: 2,
             url: Some("about:credits".to_string()),
+            group_id: None,
         },
-        TabSummary { id: 3, url: None },
+        TabSummary {
+            id: 3,
+            url: None,
+            group_id: None,
+        },
     ];
     let responder = thread::spawn(move || {
         let (_, req, msg) = read_client_message_with_ids(&mut server).unwrap();
@@ -999,7 +1007,11 @@ fn replay_tabs_navigates_the_first_tab_and_opens_the_rest() {
 #[test]
 fn replay_tabs_skips_the_first_tab_entirely_if_it_has_no_url() {
     let (mut stream, server) = UnixStream::pair().unwrap();
-    let tabs = vec![TabSummary { id: 1, url: None }];
+    let tabs = vec![TabSummary {
+        id: 1,
+        url: None,
+        group_id: None,
+    }];
 
     replay_tabs(&mut stream, &tabs).unwrap();
 
@@ -1017,6 +1029,7 @@ fn replay_tabs_aborts_on_the_first_error_reply() {
     let tabs = vec![TabSummary {
         id: 1,
         url: Some("http://bad".to_string()),
+        group_id: None,
     }];
     let responder = thread::spawn(move || {
         let (_, req, _msg) = read_client_message_with_ids(&mut server).unwrap();
@@ -1039,10 +1052,15 @@ fn replay_tabs_aborts_on_the_first_error_reply() {
 fn replay_tabs_aborts_on_a_gatekeeper_blocked_reply_for_a_later_tab() {
     let (mut stream, mut server) = UnixStream::pair().unwrap();
     let tabs = vec![
-        TabSummary { id: 1, url: None },
+        TabSummary {
+            id: 1,
+            url: None,
+            group_id: None,
+        },
         TabSummary {
             id: 2,
             url: Some("http://bad".to_string()),
+            group_id: None,
         },
     ];
     let responder = thread::spawn(move || {
@@ -1071,6 +1089,7 @@ fn replay_tabs_aborts_on_a_gatekeeper_blocked_reply_for_the_first_default_tab() 
     let tabs = vec![TabSummary {
         id: 1,
         url: Some("http://bad".to_string()),
+        group_id: None,
     }];
     let responder = thread::spawn(move || {
         let (_, req, msg) = read_client_message_with_ids(&mut server).unwrap();
@@ -1102,6 +1121,7 @@ fn replay_tabs_ignores_a_reply_carrying_a_mismatched_request_id() {
     let tabs = vec![TabSummary {
         id: 1,
         url: Some("about:blank".to_string()),
+        group_id: None,
     }];
     let responder = thread::spawn(move || {
         let (_, req, msg) = read_client_message_with_ids(&mut server).unwrap();
@@ -1148,6 +1168,7 @@ fn replay_tabs_first_tab_skips_a_premature_frame_ready_and_an_unrelated_reply() 
     let tabs = vec![TabSummary {
         id: 1,
         url: Some("about:blank".to_string()),
+        group_id: None,
     }];
     let responder = thread::spawn(move || {
         let (_, req, msg) = read_client_message_with_ids(&mut server).unwrap();
@@ -1198,10 +1219,15 @@ fn replay_tabs_later_tab_skips_a_mismatched_id_and_a_premature_frame_ready_then_
     // `Error` reply rather than `GatekeeperBlocked`.
     let (mut stream, mut server) = UnixStream::pair().unwrap();
     let tabs = vec![
-        TabSummary { id: 1, url: None },
+        TabSummary {
+            id: 1,
+            url: None,
+            group_id: None,
+        },
         TabSummary {
             id: 2,
             url: Some("http://bad".to_string()),
+            group_id: None,
         },
     ];
     let responder = thread::spawn(move || {
@@ -1249,6 +1275,7 @@ fn health_check_ignores_a_reply_carrying_a_mismatched_request_id_and_other_traff
     let expected = vec![TabSummary {
         id: 1,
         url: Some("about:blank".to_string()),
+        group_id: None,
     }];
     let responder = thread::spawn(move || {
         let (_, req, msg) = read_client_message_with_ids(&mut server).unwrap();
@@ -1278,6 +1305,7 @@ fn health_check_ignores_a_reply_carrying_a_mismatched_request_id_and_other_traff
             &ServerMessage::Tabs(vec![TabSummary {
                 id: 99,
                 url: Some("about:blank".to_string()),
+                group_id: None,
             }]),
         )
         .unwrap();
@@ -1293,6 +1321,7 @@ fn health_check_succeeds_when_urls_match() {
     let expected = vec![TabSummary {
         id: 1,
         url: Some("about:blank".to_string()),
+        group_id: None,
     }];
     let responder = thread::spawn(move || {
         let (_, req, msg) = read_client_message_with_ids(&mut server).unwrap();
@@ -1304,6 +1333,7 @@ fn health_check_succeeds_when_urls_match() {
             &ServerMessage::Tabs(vec![TabSummary {
                 id: 99,
                 url: Some("about:blank".to_string()),
+                group_id: None,
             }]),
         )
         .unwrap();
@@ -1319,6 +1349,7 @@ fn health_check_fails_when_urls_dont_match() {
     let expected = vec![TabSummary {
         id: 1,
         url: Some("about:blank".to_string()),
+        group_id: None,
     }];
     let responder = thread::spawn(move || {
         let (_, req, _msg) = read_client_message_with_ids(&mut server).unwrap();

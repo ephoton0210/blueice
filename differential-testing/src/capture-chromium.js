@@ -14,7 +14,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import puppeteer from "puppeteer";
 import { dumpDomInPage } from "./dump-dom-in-page.js";
-import { FIXTURES_DIR, loadFixtures } from "./fixtures.js";
+import { FIXTURES_DIR, htmlForFixture, loadFixtures } from "./fixtures.js";
 import { serveHtml } from "./serve-fixture.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -31,10 +31,11 @@ function sanitizeForFilesystem(name) {
 }
 
 async function captureFixture(browser, fixture) {
-  const server = await serveHtml(fixture.sections.data);
-  let page;
+  const server = await serveHtml(htmlForFixture(fixture));
+  let context;
   try {
-    page = await browser.newPage();
+    context = await browser.createBrowserContext();
+    const page = await context.newPage();
     await page.setViewport(VIEWPORT);
     await page.goto(server.url, { waitUntil: "load" });
 
@@ -50,8 +51,11 @@ async function captureFixture(browser, fixture) {
     console.error(`[${fixture.name}] capture error: ${err.message}`);
     return false;
   } finally {
-    if (page) await page.close();
-    await server.close();
+    try {
+      await context?.close();
+    } finally {
+      await server.close();
+    }
   }
 }
 

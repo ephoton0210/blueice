@@ -1157,6 +1157,14 @@ pub struct Vm {
 }
 
 impl Vm {
+    pub(crate) fn format_batch_completion(&mut self, value: &Value) -> String {
+        match self.coerce_string(value) {
+            Ok(text) => String::from_utf16_lossy(text.as_code_units()),
+            Err(_) if matches!(value, Value::Object(_)) => "[object Object]".to_owned(),
+            Err(_) => format!("{value:?}"),
+        }
+    }
+
     /// Installs one non-constructable host function as an own property of
     /// `globalThis`. The name is rejected when a global property already
     /// exists, so an embedder cannot silently replace an ECMAScript global.

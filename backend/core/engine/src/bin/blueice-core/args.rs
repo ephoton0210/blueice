@@ -18,6 +18,8 @@ pub(super) fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, Str
     let mut height = 600.0;
     let mut frame_dir = None;
     let mut gatekeeper_socket = None;
+    let mut downloads_socket = None;
+    let mut history_snapshots = false;
     let mut script_socket = None;
     let mut automation_socket = None;
     let mut script_session_token = None;
@@ -71,6 +73,8 @@ pub(super) fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, Str
             }
             "--frame-dir" => frame_dir = Some(PathBuf::from(value()?)),
             "--gatekeeper-socket" => gatekeeper_socket = Some(PathBuf::from(value()?)),
+            "--downloads-socket" => downloads_socket = Some(PathBuf::from(value()?)),
+            "--history-snapshots" => history_snapshots = true,
             "--script-socket" => script_socket = Some(PathBuf::from(value()?)),
             "--automation-socket" => automation_socket = Some(PathBuf::from(value()?)),
             "--script-session-token" => script_session_token = Some(value()?),
@@ -480,6 +484,8 @@ pub(super) fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, Str
         height,
         frame_dir,
         gatekeeper_socket,
+        downloads_socket,
+        history_snapshots,
         script_socket,
         automation_socket,
         script_session_token,

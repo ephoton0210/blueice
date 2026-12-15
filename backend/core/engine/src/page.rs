@@ -18,6 +18,7 @@
 //! it" ([`Page::render_visible`]), not overflow/clipping during layout
 //! itself.
 
+use crate::downloads_page::{downloads_html, is_downloads_url, DownloadsSource, DownloadsView};
 use blueice_css::{cascade, ua_stylesheet, ComputedStyle, Origin, Rule};
 use blueice_dom::{Document, NodeData, NodeId};
 use blueice_ipc::{AiSnapshot, NodeAction};
@@ -26,6 +27,8 @@ use blueice_paint::{paint, Color, Frame, PaintCommand, Rect};
 use blueice_raster::{rasterize, Pixmap};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use url::Url;
 
 // A child-visible handle must never numerically alias a node in another
 // document, even when both DOM allocators assign the same internal NodeId.
@@ -50,12 +53,33 @@ pub struct Page {
     hovered: Option<NodeId>,
     focused: Option<NodeId>,
     highlighted: Option<NodeId>,
+    /// The most recent raster frame for this one tab. Another tab rendering
+    /// must not invalidate this tab's frame/representation pairing.
+    frame_generation: u64,
+    /// Where `about:downloads` reads its list from; `None` (the default)
+    /// renders the "service is not running" page.
+    downloads: Option<Arc<DownloadsSource>>,
 }
 
 impl Page {
     pub fn new(viewport_width: f64, viewport_height: f64) -> Self {
+        Self::new_continuing_from(viewport_width, viewport_height, 0)
+    }
+
+    /// Creates a page whose first DOM node starts at `next_node_id`. This is
+    /// crate-visible because [`crate::TabManager`] can retain complete pages
+    /// when its optional history-snapshot policy is enabled: a replacement
+    /// page in one tab must continue after the highest ID in every retained
+    /// snapshot, just as [`Self::load_html`] already continues after the page
+    /// it replaces. Otherwise a stale node ID from a snapshot in that tab's
+    /// Back/Forward cache could be misdirected at an unrelated document.
+    pub(crate) fn new_continuing_from(
+        viewport_width: f64,
+        viewport_height: f64,
+        next_node_id: u64,
+    ) -> Self {
         Page {
-            doc: Document::new(),
+            doc: Document::new_continuing_from(next_node_id),
             styles: HashMap::new(),
             fragment: Fragment::empty_block(),
             ua: ua_stylesheet(),
@@ -69,6 +93,8 @@ impl Page {
             hovered: None,
             focused: None,
             highlighted: None,
+            frame_generation: 0,
+            downloads: None,
         }
     }
 
@@ -94,6 +120,19 @@ impl Page {
         self.hovered = None;
         self.focused = None;
         self.highlighted = None;
+        self.restyle_and_relayout();
+    }
+
+    /// Re-cascades the current DOM then reflows it. Script mutation must use
+    /// this rather than [`Self::relayout`] alone because a node created after
+    /// navigation has no entry in the prior `styles` map; layout would leave
+    /// script DOM state and the rendered frame out of sync.
+    fn restyle_and_relayout(&mut self) {
+        let author = crate::stylesheet::extract_inline_stylesheets(&self.doc);
+        self.styles = cascade(
+            &self.doc,
+            &[(Origin::Ua, &self.ua), (Origin::Author, &author)],
+        );
         self.relayout();
     }
 
@@ -137,6 +176,53 @@ impl Page {
         Ok(())
     }
 
+    /// Where `about:downloads` gets its list (see
+    /// [`DownloadsSource`]); every tab of one `core` shares one source.
+    pub fn set_downloads_source(&mut self, source: Option<Arc<DownloadsSource>>) {
+        self.downloads = source;
+    }
+
+    pub fn downloads_source(&self) -> Option<&Arc<DownloadsSource>> {
+        self.downloads.as_ref()
+    }
+
+    /// Loads the built-in page for `url` if it is one (`about:blank`,
+    /// `about:credits`, `about:downloads`), returning whether it was --
+    /// never touching the network. The downloads page reads the downloads
+    /// process over its socket, quickly and with a hard time bound (a
+    /// hung process must not stall the session), and falls back to the
+    /// "service is not running" page rather than failing the navigation.
+    pub(crate) fn load_built_in(&mut self, url: &str) -> bool {
+        let html = if let Some(html) = built_in_page(url) {
+            html
+        } else if is_downloads_url(url) {
+            let locale = crate::credits::locale_from_url(url);
+            match self.downloads.as_ref().map(|source| source.fetch_quick()) {
+                Some(Ok(transfers)) => {
+                    downloads_html(&DownloadsView::Transfers(&transfers), locale)
+                }
+                _ => downloads_html(&DownloadsView::Unavailable, locale),
+            }
+        } else {
+            return false;
+        };
+        self.load_html(&html);
+        self.url = Some(url.to_string());
+        true
+    }
+
+    /// Replaces the current document with `html` *keeping the scroll
+    /// position* (clamped to what still exists) -- for a live-updating
+    /// built-in page such as `about:downloads`, where a reader halfway down
+    /// a long list must not be thrown back to the top every half second.
+    /// The URL is left as it is.
+    pub(crate) fn refresh_html(&mut self, html: &str) {
+        let scroll = self.scroll_y;
+        self.load_html(html);
+        let max_scroll = (self.fragment.height - self.viewport_height).max(0.0);
+        self.scroll_y = scroll.min(max_scroll);
+    }
+
     /// Loads `html` directly, with no network fetch -- used by tests,
     /// and by `blueice-core` for its initial blank/about page.
     pub fn load_html_str(&mut self, html: &str, url: Option<String>) {
@@ -170,7 +256,7 @@ impl Page {
     pub fn resize(&mut self, width: f64, height: f64) {
         self.viewport_width = width;
         self.viewport_height = height;
-        self.relayout();
+        self.restyle_and_relayout();
     }
 
     pub fn scroll_by(&mut self, delta_y: f64) {
@@ -183,11 +269,20 @@ impl Page {
     /// here to reach content coordinates) against the layout tree,
     /// returning the URL to follow if the click landed on an `<a
     /// href>` (the clicked node itself or any ancestor up to the
-    /// nearest one).
+    /// nearest one). Relative links are resolved against the current
+    /// page URL when it is an absolute, hierarchical URL.
     pub fn click(&self, x: f64, y: f64) -> Option<String> {
+        let node = self.click_target(x, y)?;
+        nearest_link_href(&self.doc, node).map(|href| self.resolve_link_href(href))
+    }
+
+    /// Returns the current DOM target for a pointer click. Core obtains this
+    /// before it invokes BlueJS listeners, so a listener may mutate/remove the
+    /// target while the browser still retains the pre-dispatch default action
+    /// (for example, a link navigation) to apply unless it is prevented.
+    pub fn click_target(&self, x: f64, y: f64) -> Option<NodeId> {
         let content_y = y + self.scroll_y;
-        let node = hit_test(&self.fragment, x, content_y)?;
-        nearest_link_href(&self.doc, node)
+        hit_test(&self.fragment, x, content_y)
     }
 
     /// The live element receiving an owner-originated click. Text fragments
@@ -231,17 +326,20 @@ impl Page {
     /// Applies `action` to the element addressed by `id` -- see
     /// [`NodeAction`]'s own docs for what each variant does. Returns
     /// the URL to navigate to when `action` is [`NodeAction::Click`]
-    /// on a link, same shape as [`Page::click`]'s return value, so a
-    /// caller drives both the same way. A stale or unknown `id` (e.g.
-    /// from before the last navigation) is silently a no-op, not an
-    /// error -- the same tolerance [`Page::click`] already has for a
-    /// point that hits nothing.
+    /// on a link, same shape as [`Page::click`]'s return value (and the
+    /// same relative-link resolution), so a caller drives both the same
+    /// way. A stale or unknown `id` (e.g. from before the last
+    /// navigation) is silently a no-op, not an error -- the same
+    /// tolerance [`Page::click`] already has for a point that hits
+    /// nothing.
     pub fn act(&mut self, id: NodeId, action: NodeAction) -> Option<String> {
         if !self.doc.contains(id) {
             return None;
         }
         match action {
-            NodeAction::Click => nearest_link_href(&self.doc, id),
+            NodeAction::Click => {
+                nearest_link_href(&self.doc, id).map(|href| self.resolve_link_href(href))
+            }
             NodeAction::Focus => {
                 self.focused = Some(id);
                 None
@@ -272,6 +370,20 @@ impl Page {
                 None
             }
         }
+    }
+
+    /// Resolves an anchor's raw `href` using the current document URL.
+    /// Test-only pages and built-in pages may have no usable hierarchical
+    /// base; in that case preserve the raw target, so the session's normal
+    /// scheme validation reports an invalid target rather than silently
+    /// inventing a destination.
+    fn resolve_link_href(&self, href: String) -> String {
+        self.url
+            .as_deref()
+            .and_then(|base| Url::parse(base).ok())
+            .and_then(|base| base.join(&href).ok())
+            .map(|url| url.to_string())
+            .unwrap_or(href)
     }
 
     /// A snapshot of the AI-facing representation
@@ -443,6 +555,12 @@ impl Page {
         &self.doc
     }
 
+    /// The first node ID a subsequent replacement document would have to use
+    /// to avoid reusing any ID currently present in this page.
+    pub(crate) fn next_node_id(&self) -> u64 {
+        self.doc.next_node_id()
+    }
+
     pub(crate) fn fragment(&self) -> &Fragment {
         &self.fragment
     }
@@ -495,6 +613,23 @@ impl Page {
     /// when a navigation keeps the same origin.
     pub(crate) fn document_generation(&self) -> u64 {
         self.document_generation
+    }
+
+    pub(crate) fn frame_generation(&self) -> u64 {
+        self.frame_generation
+    }
+
+    pub(crate) fn advance_frame_generation(&mut self) -> u64 {
+        self.frame_generation += 1;
+        self.frame_generation
+    }
+
+    /// A replacement or restored document must invalidate the previous realm.
+    pub(crate) fn continue_tab_generations_from(&mut self, previous: &Self) {
+        self.document_generation = previous.document_generation.wrapping_add(1);
+        self.frame_generation = previous.frame_generation;
+        self.script_nodes.clear();
+        self.script_node_handles.clear();
     }
 
     pub fn viewport_size(&self) -> (f64, f64) {
@@ -1041,6 +1176,35 @@ mod tests {
         let mut page = Page::new(320.0, 200.0);
         page.load_html_str(r#"<a href="/x"><b>bold link text</b></a>"#, None);
         assert_eq!(page.click(2.0, 2.0), Some("/x".to_string()));
+    }
+
+    #[test]
+    fn clicking_a_relative_link_resolves_it_against_the_current_page_url() {
+        let mut page = Page::new(320.0, 200.0);
+        page.load_html_str(
+            r#"<a href="../next?q=blue#section">next</a>"#,
+            Some("https://example.com/guide/start/index.html?old=query".to_string()),
+        );
+
+        assert_eq!(
+            page.click(2.0, 2.0),
+            Some("https://example.com/guide/next?q=blue#section".to_string())
+        );
+    }
+
+    #[test]
+    fn acting_on_a_relative_link_uses_the_same_resolution_as_a_pointer_click() {
+        let mut page = Page::new(320.0, 200.0);
+        page.load_html_str(
+            r#"<a href="/downloads/file.zip">file</a>"#,
+            Some("https://example.com/guide/start".to_string()),
+        );
+        let link_id = page.snapshot(0, 1).nodes[0].id;
+
+        assert_eq!(
+            page.act(NodeId::from_u64(link_id), NodeAction::Click),
+            Some("https://example.com/downloads/file.zip".to_string())
+        );
     }
 
     #[test]

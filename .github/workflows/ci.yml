@@ -116,12 +116,12 @@ jobs:
       - name: Install RHEL prerequisites
         if: matrix.family == 'rhel'
         run: |
-          dnf install -y git gcc gcc-c++ make tar gzip xz zstd diffutils tzdata findutils
+          dnf install -y git gcc gcc-c++ make tar gzip xz zstd diffutils tzdata findutils openssl-devel
           command -v curl >/dev/null || dnf install -y curl
       - name: Install SUSE prerequisites
         if: matrix.family == 'suse'
         run: |
-          zypper --non-interactive install --no-recommends git-core gcc gcc-c++ make tar gzip xz zstd diffutils timezone findutils curl
+          zypper --non-interactive install --no-recommends git-core gcc gcc-c++ make tar gzip xz zstd diffutils timezone findutils curl libopenssl-devel
           # These images declare no PATH of their own, so the first entry a
           # later step adds to GITHUB_PATH (rustup's) would become the whole
           # PATH and `bash` would no longer resolve. Pin the default one.
@@ -319,6 +319,61 @@ jobs:
           env BLUEICE_BLUETSC_ORACLE=tsc
           cargo test -p blueice-bluets --test typescript_oracle -- --ignored
 
+  chromium-differential:
+    name: Chromium differential
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: differential-testing/package-lock.json
+      - uses: Swatinem/rust-cache@v2
+      # The runner's Chrome is installed at the path covered by Ubuntu's
+      # AppArmor profile, so the browser can launch with its sandbox enabled.
+      - name: Install differential-test dependencies
+        working-directory: differential-testing
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
+        run: npm ci
+      - name: Record the runner's Chrome version
+        run: /usr/bin/google-chrome --version
+      - name: Build BlueIce subprocesses
+        run: cargo build --locked --workspace --bins
+      - name: Check harness helpers
+        working-directory: differential-testing
+        run: npm test
+      # compare.js and trend.js intentionally have no similarity threshold:
+      # known MVP rendering gaps are evidence to review, not test failures.
+      - name: Capture and compare against Chromium
+        timeout-minutes: 20
+        working-directory: differential-testing
+        env:
+          PUPPETEER_EXECUTABLE_PATH: /usr/bin/google-chrome
+        run: npm run differential
+      - name: Publish differential trend
+        if: always()
+        run: |
+          {
+            echo '### Chromium differential trend'
+            if [ -f differential-testing/output/trend.md ]; then
+              cat differential-testing/output/trend.md
+            else
+              echo 'No trend report was produced; inspect the failed harness step above.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload differential artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chromium-differential
+          path: differential-testing/output
+          if-no-files-found: ignore
+
   # The single check branch protection requires. It depends on every other
   # job and fails unless all of them succeeded, so the build matrix above can
   # gain, lose or rename legs without the required-check list ever needing an
@@ -329,7 +384,7 @@ jobs:
   ci-gate:
     name: CI gate
     if: always()
-    needs: [changes, build-test, coverage, typescript-oracle]
+    needs: [changes, build-test, coverage, typescript-oracle, chromium-differential]
     runs-on: ubuntu-latest
     steps:
       - name: Require every CI job to have succeeded

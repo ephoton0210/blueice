@@ -49,7 +49,9 @@
 //! # Ok::<(), blueice_bluejs::HeapError>(())
 //! ```
 
+mod analysis;
 mod ast;
+mod batch;
 mod bytecode;
 mod compiler;
 mod heap;
@@ -74,7 +76,12 @@ mod token;
 mod value;
 mod vm;
 
+pub use analysis::{
+    analyze, analyze_program, CapabilitySummary, CapabilityUse, ScriptCapability,
+    ScriptGatekeeperHook,
+};
 pub use ast::*;
+pub use batch::{run_batch, BatchResult, BatchSession};
 pub use bytecode::{Bytecode, Instruction, Opcode, MAY_USE_INLINE_CACHE};
 pub use compiler::{
     compile, compile_module, compile_module_with_limit, compile_module_with_limits,

@@ -18,7 +18,7 @@ use rmcp::{transport::stdio, ServiceExt};
 #[cfg(unix)]
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let server = BlueIceMcpServer::spawn(800, 600)?;
+    let server = BlueIceMcpServer::spawn(800, 600);
     let service = server.serve(stdio()).await?;
     service.waiting().await?;
     Ok(())

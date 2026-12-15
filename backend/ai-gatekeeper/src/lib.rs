@@ -15,11 +15,9 @@
 //!
 //! `core` opens a short-lived, per-check connection (connect -> request
 //! -> reply -> disconnect) rather than multiplexing many checks over
-//! one shared connection, so [`handle_one_check`] handling connections
-//! sequentially (see `src/bin/blueice-ai-gatekeeper.rs`) is deliberate,
-//! not a scalability shortcut: concurrent checks from different tabs
-//! are already independent OS-level connections/threads on `core`'s
-//! side, each served by its own accepted connection here.
+//! one shared connection. The binary serves each accepted connection on a
+//! separate bounded-time worker, so concurrent checks from different tabs
+//! remain independent all the way through the gatekeeper.
 
 use blueice_ipc::gatekeeper::{read_gatekeeper_request, write_gatekeeper_reply, GatekeeperReply};
 use std::io::{self, Read, Write};
@@ -73,6 +71,33 @@ mod tests {
             &GatekeeperRequest::CheckContent {
                 url: "https://example.com".to_string(),
                 html: "<p>hi</p>".to_string(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            read_gatekeeper_reply(&mut client).unwrap(),
+            GatekeeperReply::Cleared
+        );
+
+        handle.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn always_clears_a_check_download_request() {
+        // The download stage (`phase-10-download-manager/PLAN.md`): the stub
+        // clears it like every other stage. What matters is that the
+        // downloads process's new request variant is read and answered on
+        // the same one-shot connection shape as the other two stages.
+        let (mut client, mut server) = UnixStream::pair().unwrap();
+        let handle = thread::spawn(move || handle_one_check(&mut server));
+
+        write_gatekeeper_request(
+            &mut client,
+            &GatekeeperRequest::CheckDownload {
+                url: "https://example.com/setup.exe".to_string(),
+                file_name: "setup.exe".to_string(),
+                content_type: Some("application/x-msdownload".to_string()),
+                total_bytes: Some(4096),
             },
         )
         .unwrap();
