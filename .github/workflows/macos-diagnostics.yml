@@ -21,6 +21,7 @@ permissions:
   contents: read
 
 env:
+  CARGO_BUILD_JOBS: "2"
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
@@ -28,7 +29,7 @@ env:
 jobs:
   diagnostic:
     runs-on: macos-26-intel
-    timeout-minutes: 90
+    timeout-minutes: ${{ startsWith(inputs.check, 'workspace') && 240 || 90 }}
     env:
       BLUEICE_NAV_DIAGNOSTICS: ${{ inputs.check == 'navigation-stages' && '1' || '0' }}
     steps:
@@ -62,7 +63,7 @@ jobs:
           done
       - name: Run the core subprocess suite
         if: inputs.check == 'navigation'
-        run: cargo test --locked -p blueice-engine --test core_binary -- --nocapture
+        run: cargo test --locked -p blueice-engine --test core_binary -- --nocapture --test-threads=2
       - name: Checkout pinned Test262 corpus
         if: inputs.check == 'workspace'
         uses: actions/checkout@v4
@@ -92,7 +93,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --locked --workspace --all-targets
-          cargo test --locked --workspace
+          cargo test --locked --workspace -- --test-threads=2
           cargo test --locked -p blueice-bluejs --test node_differential number_format_matrix_matches_node -- --ignored
           cargo test --locked -p blueice-bluejs --test node_differential number_format_range_matrix_matches_node -- --ignored
           cargo test --locked -p blueice-bluejs --test node_differential intl_locale_data_matrix_matches_node -- --ignored
@@ -104,5 +105,5 @@ jobs:
           set -euo pipefail
           for attempt in $(seq 1 25); do
             echo "Core stage diagnostic attempt $attempt"
-            cargo test --locked -p blueice-engine --test core_binary -- --nocapture
+            cargo test --locked -p blueice-engine --test core_binary -- --nocapture --test-threads=2
           done
