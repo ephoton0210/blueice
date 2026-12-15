@@ -16,6 +16,7 @@ on:
           - navigation
           - workspace
           - navigation-stages
+          - workspace-stages
 
 permissions:
   contents: read
@@ -31,7 +32,7 @@ jobs:
     runs-on: macos-26-intel
     timeout-minutes: ${{ startsWith(inputs.check, 'workspace') && 240 || 90 }}
     env:
-      BLUEICE_NAV_DIAGNOSTICS: ${{ inputs.check == 'navigation-stages' && '1' || '0' }}
+      BLUEICE_NAV_DIAGNOSTICS: ${{ endsWith(inputs.check, '-stages') && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -65,7 +66,7 @@ jobs:
         if: inputs.check == 'navigation'
         run: cargo test --locked -p blueice-engine --test core_binary -- --nocapture --test-threads=2
       - name: Checkout pinned Test262 corpus
-        if: inputs.check == 'workspace'
+        if: startsWith(inputs.check, 'workspace')
         uses: actions/checkout@v4
         env:
           GIT_CONFIG_COUNT: "1"
@@ -77,18 +78,86 @@ jobs:
           path: development/browser_core/reference/test262
           persist-credentials: false
       - uses: actions/setup-node@v4
-        if: inputs.check == 'workspace'
+        if: startsWith(inputs.check, 'workspace')
         with:
           node-version: 24
+      - name: Checkout pinned CLDR JSON provider source
+        if: startsWith(inputs.check, 'workspace')
+        uses: actions/checkout@v4
+        with:
+          repository: unicode-org/cldr-json
+          ref: 26a79cb42bfcc90def764102aa2af126d9ef3108
+          path: development/browser_core/reference/cldr-json
+          persist-credentials: false
+          # The packages live under the repository's own `cldr-json/`
+          # directory, which is also the root the generators are given.
+          sparse-checkout: |
+            cldr-json/cldr-bcp47/bcp47
+            cldr-json/cldr-core
+            cldr-json/cldr-localenames-full/main
+            cldr-json/cldr-dates-full/main
+      - name: Verify pinned CLDR provider is reproducible
+        if: startsWith(inputs.check, 'workspace')
+        shell: bash
+        run: |
+          cldr=development/browser_core/reference/cldr-json
+          tools=backend/ecma402/tools
+          data=backend/ecma402/src/locale_data
+          node $tools/generate_cldr_display_names.mjs \
+            $cldr/cldr-json $cldr/display_names_data.verify.b64
+          node $tools/compare_cldr_payloads.mjs \
+            $data/display_names_data.b64 $cldr/display_names_data.verify.b64
+          node $tools/generate_cldr_date_time_formats.mjs \
+            $cldr/cldr-json \
+            $cldr/date_time_formats_data.verify.b64 \
+            $cldr/date_time_append_items_data.verify.b64
+          node $tools/compare_cldr_payloads.mjs \
+            $data/date_time_formats_data.b64 $cldr/date_time_formats_data.verify.b64
+          node $tools/compare_cldr_payloads.mjs \
+            $data/date_time_append_items_data.b64 $cldr/date_time_append_items_data.verify.b64
+          node $tools/generate_cldr_locale_information.mjs \
+            $cldr/cldr-json $cldr/locale_information_data.verify.b64
+          node $tools/compare_cldr_payloads.mjs \
+            $data/locale_information_data.b64 $cldr/locale_information_data.verify.b64
       - name: Fetch the WPT tree-construction corpus
-        if: inputs.check == 'workspace'
+        if: startsWith(inputs.check, 'workspace')
         shell: bash
         run: |
           set -euo pipefail
           git clone --filter=blob:none --sparse --depth 1 https://github.com/web-platform-tests/wpt.git development/browser_core/reference/wpt
           git -C development/browser_core/reference/wpt sparse-checkout set html/syntax/parsing
+      - name: Prepare pinned BlueTS workspace inputs
+        if: startsWith(inputs.check, 'workspace')
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f .github/scripts/ensure-bluets-inventory-source.cjs ]]; then
+            node .github/scripts/ensure-bluets-inventory-source.cjs
+          else
+            # Standalone dispatches may predate the shared checkout helper.
+            receipt="$PWD/development/browser_core/phase-18-bluets/COMPATIBILITY_MEASUREMENT.json"
+            revision="$(node -p 'require(process.argv[1]).runner_base_revision' "$receipt")"
+            source="$(node -p 'require(process.argv[1]).source_revision' "$receipt")"
+            if [[ ! "$revision" =~ ^[0-9a-f]{40}$ || ! "$source" =~ ^backend-tree:[0-9a-f]{40}$ ]]; then
+              echo "::error::invalid BlueTS inventory source pin"
+              exit 1
+            fi
+            # This historical receipt's runner base is the parent of the measured checkout.
+            if [[ "$revision" == b45a2a211470a8cfb738d79d45900de4abff20a7 && \
+                  "$source" == backend-tree:f37bddc3ad3d842b3dcf261e7c6e6fedcca1290e ]]; then
+              revision=0879d4a74cf1895f58fd3a318030ceaa3db01d9f
+            fi
+            git fetch --no-tags --depth=1 --no-write-fetch-head origin "$revision"
+            if [[ "$(git rev-parse --verify "$revision:backend")" != "${source#backend-tree:}" ]]; then
+              echo "::error::the BlueTS measurement revision does not contain the recorded backend tree"
+              exit 1
+            fi
+          fi
+          npm install --no-save --package-lock=false --ignore-scripts \
+            --prefix "$RUNNER_TEMP/bluets-oracles" typescript@5.9.3 acorn@8.15.0
+          node development/browser_core/phase-18-bluets/tools/select_oracle_commands.cjs
       - name: Run the workspace workload
-        if: inputs.check == 'workspace'
+        if: startsWith(inputs.check, 'workspace')
         shell: bash
         run: |
           set -euo pipefail
