@@ -259,16 +259,16 @@ jobs:
         run: cargo test --workspace -- --test-threads=2
       - name: NumberFormat Node differential matrix
         run: >-
-          cargo test -p blueice-bluejs --test node_differential
-          number_format_matrix_matches_node -- --ignored
+          cargo test --workspace --test node_differential
+          number_format_matrix_matches_node -- --exact --ignored --test-threads=2
       - name: NumberFormat interval Node differential matrix
         run: >-
-          cargo test -p blueice-bluejs --test node_differential
-          number_format_range_matrix_matches_node -- --ignored
+          cargo test --workspace --test node_differential
+          number_format_range_matrix_matches_node -- --exact --ignored --test-threads=2
       - name: Intl locale-data Node differential matrix
         run: >-
-          cargo test -p blueice-bluejs --test node_differential
-          intl_locale_data_matrix_matches_node -- --ignored
+          cargo test --workspace --test node_differential
+          intl_locale_data_matrix_matches_node -- --exact --ignored --test-threads=2
       - name: Phase 6 human-evidence verifier
         run: python3 -m unittest discover -s development/browser_core/phase-6-ai-agent-integration-demo -p test_verify_human_evidence.py
       - name: Clippy
