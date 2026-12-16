@@ -111,6 +111,15 @@ fn host_to_reply(value: &HostValue) -> Reply {
 impl WebHost {
     /// A realm for the document in `state`, with the platform installed.
     pub fn new(state: DomState) -> Result<Self, String> {
+        Self::new_with_timer_clock(state, |started| {
+            move || started.elapsed().as_millis() as u64
+        })
+    }
+
+    fn new_with_timer_clock<C: Fn() -> u64 + 'static>(
+        state: DomState,
+        timer_clock: impl FnOnce(Instant) -> C,
+    ) -> Result<Self, String> {
         let defaults = VmConfig::default();
         let config = VmConfig {
             instruction_budget: INSTRUCTION_BUDGET,
@@ -138,11 +147,8 @@ impl WebHost {
         let started = Instant::now();
         let state = Rc::new(RefCell::new(state));
         vm.install_web_file_api().map_err(|e| e.to_string())?;
-        let clock_start = started;
-        vm.install_host_timer_functions_with_clock(move || {
-            clock_start.elapsed().as_millis() as u64
-        })
-        .map_err(|e| e.to_string())?;
+        vm.install_host_timer_functions_with_clock(timer_clock(started))
+            .map_err(|e| e.to_string())?;
         vm.install_host_console().map_err(|e| e.to_string())?;
         let _ = vm.install_host_error_reporting();
         let bridge_state = Rc::clone(&state);
@@ -261,7 +267,10 @@ impl WebHost {
 
     /// Runs every timer that is due and the microtasks they queue.
     pub fn tick(&mut self) -> usize {
-        let now = self.now_ms();
+        self.tick_at(self.now_ms())
+    }
+
+    fn tick_at(&mut self, now: u64) -> usize {
         let turn_started = Instant::now();
         let ran = self
             .vm
@@ -362,14 +371,49 @@ impl WebHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    };
 
-    fn host(html: &str) -> WebHost {
-        WebHost::new(DomState::new(
+    fn state(html: &str) -> DomState {
+        DomState::new(
             blueice_html::parse(html),
             "https://example.com/dir/page?q=1#top",
             (1280.0, 720.0),
-        ))
-        .unwrap()
+        )
+    }
+
+    fn host(html: &str) -> WebHost {
+        WebHost::new(state(html)).unwrap()
+    }
+
+    fn animation_host() -> (WebHost, Arc<AtomicU64>) {
+        let clock = Arc::new(AtomicU64::new(0));
+        let timer_clock = Arc::clone(&clock);
+        let mut host = WebHost::new_with_timer_clock(state("<div id=d></div>"), |_| {
+            move || timer_clock.load(Ordering::Relaxed)
+        })
+        .unwrap();
+        // The animation timeline reads Date.now(), while host timer deadlines
+        // use the injected timer clock. Advance both by the same milliseconds.
+        host.run(
+            "test clock",
+            "const testEpoch = Date.now(); globalThis.testTimeMs = 0;
+             Date.now = () => testEpoch + globalThis.testTimeMs;",
+        )
+        .unwrap();
+        (host, clock)
+    }
+
+    fn advance_animation_clock(host: &mut WebHost, clock: &AtomicU64, now: u64) {
+        clock.store(now, Ordering::Relaxed);
+        host.run(
+            "advance test clock",
+            &format!("globalThis.testTimeMs = {now};"),
+        )
+        .unwrap();
+        host.tick_at(now);
     }
 
     /// Runs `script` and returns what `console.log` printed last.
@@ -629,7 +673,7 @@ mod tests {
     fn an_element_animation_runs_for_its_time_and_then_finishes() {
         // A library that animates with `element.animate` writes the final value when
         // `onfinish` is called; an animation that never finishes leaves it where it started.
-        let mut h = host("<div id=d></div>");
+        let (mut h, clock) = animation_host();
         h.run(
             "p",
             "const el = document.getElementById('d');\
@@ -642,13 +686,13 @@ mod tests {
              a.finished.then((x) => events.push('finished-promise:' + (x === a)));",
         )
         .unwrap();
-        run_for(&mut h, 20);
+        advance_animation_clock(&mut h, &clock, 59);
         assert_eq!(
             log(&mut h, "console.log(events.join(' '))"),
             "[log] start:running:1",
             "not finished before its 60 ms"
         );
-        run_for(&mut h, 120);
+        advance_animation_clock(&mut h, &clock, 60);
         assert_eq!(
             log(
                 &mut h,
@@ -660,7 +704,7 @@ mod tests {
 
     #[test]
     fn an_animation_honours_its_delay_iterations_and_end_delay() {
-        let mut h = host("<div id=d></div>");
+        let (mut h, clock) = animation_host();
         h.run(
             "p",
             "const a = document.getElementById('d').animate([{ opacity: 0 }, { opacity: 1 }],\
@@ -670,13 +714,15 @@ mod tests {
              globalThis.fin = false; infinite.onfinish = () => { globalThis.fin = true; };",
         )
         .unwrap();
-        run_for(&mut h, 60);
+        advance_animation_clock(&mut h, &clock, 79);
+        assert_eq!(log(&mut h, "console.log(done)"), "[log] false");
+        advance_animation_clock(&mut h, &clock, 80);
         assert_eq!(
             log(&mut h, "console.log(done)"),
-            "[log] false",
+            "[log] true",
             "30 + 40 + 10 is 80 ms"
         );
-        run_for(&mut h, 120);
+        advance_animation_clock(&mut h, &clock, 180);
         assert_eq!(
             log(&mut h, "console.log(done, fin, infinite.playState)"),
             "[log] true false running"
