@@ -347,6 +347,15 @@ jobs:
     env:
       CARGO_LLVM_COV_TARGET_DIR: ${{ github.workspace }}/target/llvm-cov-target
     steps:
+      - name: Reserve disk space for workspace coverage
+        if: matrix.scope == 'workspace'
+        run: |
+          df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+          # The checkout includes large oracle evidence archives. Reclaim space
+          # from SDKs unused by Rust, Node, and LLVM on this disposable runner.
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+          df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
       - uses: actions/checkout@v4
       # `cargo llvm-cov --workspace` compiles BlueJS integration tests whose
       # fixtures are embedded with `include_str!`; use the same immutable
@@ -425,8 +434,12 @@ jobs:
         env:
           # Instrumented browser tests compete for the shared runner CPU.
           RUST_TEST_THREADS: "2"
+          # Merge subprocess counters into four files per instrumented binary.
+          # BlueTSC is invoked repeatedly by the workspace's integration tests.
+          LLVM_PROFILE_FILE_NAME: "blueice-%4m.profraw"
         run: |
           set -o pipefail
+          df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
           # The GE5 oracles and Cargo tests must read the same instrumented CLI.
           export BLUEICE_GE5_CLI_BINARY="$CARGO_LLVM_COV_TARGET_DIR/debug/bluetsc"
           cargo llvm-cov --workspace \
@@ -445,9 +458,18 @@ jobs:
         if: always() && matrix.scope == 'workspace'
         run: |
           {
-            echo '### Coverage summary'
+            if [ -s coverage-summary.txt ]; then
+              echo '### Coverage summary'
+              echo '```'
+              cat coverage-summary.txt
+              echo '```'
+            fi
+            echo '### Coverage disk usage'
             echo '```'
-            cat coverage-summary.txt
+            df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+            if [ -d "$CARGO_LLVM_COV_TARGET_DIR" ]; then
+              du -sh "$CARGO_LLVM_COV_TARGET_DIR"
+            fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
