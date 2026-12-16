@@ -2,11 +2,11 @@
   "schema": 1,
   "typescript": "5.9.3",
   "suite_jobs": 4,
-  "source_revision": "backend-tree:2515928b66a14c38eec3d16988b7b89c0a8dd496",
+  "source_revision": "backend-tree:04c5d43ea4810ded0535651cc8ea37983f3c02d6",
   "compilerSha256": "880800f08c5a668de1b8c5f721d34968bda5b30614d0249a6f986cdc9e420551",
   "compilerExecutable": "/private/tmp/blueice-compatibility-measurement.EOOjTy9G/target/debug/bluetsc",
-  "source_graph_sha256": "209f50a2ba3b53f46fe0b17ff8e61157437e640e2899f4bf8ccb66922ddb51e0",
-  "runner_base_revision": "78fcaff959adacb95ec222dd90fdd2e877a81ede",
+  "source_graph_sha256": "f57e2033dc494b05380819baf6c4a7d4ce02302f602f5acb736705a3c31161b8",
+  "runner_base_revision": "214cb0a1b829fc9ab52ac3082136aad53dfa783a",
   "oracle_tools_sha256": {
     "account_inventory_rows.py": "cb1a3a447f1d6def856243c674bf5febae80f3c94f0dbeec3bca8f1c46eda2d0",
     "assertion_results/audit.cjs": "fc530b71ba85f7e2bf8e7f1377e1031969ebaf358eefed24c02f0dd84184b5e2",
@@ -637,7 +637,7 @@
     "virtual_compiler_host.cjs": "e4f91e27f5d452791270d7d113d20eb3719a507891f3c3e870e3e69c37d95089",
     "virtual_compiler_host.test.cjs": "883059e1ade066849624a56b78e7b6b56f6b9fa0b83b0f81e2f09163be6d3bab"
   },
-  "source_mode": "committed-head",
+  "source_mode": "verified-equivalent-catalog-with-local-replay",
   "platform": "darwin-arm64",
   "rustc": "rustc 1.98.0 (88d9e12ae 2026-08-18) (Homebrew)",
   "started_at": "2026-12-14T11:48:12.480Z",
@@ -6089,5 +6089,47 @@
       "seconds": 3.85,
       "log_sha256": "7cd89a477e40f2e471987edca1568997798b129b801a27fd3ed0d88ed683be73"
     }
-  ]
+  ],
+  "source_equivalence": {
+    "historical_execution": {
+      "source_revision": "backend-tree:2515928b66a14c38eec3d16988b7b89c0a8dd496",
+      "source_graph_sha256": "209f50a2ba3b53f46fe0b17ff8e61157437e640e2899f4bf8ccb66922ddb51e0",
+      "runner_base_revision": "78fcaff959adacb95ec222dd90fdd2e877a81ede",
+      "source_mode": "committed-head",
+      "publication_commit": "6be448564e02c8300b131399cd36853e87b8dda0",
+      "measurement_sha256": "2bf4aa68a92f639349b4d20e968df859e3834a38c7d12e7f00857e945f4c07b2"
+    },
+    "validated_tree": "dfd6db7b1227e4bed496d11d9762526717afcbed",
+    "validated_scoped_delta": [
+      "backend/bluets/tests/gc3_provider_aliases.rs"
+    ],
+    "workspace_passed_tests_matching_catalog": 767,
+    "oracle_passed_tests_matching_catalog": 399,
+    "oracle_suites_matching_catalog": 194,
+    "workspace_log_sha256": "e3dd4d427ec4d97802dc8d03966ddfca65b7b559092f3fc14905d10e2771b3ab",
+    "oracle_report_sha256": "8909d05b83aab4158fe1ea9bcc521de3086796394da50c10778826af90f99e2a",
+    "oracle_compiler_sha256": "7df1fe576dabee9bad1d454a6edfc2501965183cae38919a2fa035657a0e71d8",
+    "validated_tool_changes_since_historical_execution": {
+      "assertion_results/common.cjs": {
+        "execution_sha256": "27e83861049bf31190fbd7dd9538e9bf90265573256a65058964db6584585d8b",
+        "replay_sha256": "7814da63556ce6fb1913b72b63bcfbf42528b597eb71d19cfd632de2a9484e76"
+      },
+      "gc3_policy.test.cjs": {
+        "execution_sha256": "d76447794baf12c3d378e0f8bfbd1ac5c92e251011c2389a6a2737614c97ad22",
+        "replay_sha256": "3329825afb89bec94f44d17f62a481c105c691b78e37a78af943fa7157123727"
+      },
+      "gc3_protocol.cjs": {
+        "execution_sha256": "59d8d89a4fe2b0da47b0f8bdd8a08ea2a41017bace810b26c3b80d15607d0bef",
+        "replay_sha256": "e60b9bd165c7a973f575289e0341263607eb8b14c2970097d078c3cf4bd414be"
+      },
+      "verify_ge5_async_generator_g2_capture.cjs": {
+        "execution_sha256": "468a5fd62e5d5e212eee7d4bb01aabb17d42b6d2cf0b6c6098c4da4ebb6ded89",
+        "replay_sha256": "885922098b2cd3a24b2507d48ca704d3620bbf748d09a6b5ded9be6a56211a61"
+      }
+    },
+    "gc3_macos_tests_passed": 9,
+    "gc3_macos_log_sha256": "8a0107b5d7accddba013053775d730baa683f3ed9fe57754fc2663f97a3cd9ef",
+    "gc3_windows_tests_passed": 9,
+    "gc3_windows_report_sha256": "3b23d43537f8a55ae05a6c79516cd23fb7df6100f957f2d2528b3d29fe4fa30c"
+  }
 }
