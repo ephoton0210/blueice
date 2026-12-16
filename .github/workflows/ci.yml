@@ -130,6 +130,8 @@ jobs:
           command -v curl >/dev/null || dnf install -y curl
       - name: Install SUSE prerequisites
         if: matrix.family == 'suse'
+        env:
+          TUMBLEWEED_OSS_RETRY_URL: ${{ matrix.label == 'openSUSE Tumbleweed x86_64' && 'https://slc-mirror.opensuse.org/tumbleweed/repo/oss/' || '' }}
         run: |
           # These build dependencies do not use the optional codec repository.
           # Its availability must not prevent installing the required packages.
@@ -145,6 +147,11 @@ jobs:
             # different revisions. Wait for it to settle and fetch both again.
             echo "::warning::SUSE prerequisites failed to install; retrying with refreshed repository metadata"
             sleep 120
+            if [ -n "$TUMBLEWEED_OSS_RETRY_URL" ]; then
+              # Use the openSUSE-operated US mirror for the OSS retry.
+              zypper --non-interactive modifyrepo --disable repo-oss
+              zypper --non-interactive addrepo --refresh --gpgcheck-strict "$TUMBLEWEED_OSS_RETRY_URL" ci-tumbleweed-oss
+            fi
             zypper --non-interactive refresh --force
             install_suse_prerequisites
           fi
