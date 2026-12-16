@@ -56,7 +56,8 @@ class HumanEvidenceVerifierTests(unittest.TestCase):
         return subprocess.run(
             [sys.executable, str(SCRIPT), str(self.transcript),
              str(self.human), badge, str(self.report)],
-            capture_output=True, text=True, check=False,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            universal_newlines=True, check=False,
         )
 
     def test_matching_transcription_records_distinct_human_and_mcp_hashes(self):

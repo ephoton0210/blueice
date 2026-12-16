@@ -138,6 +138,13 @@ The compile-time guarantee holds only inside one process. Because `mcp-server` a
 - **Reference frontend.** `downloads` opens the page in the window's own language; `download <url>` asks the downloads process directly (starting it if need be) on a background thread — `ClientMessage` was not extended, as decided.
 - **Tests.** Unit tests for the generator (every state, escaping, ordering, both locales), the source (against a fake downloads process on a real socket, including a hung and a wrong-version one), `Page`, and `TabManager`; session tests over a real socket pair (navigation, a changed list pushing a frame that shares the representation's generation, no pushes when nothing changed, stopping after navigating away, recovery when the service starts late, a hung service not stalling anything, a link/`OpenTab` onto the page); and a **two-real-process test** in `core_binary.rs` — the compiled `blueice-core` opens the page, starts the real `blueice-downloads`, and the open page then shows the empty list and a newly started (blocked) download without being reloaded. The hung-service session test waits until the fake peer records the background poll as actually stalled, then requests a resize and awaits its normal frame; it no longer treats a CI-sensitive elapsed-time threshold as evidence of isolation. Lifecycle tests likewise use the manager's job-free `is_idle()`/the completed `Shutdown` boundary rather than sleeping to infer that a paused or restarted transfer did not auto-start.
 
+The macOS 26 Intel CI run timed out waiting for the first navigation reply in
+the downloads page and private page scripting tests. The cold-start controls
+showed that the first measurement parsed every bundled font face. The downloads
+branch uses the bundled font loader that parses each face on first use so the
+first page can render without loading unused weights and CJK fallback data.
+[CI run](https://github.com/ephoton0210/blueice/actions/runs/49220683933/job/151422674624)
+
 ## Open questions
 
 - ~~Process placement~~ — **isolated process, confirmed**, consistent with `extension`'s isolation rationale (plan §1). [`research/multi-process-memory.md`](../research/multi-process-memory.md) additionally flags `downloads` as an idle-teardown candidate (no reason to stay resident with zero active/queued transfers) — the Phase 8 launcher is the proposed owner of that teardown authority once it exists. **Resolved 2026-09-20**: the engine is a `blueice-net` library and the process wraps it; see "Wiring design."

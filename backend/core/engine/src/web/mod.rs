@@ -911,6 +911,29 @@ mod tests {
         );
     }
 
+    fn assert_text_conversion(output: &str, expected: &str) {
+        let (actual, elapsed_ms) = output
+            .rsplit_once(' ')
+            .expect("text conversion output should include elapsed milliseconds");
+        assert_eq!(actual, expected);
+        let elapsed = std::time::Duration::from_millis(
+            elapsed_ms
+                .parse()
+                .expect("elapsed milliseconds should be an integer"),
+        );
+        // Coverage instrumentation adds overhead. Keep the one-second target
+        // in normal runs and check the callback budget in coverage runs.
+        let limit = if cfg!(coverage) {
+            CALLBACK_WALL_LIMIT
+        } else {
+            std::time::Duration::from_secs(1)
+        };
+        assert!(
+            elapsed < limit,
+            "text conversion took {elapsed:?}, expected less than {limit:?}"
+        );
+    }
+
     #[test]
     fn text_encoder_encodes_megabytes_well_inside_the_callback_limit() {
         let mut h = host("<p></p>");
@@ -918,9 +941,9 @@ mod tests {
             &mut h,
             r"const big = 'abc\u00e9\u20ac\u{1F600}'.repeat(500000);
               const t = Date.now(); const n = new TextEncoder().encode(big).length;
-              console.log(n, Date.now() - t < 1000)",
+              console.log(n, Date.now() - t)",
         );
-        assert_eq!(out, "[log] 6000000 true");
+        assert_text_conversion(&out, "[log] 6000000");
     }
 
     #[test]
@@ -950,9 +973,9 @@ mod tests {
             r"const big = 'abc\u00e9\u20ac\u{1F600}'.repeat(300000);
               const bytes = new TextEncoder().encode(big);
               const t = Date.now(); const back = new TextDecoder().decode(bytes);
-              console.log(back === big, back.length, Date.now() - t < 1000)",
+              console.log(back === big, back.length, Date.now() - t)",
         );
-        assert_eq!(out, "[log] true 2100000 true");
+        assert_text_conversion(&out, "[log] true 2100000");
     }
 
     #[test]

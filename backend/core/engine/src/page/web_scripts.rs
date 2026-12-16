@@ -1165,20 +1165,32 @@ mod tests {
 
     #[test]
     fn leaving_a_page_with_a_turn_running_does_not_wait_for_it() {
-        let mut page = background_page(SLOW_TIMER);
-        std::thread::sleep(Duration::from_millis(20));
-        page.tick_web();
-        let begun = std::time::Instant::now();
-        page.load_html_str(
-            "<body><p>next</p></body>",
-            Some("https://example.com/n".into()),
+        let (worker, release_turn) = ScriptWorker::with_pending_completion();
+        let (loaded_tx, loaded) = std::sync::mpsc::channel();
+        let navigation = std::thread::spawn(move || {
+            let mut page = Page::new(400.0, 300.0);
+            page.set_web_scripts(false);
+            page.load_html_str(
+                "<body><p>old</p></body>",
+                Some("https://example.com/p".into()),
+            );
+            page.web = Some(worker);
+            assert!(page.web_turn_in_background(Turn::Tick));
+            assert!(page.web.as_ref().is_some_and(ScriptWorker::busy));
+            page.load_html_str(
+                "<body><p>next</p></body>",
+                Some("https://example.com/n".into()),
+            );
+            loaded_tx.send(texts(&page)).unwrap();
+        });
+        let loaded_before_turn_finished = loaded.recv_timeout(Duration::from_secs(10));
+        release_turn();
+        assert_eq!(
+            loaded_before_turn_finished
+                .expect("navigation returned while the old turn was pending"),
+            vec!["next"]
         );
-        assert!(
-            begun.elapsed() < Duration::from_millis(300),
-            "loading the next document did not wait: {:?}",
-            begun.elapsed()
-        );
-        assert_eq!(texts(&page), vec!["next"]);
+        navigation.join().unwrap();
     }
 
     #[test]
