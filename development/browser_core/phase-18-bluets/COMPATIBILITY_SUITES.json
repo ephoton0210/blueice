@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "typescript": "5.9.3",
-  "source_revision": "backend-tree:1e06a049be9115b41d4c38e4e7fa8c027fd77b12",
-  "source_graph_sha256": "7c050c186547876e434ccb76a45efcc456edcce31c56e2c7dca146949ab17273",
+  "source_revision": "backend-tree:a807c1da4cb6d4152a61c60120a5aa80a358bb44",
+  "source_graph_sha256": "dc07ea8d74d9774e5921cc3f0929b2196e1e96641fcf6239ea9851d2d9f17d89",
   "fixture_directories": 3392,
   "diagnostic_programs": 3182,
   "diagnostic_templates": 221,
@@ -663,7 +663,7 @@
         "backend/bluets/tests/fixtures/ge2_module_helpers/cases.json": "ccf3ea6c6fa50cd9ef6e2bebc923866c3154e1e1",
         "backend/bluets/tests/fixtures/ge2_module_helpers/reference.json": "086e1765c5de5a79d7dea0dc80e193e848c87485",
         "backend/bluets/tests/ge2_module_helpers.rs": "6f68ee79262be0d07436db0cb7ac8a2611e40bec",
-        "backend/bluets/tests/oracle_support/ge2_boundaries.rs": "69d5fe3e0d55665b5f673cf08e91ad9dc54cb4d8",
+        "backend/bluets/tests/oracle_support/ge2_boundaries.rs": "f3f6b9fe2353b666a8668585980402da6551ef5c",
         "backend/bluets/tests/oracle_support/ge2_support.rs": "37ba3edb72b37058a5e9de56a4050c3c717f7629",
         "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
@@ -678,7 +678,7 @@
         "backend/bluets/tests/fixtures/ge3_decorator_compositions/cases.json": "11109fad80903e62b7080043199bf4e48ff2838d",
         "backend/bluets/tests/fixtures/ge3_decorator_compositions/reference.json": "8d6f355e858f5a243d547a72af467eeed87f152f",
         "backend/bluets/tests/ge3_decorator_compositions.rs": "d270f99913ba567161f3200958f93665e4e794fd",
-        "backend/bluets/tests/oracle_support/ge3_boundaries.rs": "687719704e32d739ac18fa96ca82398d0a3a388b",
+        "backend/bluets/tests/oracle_support/ge3_boundaries.rs": "24bf9d59e023942b07d47cb80d30aef8fc592535",
         "backend/bluets/tests/oracle_support/ge3_support.rs": "a41b35d86796aacfd53826311920a1434cf15833",
         "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
@@ -693,7 +693,7 @@
         "backend/bluets/tests/fixtures/ge4_declaration_options/cases.json": "e4158c9b93ef74a3ab23f4f55b36aa371d839e11",
         "backend/bluets/tests/fixtures/ge4_declaration_options/reference.json": "f6821a83a57e9e0447dcc37306fc6d94c8c52db3",
         "backend/bluets/tests/ge4_declaration_options.rs": "cb98817fe3232cf314058c3897fac7a1144d3b88",
-        "backend/bluets/tests/oracle_support/ge4_boundaries.rs": "7de5deddfb3afb3cbf207ac8cbc167e03ab8c2e2",
+        "backend/bluets/tests/oracle_support/ge4_boundaries.rs": "f3e2d52a9b8544bf657bbb59ca9916f2ccfcd6d3",
         "backend/bluets/tests/oracle_support/ge4_support.rs": "98367fd51258c4a8e780daf9efd7b4fe0e428d9e",
         "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }

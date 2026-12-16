@@ -31,8 +31,8 @@ a new Windows run for the compiler/oracle source below. Hosted CI and coverage
 are supplementary, not prerequisites. This consistency check does not rerun
 those runtime gates.
 
-Compiler/oracle source: `backend-tree:1e06a049be9115b41d4c38e4e7fa8c027fd77b12`.
-Input graph SHA-256: `7c050c186547876e434ccb76a45efcc456edcce31c56e2c7dca146949ab17273`.
+Compiler/oracle source: `backend-tree:a807c1da4cb6d4152a61c60120a5aa80a358bb44`.
+Input graph SHA-256: `dc07ea8d74d9774e5921cc3f0929b2196e1e96641fcf6239ea9851d2d9f17d89`.
 Versioned authorities: `COMPATIBILITY_CASES.json`, `COMPATIBILITY_SUITES.json`
 and `COMPATIBILITY_MEASUREMENT.json` in `development/browser_core/phase-18-bluets/`.
 Older dated measurements below retain their original scope; they are not this current summary.
