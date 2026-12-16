@@ -2,11 +2,11 @@
   "schema": 1,
   "typescript": "5.9.3",
   "suite_jobs": 4,
-  "source_revision": "backend-tree:04c5d43ea4810ded0535651cc8ea37983f3c02d6",
+  "source_revision": "backend-tree:1e06a049be9115b41d4c38e4e7fa8c027fd77b12",
   "compilerSha256": "880800f08c5a668de1b8c5f721d34968bda5b30614d0249a6f986cdc9e420551",
   "compilerExecutable": "/private/tmp/blueice-compatibility-measurement.EOOjTy9G/target/debug/bluetsc",
-  "source_graph_sha256": "f57e2033dc494b05380819baf6c4a7d4ce02302f602f5acb736705a3c31161b8",
-  "runner_base_revision": "214cb0a1b829fc9ab52ac3082136aad53dfa783a",
+  "source_graph_sha256": "7c050c186547876e434ccb76a45efcc456edcce31c56e2c7dca146949ab17273",
+  "runner_base_revision": "26a73c10d82054f7378d0c7a41634808b5891362",
   "oracle_tools_sha256": {
     "account_inventory_rows.py": "cb1a3a447f1d6def856243c674bf5febae80f3c94f0dbeec3bca8f1c46eda2d0",
     "assertion_results/audit.cjs": "fc530b71ba85f7e2bf8e7f1377e1031969ebaf358eefed24c02f0dd84184b5e2",
@@ -637,7 +637,7 @@
     "virtual_compiler_host.cjs": "e4f91e27f5d452791270d7d113d20eb3719a507891f3c3e870e3e69c37d95089",
     "virtual_compiler_host.test.cjs": "883059e1ade066849624a56b78e7b6b56f6b9fa0b83b0f81e2f09163be6d3bab"
   },
-  "source_mode": "verified-equivalent-catalog-with-local-replay",
+  "source_mode": "verified-equivalent-catalog-with-targeted-replay",
   "platform": "darwin-arm64",
   "rustc": "rustc 1.98.0 (88d9e12ae 2026-08-18) (Homebrew)",
   "started_at": "2026-12-14T11:48:12.480Z",
@@ -6101,7 +6101,9 @@
     },
     "validated_tree": "dfd6db7b1227e4bed496d11d9762526717afcbed",
     "validated_scoped_delta": [
-      "backend/bluets/tests/gc3_provider_aliases.rs"
+      "backend/bluets/tests/gc3_provider_aliases.rs",
+      "backend/bluets/tests/gm1_resolver_compositions.rs",
+      "backend/bluets/tests/oracle_support/gm1_boundaries.rs"
     ],
     "workspace_passed_tests_matching_catalog": 767,
     "oracle_passed_tests_matching_catalog": 399,
@@ -6130,6 +6132,54 @@
     "gc3_macos_tests_passed": 9,
     "gc3_macos_log_sha256": "8a0107b5d7accddba013053775d730baa683f3ed9fe57754fc2663f97a3cd9ef",
     "gc3_windows_tests_passed": 9,
-    "gc3_windows_report_sha256": "3b23d43537f8a55ae05a6c79516cd23fb7df6100f957f2d2528b3d29fe4fa30c"
+    "gc3_windows_report_sha256": "3b23d43537f8a55ae05a6c79516cd23fb7df6100f957f2d2528b3d29fe4fa30c",
+    "targeted_gm1_replay": {
+      "reason": "Normalize absolute and verbatim paths in the GM1 Windows list-files owner control with the helper already used by the frozen oracle. The declared fixtures, test names and compiler are unchanged.",
+      "previous_source": {
+        "publication_commit": "ebba6db8c02890779cdc82d98d782a9fb0d11888",
+        "source_revision": "backend-tree:04c5d43ea4810ded0535651cc8ea37983f3c02d6",
+        "source_graph_sha256": "f57e2033dc494b05380819baf6c4a7d4ce02302f602f5acb736705a3c31161b8",
+        "measurement_sha256": "8190d1c840e343d711073f505b4d3ed4b1776d708992ccfa649f41a657d4ac9d"
+      },
+      "changed_suite_inputs": {
+        "backend/bluets/tests/gm1_resolver_compositions.rs": {
+          "previous_blob": "675d8f895e5950767b04673062c152ecfb919d76",
+          "target_blob": "d7c68aff70cdf01543541d40eae5f1763549dac4"
+        },
+        "backend/bluets/tests/oracle_support/gm1_boundaries.rs": {
+          "previous_blob": "97297568c42eee2745a606c73426a4bb54edb68a",
+          "target_blob": "3460163f41f0b4f07c69ea92fea8b118cf3a0fc6"
+        }
+      },
+      "macos": {
+        "rustc": "1.96.0-aarch64-apple-darwin",
+        "typescript": "5.9.3",
+        "mode": "full GM1 Rust harness with --include-ignored --test-threads=1",
+        "passed": 13,
+        "failed": 0,
+        "log_sha256": "1959d15113569e6c83c5fa90f0677d408ea03c62622e3ffb0c32a7852cd1226e"
+      },
+      "windows": {
+        "rustc": "1.96.0-x86_64-pc-windows-msvc",
+        "mode": "Exact failing fixture replay through native BlueTSC and the checked-in path helper",
+        "cli_invocations": 4,
+        "arm64_failure_job": 153460489874,
+        "fixtures": {
+          "paths-typescript-sibling-commonjs-accept": [
+            "entry.ts",
+            "vendor/math.ts"
+          ],
+          "paths-explicit-js-sibling-commonjs-accept": [
+            "entry.ts",
+            "vendor/math.js"
+          ]
+        },
+        "both_original_assertions_reproduced": true,
+        "typescript_removal_and_restoration_verified": true,
+        "compiler_sha256": "66034b19462c28ec0466ae98e8f3d09a9ee24087c8c3448dd9be7033c7926f51",
+        "log_sha256": "7c7d38a7db5e736c64cbcdaa63eca5750860383d2b890e0f6bbb43085ae15b8d",
+        "receipt_sha256": "29ddba73009fb8e1c30a2df847c32dea56dc9689f626b88d3e03013f47fdcf84"
+      }
+    }
   }
 }

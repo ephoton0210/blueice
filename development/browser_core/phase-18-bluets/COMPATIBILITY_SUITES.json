@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "typescript": "5.9.3",
-  "source_revision": "backend-tree:04c5d43ea4810ded0535651cc8ea37983f3c02d6",
-  "source_graph_sha256": "f57e2033dc494b05380819baf6c4a7d4ce02302f602f5acb736705a3c31161b8",
+  "source_revision": "backend-tree:1e06a049be9115b41d4c38e4e7fa8c027fd77b12",
+  "source_graph_sha256": "7c050c186547876e434ccb76a45efcc456edcce31c56e2c7dca146949ab17273",
   "fixture_directories": 3392,
   "diagnostic_programs": 3182,
   "diagnostic_templates": 221,
@@ -1502,8 +1502,8 @@
       "inputs": {
         "backend/bluets/tests/fixtures/gm1_resolver_compositions/cases.json": "3fc298ea72f480564f148d748ede6c81f31422cc",
         "backend/bluets/tests/fixtures/gm1_resolver_compositions/reference.json": "549e93a34a8843b70321a260a98d31f50fd76df6",
-        "backend/bluets/tests/gm1_resolver_compositions.rs": "675d8f895e5950767b04673062c152ecfb919d76",
-        "backend/bluets/tests/oracle_support/gm1_boundaries.rs": "97297568c42eee2745a606c73426a4bb54edb68a",
+        "backend/bluets/tests/gm1_resolver_compositions.rs": "d7c68aff70cdf01543541d40eae5f1763549dac4",
+        "backend/bluets/tests/oracle_support/gm1_boundaries.rs": "3460163f41f0b4f07c69ea92fea8b118cf3a0fc6",
         "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
