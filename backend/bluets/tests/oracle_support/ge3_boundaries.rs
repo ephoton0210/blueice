@@ -114,9 +114,9 @@ fn canonical_source_import_and_metadata_authority() {
     let temp = Temporary::new("metadata-authority");
     let root = temp.project(&row("imported-class", "CommonJS", false));
     success(&command(&root));
-    let before = outputs(&root);
     #[cfg(unix)]
     {
+        let before = outputs(&root);
         let outside = temp.0.join("outside");
         fs::create_dir_all(&outside).unwrap();
         let secret = outside.join("secret.ts");
