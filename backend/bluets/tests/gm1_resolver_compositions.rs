@@ -139,6 +139,12 @@ fn command(root: &Path) -> std::process::Output {
         .output()
         .unwrap()
 }
+fn listed_files(root: &Path, stdout: &[u8]) -> BTreeSet<String> {
+    String::from_utf8_lossy(stdout)
+        .lines()
+        .map(|line| project_paths::relative_to(root, line))
+        .collect()
+}
 fn actual_diagnostic(ts: &Value, root: &Path, row: &Value) -> Value {
     if ts.is_null() {
         return json!({"unmapped":true});
@@ -245,11 +251,8 @@ fn observations(name: &str) -> Vec<Value> {
             continue;
         }
         if result.status.success() {
-            let selected = String::from_utf8_lossy(&result.stdout)
-                .lines()
-                .map(|line| project_paths::relative_to(&root, line))
-                .filter(|name| row["files"].get(name).is_some())
-                .collect::<BTreeSet<_>>();
+            let mut selected = listed_files(&root, &result.stdout);
+            selected.retain(|name| row["files"].get(name).is_some());
             let expected = native["selectedInputs"]
                 .as_array()
                 .unwrap()
