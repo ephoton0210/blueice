@@ -313,10 +313,16 @@ jobs:
           }
 
   coverage:
-    name: Coverage
+    name: ${{ matrix.name }}
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Coverage, scope: workspace }
+          - { name: BlueJS coverage, scope: bluejs }
     env:
       CARGO_LLVM_COV_TARGET_DIR: ${{ github.workspace }}/target/llvm-cov-target
     steps:
@@ -370,6 +376,8 @@ jobs:
         run: node development/browser_core/phase-18-bluets/tools/select_oracle_commands.cjs
       - uses: taiki-e/install-action@cargo-llvm-cov
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.scope }}
       # See development/browser_core/testing/TEST_PLAN.md for the policy
       # this enforces. Four files are excluded, all for the same reason:
       # a real (non-stub) process entry point whose own logic is already
@@ -392,6 +400,7 @@ jobs:
       # A deliberately killed instrumented subprocess can leave an invalid
       # raw profile. Keep valid profiles, their warnings, and both line gates.
       - name: Generate coverage and enforce threshold
+        if: matrix.scope == 'workspace'
         run: |
           set -o pipefail
           # The GE5 oracles and Cargo tests must read the same instrumented CLI.
@@ -403,12 +412,13 @@ jobs:
             --summary-only -- --test-threads=2 \
             | tee coverage-summary.txt
       - name: Enforce BlueJS 88 percent line coverage
+        if: matrix.scope == 'bluejs'
         run: |
           # Measure BlueJS independently of workspace instrumentation.
           cargo llvm-cov clean --workspace
           cargo llvm-cov -p blueice-bluejs --failure-mode all --fail-under-lines 88 --summary-only -- --test-threads=2
       - name: Publish summary
-        if: always()
+        if: always() && matrix.scope == 'workspace'
         run: |
           {
             echo '### Coverage summary'
