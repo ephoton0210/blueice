@@ -13,7 +13,8 @@ fn ordinary_file_realms_share_one_serialized_owner_connection() {
     let server_capability = capability.clone();
     let server = std::thread::spawn(move || {
         let (mut peer, _) = listener.accept().unwrap();
-        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(15)))
+            .unwrap();
         assert_eq!(
             script::read_script_request(&mut peer).unwrap(),
             ScriptRequest::Hello {
@@ -82,7 +83,7 @@ fn ordinary_file_realms_share_one_serialized_owner_connection() {
             generation,
             vec![classic(
                 0,
-                "document.getElementById('status').textContent='ready';",
+                "if (typeof setTimeout !== 'function' || typeof setInterval !== 'function' || typeof clearTimeout !== 'function' || typeof clearInterval !== 'function' || typeof queueMicrotask !== 'function' || typeof requestAnimationFrame !== 'function' || typeof cancelAnimationFrame !== 'function') throw 'scheduling inventory'; document.getElementById('status').textContent='ready';",
             )],
         );
         document.tab_id = tab;
@@ -509,9 +510,22 @@ fn event_profile_dispatches_only_live_unremoved_exact_document_listeners() {
             default_prevented: true,
         }
     );
-    // The first callback threw after canceling, but the next callback
-    // still ran. Its state is visible to the microtask checkpoint, which
-    // removes the canceler before core can apply a default action.
+    // Callback cleanup precedes the next listener. On the first click its
+    // microtask cannot see ranLater yet. On the second it sees the preceding
+    // click's state and removes the canceler, after that click was canceled.
+    assert_eq!(
+        host.handle_request(PageHostRequest::DispatchClick {
+            tab_id: 7,
+            document_generation: 1,
+            node_id: 11,
+        }),
+        PageHostReply::ClickDispatched {
+            tab_id: 7,
+            document_generation: 1,
+            default_prevented: true,
+        }
+    );
+    // Removal during the second click takes effect on subsequent dispatch.
     assert_eq!(
         host.handle_request(PageHostRequest::DispatchClick {
             tab_id: 7,

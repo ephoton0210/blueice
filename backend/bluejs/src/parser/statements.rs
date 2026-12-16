@@ -6,6 +6,24 @@ use super::*;
 
 impl Parser {
     pub(super) fn parse_statement(&mut self) -> Result<Stmt, ParseError> {
+        let Some(base) = self.diagnostic_statements.as_ref().map(Vec::len) else {
+            return self.parse_statement_inner();
+        };
+        let start = self.token_start();
+        let statement = self.parse_statement_inner()?;
+        let end = self.positions[self.pos];
+        let children = self.diagnostic_statements.as_mut().unwrap().split_off(base);
+        let record = diagnostic_spans::CapturedStatement::new(
+            &statement,
+            (start, end),
+            children,
+            &mut self.diagnostic_capture_bytes,
+        )?;
+        self.diagnostic_statements.as_mut().unwrap().push(record);
+        Ok(statement)
+    }
+
+    fn parse_statement_inner(&mut self) -> Result<Stmt, ParseError> {
         if self.module
             && ((self.check_identifier("import")
                 && !self.check_punct_at(1, Punct::LParen)
@@ -508,6 +526,8 @@ impl Parser {
             )));
         }
         self.no_in = true;
+        let head_start = self.token_start();
+        let head_assignment_base = self.diagnostic_assignments.as_ref().map_or(0, Vec::len);
         // Array and object heads are cover grammar. If their matching
         // delimiter is followed immediately by an iteration separator, parse
         // the assignment-pattern production directly so defaults, rest
@@ -525,6 +545,7 @@ impl Parser {
             Some(self.parse_expression()?)
         };
         self.no_in = false;
+        let head_end = self.positions[self.pos];
 
         if self.eat_keyword(Keyword::In) {
             if is_await {
@@ -533,7 +554,17 @@ impl Parser {
             let left = match pattern {
                 Some(pattern) => ForHead::Assignment(pattern),
                 None => {
-                    expr_to_for_head(expr.expect("an expression for head")).map_err(known_syntax)?
+                    let left = expr_to_for_head(expr.expect("an expression for head"))
+                        .map_err(known_syntax)?;
+                    if let ForHead::Assignment(pattern) = &left {
+                        self.capture_assignment_pattern(
+                            pattern,
+                            head_assignment_base,
+                            head_start,
+                            head_end,
+                        )?;
+                    }
+                    left
                 }
             };
             let right = self.parse_expression()?;
@@ -546,7 +577,17 @@ impl Parser {
             let left = match pattern {
                 Some(pattern) => ForHead::Assignment(pattern),
                 None => {
-                    expr_to_for_head(expr.expect("an expression for head")).map_err(known_syntax)?
+                    let left = expr_to_for_head(expr.expect("an expression for head"))
+                        .map_err(known_syntax)?;
+                    if let ForHead::Assignment(pattern) = &left {
+                        self.capture_assignment_pattern(
+                            pattern,
+                            head_assignment_base,
+                            head_start,
+                            head_end,
+                        )?;
+                    }
+                    left
                 }
             };
             let right = self.parse_assignment()?;

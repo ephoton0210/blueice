@@ -87,6 +87,11 @@ fn clipping_applies_to_text_glyphs_and_empty_intersections() {
                 font_size_px: 16.0,
                 bold: false,
                 italic: false,
+                face: None,
+                rtl: false,
+                orient: blueice_paint::TextOrient::Horizontal,
+                breadth: 0.0,
+                features: 0,
             },
             PaintCommand::PushClip {
                 rect: Rect {

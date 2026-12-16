@@ -9,10 +9,30 @@
 //! instruction merely by remembering its offset: the operand stack, handler
 //! stack, active iterator records and execution-context fields are also live.
 //! This module retains those states for a classic or module root and one
-//! explicitly selected synchronous child invocation. The nested frame has a
-//! distinct serial and continuation; root-only controls cannot resume it.
+//! explicitly selected synchronous child invocation. Classic scripts can
+//! also retain one intermediate direct synchronous caller. The selected
+//! nested frame has a distinct serial and continuation; root-only controls
+//! cannot resume it.
 
+use super::root_code_storage::{BorrowedRootCode, SavedRootCode};
 use super::*;
+
+#[cfg(any(test, coverage))]
+#[path = "../../tests/fixtures/root_code_storage.rs"]
+mod root_code_tests;
+
+#[cfg(any(test, coverage))]
+#[path = "../../tests/fixtures/retained_frame_storage.rs"]
+mod retained_frame_storage_tests;
+
+#[cfg(any(test, coverage))]
+#[path = "../../tests/fixtures/debugger_inspection_storage.rs"]
+mod inspection_storage_tests;
+
+mod inspection_storage;
+mod storage;
+pub(crate) use inspection_storage::InspectionStorage;
+pub use inspection_storage::{VmDebuggerInspection, VmDebuggerOutput};
 
 /// Exact source-free bytecode instruction that originated the last uncaught
 /// catchable exception. The embedding host must bind this to its own live
@@ -50,25 +70,27 @@ pub enum VmDebuggerExecutionState {
 /// frame's zero operand-stack base; `interpreter.rs` performs the inverse
 /// conversion before returning this record.
 pub(super) struct DebuggerContinuation {
-    code: Bytecode,
+    pub(super) code: SavedRootCode,
     pc: usize,
-    iterators: Vec<Value>,
-    handlers: Vec<HandlerFrame>,
+    iterators: IteratorRecords,
+    handlers: HandlerRecords,
+    _storage: Option<host_scheduling::SharedSchedulingCharge>,
 }
 
 pub(super) struct ModuleDebuggerPauseRequest {
-    pub(super) entry: String,
+    pub(super) entry: super::module_name_storage::ModuleName,
     pub(super) target: usize,
 }
 
 pub(super) struct ModuleDebuggerContinuation {
     pub(super) module: String,
-    pub(super) code: Bytecode,
+    pub(super) module_charge: execution_payload::ExecutionPayloadCharge,
+    pub(super) code: ModuleCode,
     pub(super) pc: usize,
     pub(super) execution: SuspendedModuleExecution,
-    pub(super) iterators: Vec<Value>,
-    pub(super) handlers: Vec<HandlerFrame>,
-    pub(super) previous_module: Option<String>,
+    pub(super) iterators: IteratorRecords,
+    pub(super) handlers: HandlerRecords,
+    pub(super) _storage: Option<host_scheduling::SharedSchedulingCharge>,
 }
 
 pub(super) struct NestedDebuggerPauseRequest {
@@ -76,16 +98,45 @@ pub(super) struct NestedDebuggerPauseRequest {
     pub(super) code_unit_ordinal: u32,
     pub(super) bytecode_offset: usize,
     pub(super) caller_program_generation: Option<u64>,
+    pub(super) intermediate_program_generation: Option<u64>,
 }
 
 pub(super) struct NestedDebuggerContinuation {
     pub(super) frame_serial: u64,
     pub(super) code_unit_ordinal: u32,
-    pub(super) code: Bytecode,
+    pub(super) code: SavedRootCode,
     pub(super) pc: usize,
     pub(super) execution: SuspendedModuleExecution,
-    pub(super) iterators: Vec<Value>,
-    pub(super) handlers: Vec<HandlerFrame>,
+    pub(super) iterators: IteratorRecords,
+    pub(super) handlers: HandlerRecords,
+    pub(super) _storage: Option<host_scheduling::SharedSchedulingCharge>,
+}
+
+pub(super) struct IntermediateDebuggerContinuation {
+    pub(super) code: SavedRootCode,
+    pub(super) pc: usize,
+    pub(super) execution: SuspendedModuleExecution,
+    pub(super) iterators: IteratorRecords,
+    pub(super) handlers: HandlerRecords,
+    pub(super) _storage: Option<host_scheduling::SharedSchedulingCharge>,
+}
+
+impl Vm {
+    pub(super) fn attach_debugger_runtime_sources(
+        &self,
+        budget: &HeapNativeBudget,
+    ) -> Result<(), RuntimeError> {
+        if let Some(frame) = &self.debugger_continuation {
+            frame.code.attach_runtime_sources(budget)?;
+        }
+        if let Some(frame) = &self.debugger_nested_continuation {
+            frame.code.attach_runtime_sources(budget)?;
+        }
+        if let Some(frame) = &self.debugger_nested_intermediate_continuation {
+            frame.code.attach_runtime_sources(budget)?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,44 +208,6 @@ pub struct VmDebuggerStackSnapshot {
     pub stack_truncated: bool,
 }
 
-fn debugger_scope_entries(
-    scopes: &[Vec<u32>],
-    max_entries: usize,
-) -> (Vec<VmDebuggerScopeEntry>, bool) {
-    let mut entries = Vec::new();
-    for (scope_depth, scope) in scopes.iter().rev().enumerate() {
-        for &slot_ordinal in scope {
-            if entries.len() == max_entries {
-                return (entries, true);
-            }
-            entries.push(VmDebuggerScopeEntry {
-                slot_ordinal,
-                scope_depth: u32::try_from(scope_depth)
-                    .expect("bounded interpreter scope depth fits the debugger wire"),
-            });
-        }
-    }
-    (entries, false)
-}
-
-fn debugger_stack_frame(
-    program_generation: u64,
-    code_unit_ordinal: u32,
-    pc: usize,
-    scopes: &[Vec<u32>],
-    max_entries: usize,
-) -> VmDebuggerStackFrame {
-    let (scope_entries, scope_truncated) = debugger_scope_entries(scopes, max_entries);
-    VmDebuggerStackFrame {
-        program_generation,
-        code_unit_ordinal,
-        bytecode_offset: u32::try_from(pc)
-            .expect("verified bytecode offset fits the debugger wire"),
-        scope_entries,
-        scope_truncated,
-    }
-}
-
 enum DebuggerRunOutcome {
     Paused(Box<DebuggerContinuation>),
     Completed(Result<Value, RuntimeError>),
@@ -238,8 +251,8 @@ pub(super) enum DebuggerInterpreterExit {
     Completed(Result<Value, RuntimeError>),
     Suspended {
         pc: usize,
-        iterators: Vec<Value>,
-        handlers: Vec<HandlerFrame>,
+        iterators: IteratorRecords,
+        handlers: HandlerRecords,
     },
 }
 
@@ -316,13 +329,12 @@ impl Vm {
                 "debugger safe point is not the first module evaluate-body instruction",
             ));
         }
+        self.synchronize_scheduling_usage()?;
+        let request = self.prepare_debugger_module_pause_request(entry, target)?;
         self.pending_throw_site = None;
         self.uncaught_throw_site = None;
         self.throw_epoch = 0;
-        self.debugger_module_pause_request = Some(ModuleDebuggerPauseRequest {
-            entry: entry.to_string(),
-            target,
-        });
+        self.debugger_module_pause_request = Some(request);
         let result = (|| {
             self.execute_module_graph_inner(entry, modules, false, false, ImportPhase::Evaluation)?;
             // An async dependency can delay the entry body itself. Advance
@@ -342,7 +354,7 @@ impl Vm {
             .linked_record(entry)
             .and_then(|record| record.error.clone())
         {
-            Err(RuntimeError::Thrown(error))
+            Err(self.propagate_module_error(error))
         } else {
             Err(RuntimeError::Unsupported(
                 "debugger module entry did not reach the requested safe point",
@@ -410,19 +422,62 @@ impl Vm {
         Ok(generation)
     }
 
-    /// Runs a classic root until one verified instruction of a directly
-    /// called synchronous closure. The parent call site and child invocation
-    /// remain VM-owned; this first native seam does not yet expose a public
-    /// child debugger route or resume operation.
+    /// Runs a classic root until one verified instruction of a synchronous
+    /// child reached through at most one intermediate direct closure call.
+    /// Every waiting call site and child invocation remains VM-owned.
     pub fn execute_script_until_nested_debugger_pause(
         &mut self,
         code: &Bytecode,
         code_unit_ordinal: u32,
         bytecode_offset: u32,
     ) -> Result<VmDebuggerNestedExecutionState, RuntimeError> {
+        self.execute_script_until_nested_debugger_pause_with_intermediate(
+            code,
+            code_unit_ordinal,
+            bytecode_offset,
+            None,
+        )
+    }
+
+    /// Pauses an installed child called by one exact synchronous closure
+    /// supplied by a separately installed script (for example, a System
+    /// loader). The embedding owner must bind `intermediate_generation` to
+    /// its live loader handle before invoking this VM-only primitive.
+    pub fn execute_script_until_foreign_intermediate_debugger_pause(
+        &mut self,
+        code: &Bytecode,
+        code_unit_ordinal: u32,
+        bytecode_offset: u32,
+        intermediate_generation: u64,
+    ) -> Result<VmDebuggerNestedExecutionState, RuntimeError> {
+        self.execute_script_until_nested_debugger_pause_with_intermediate(
+            code,
+            code_unit_ordinal,
+            bytecode_offset,
+            Some(intermediate_generation),
+        )
+    }
+
+    fn execute_script_until_nested_debugger_pause_with_intermediate(
+        &mut self,
+        code: &Bytecode,
+        code_unit_ordinal: u32,
+        bytecode_offset: u32,
+        foreign_intermediate_generation: Option<u64>,
+    ) -> Result<VmDebuggerNestedExecutionState, RuntimeError> {
         let generation =
             Self::nested_debugger_target_generation(code, code_unit_ordinal, bytecode_offset)?;
-        self.prepare_root_execution(code, false)?;
+        if foreign_intermediate_generation
+            .is_some_and(|foreign| foreign == 0 || foreign == generation)
+        {
+            return Err(RuntimeError::Unsupported(
+                "foreign debugger intermediate must have a distinct installed generation",
+            ));
+        }
+        let intermediate_generation = foreign_intermediate_generation.unwrap_or(generation);
+        self.begin_root_execution()?;
+        let _code = BorrowedRootCode::new(code, self.host_scheduling.as_ref())?;
+        self.initialize_root_frame(code, false)?;
         if let Err(error) = self.prepare_global_declarations(code) {
             return Err(self
                 .finish_root_execution(Err(error))
@@ -432,7 +487,8 @@ impl Vm {
             program_generation: generation,
             code_unit_ordinal,
             bytecode_offset: bytecode_offset as usize,
-            caller_program_generation: Some(generation),
+            caller_program_generation: Some(intermediate_generation),
+            intermediate_program_generation: Some(intermediate_generation),
         });
         let result = self.run_debugger_script(code, None);
         self.debugger_nested_pause_request = None;
@@ -535,7 +591,7 @@ impl Vm {
             || !dependency_code.module
             || entry_code.debugger_program_generation != Some(target.entry_generation)
             || dependency_code.debugger_program_generation != Some(target.dependency_generation)
-            || !Self::module_reaches(entry, dependency, modules, &mut HashSet::new())?
+            || !Self::module_reaches(entry, dependency, modules, None)?
         {
             return Err(RuntimeError::Unsupported(
                 "linked debugger target is not an exact live entry dependency",
@@ -569,6 +625,13 @@ impl Vm {
             code_unit_ordinal,
             bytecode_offset: bytecode_offset as usize,
             caller_program_generation: Some(caller_generation),
+            // A same-generation module may reach a verified child through
+            // one synchronous caller (for example, a decorator's IIFE).
+            // Retain that bounded frame just as the classic route does;
+            // linked dependency calls keep their distinct entry generation
+            // and cannot borrow this same-program intermediate allowance.
+            intermediate_program_generation: (generation == caller_generation)
+                .then_some(generation),
         });
         let result = (|| {
             self.execute_module_graph_inner(entry, modules, false, false, ImportPhase::Evaluation)?;
@@ -597,7 +660,7 @@ impl Vm {
             .linked_record(entry)
             .and_then(|record| record.error.clone())
         {
-            return Err(RuntimeError::Thrown(error));
+            return Err(self.propagate_module_error(error));
         }
         if self
             .linked_record(entry)
@@ -661,6 +724,7 @@ impl Vm {
             })
         ));
         let NestedDebuggerContinuation {
+            _storage,
             frame_serial,
             code_unit_ordinal,
             code,
@@ -694,10 +758,28 @@ impl Vm {
         match DebuggerInterpreterExit::classify(result, DebuggerFrameKind::NestedResume) {
             DebuggerInterpreterExit::Suspended {
                 pc,
-                iterators,
-                handlers,
+                mut iterators,
+                mut handlers,
             } => {
-                let execution = self.suspend_module_execution();
+                let mut execution = self.suspend_module_execution();
+                if let Err(error) = self.retain_debugger_execution_storage(
+                    &mut execution,
+                    &mut iterators,
+                    &mut handlers,
+                ) {
+                    self.restore_module_execution(execution);
+                    let error = self
+                        .finish_debugger_interpret_result(Err(error), &mut iterators, 0, 0)
+                        .expect_err("failed snapshot retention remains an abrupt completion");
+                    self.restore_module_execution(parent);
+                    self.remaining_instructions = child_remaining_instructions;
+                    return if self.debugger_module_continuation.is_some() {
+                        self.abort_nested_module_execution(error)
+                    } else {
+                        self.finish_root_execution(Err(error))
+                            .map(|_| VmDebuggerNestedExecutionState::Completed)
+                    };
+                }
                 self.restore_module_execution(parent);
                 self.debugger_nested_continuation = Some(NestedDebuggerContinuation {
                     frame_serial,
@@ -707,6 +789,7 @@ impl Vm {
                     execution,
                     iterators,
                     handlers,
+                    _storage,
                 });
                 Ok(VmDebuggerNestedExecutionState::Paused {
                     frame_serial,
@@ -720,6 +803,11 @@ impl Vm {
                     self.finish_debugger_interpret_result(result, &mut iterators, 0, 0);
                 self.restore_module_execution(parent);
                 self.remaining_instructions = child_remaining_instructions;
+                let completion = if self.debugger_nested_intermediate_continuation.is_some() {
+                    self.finish_nested_intermediate_after_child(completion)
+                } else {
+                    completion
+                };
                 match completion {
                     Ok(value) => {
                         if let Err(error) = self.check_string(&value) {
@@ -736,15 +824,33 @@ impl Vm {
                                 .code
                                 .instruction(root.pc)
                                 .expect("waiting module root retains a verified Call instruction");
-                            debug_assert_eq!(call.opcode, Opcode::Call);
-                            let call_base =
-                                root.execution.stack.len() - call.operand.unwrap_or(0) as usize - 2;
-                            root.execution.stack.truncate(call_base);
-                            root.execution.stack.push(value);
+                            match call.opcode {
+                                Opcode::Call => {
+                                    let call_base = root.execution.stack.len()
+                                        - call.operand.unwrap_or(0) as usize
+                                        - 2;
+                                    root.execution.stack.truncate(call_base);
+                                    root.execution.stack.push(value);
+                                }
+                                Opcode::CallClassStaticBlock => {
+                                    let _ = root
+                                        .execution
+                                        .stack
+                                        .pop()
+                                        .expect("paused static call retains its closure");
+                                }
+                                _ => unreachable!("nested caller retains a direct-call opcode"),
+                            }
+                            root.execution.refresh_execution_charges();
                             root.execution.remaining_instructions = child_remaining_instructions;
                             root.pc += call.opcode.width();
+                            let offset = root.pc;
+                            self.reconcile_scheduling_ownership();
+                            if let Err(error) = self.check_scheduling_failure() {
+                                return self.abort_nested_module_execution(error);
+                            }
                             return Ok(VmDebuggerNestedExecutionState::FrameReturned {
-                                root_bytecode_offset: u32::try_from(root.pc)
+                                root_bytecode_offset: u32::try_from(offset)
                                     .expect("verified module offsets fit the debugger wire range"),
                             });
                         }
@@ -756,13 +862,31 @@ impl Vm {
                             .code
                             .instruction(root.pc)
                             .expect("waiting root retains a verified Call instruction");
-                        debug_assert_eq!(call.opcode, Opcode::Call);
-                        let call_base = self.stack.len() - call.operand.unwrap_or(0) as usize - 2;
-                        self.stack.truncate(call_base);
-                        self.stack.push(value);
+                        match call.opcode {
+                            Opcode::Call => {
+                                let call_base =
+                                    self.stack.len() - call.operand.unwrap_or(0) as usize - 2;
+                                self.stack.truncate(call_base);
+                                self.stack.push(value);
+                            }
+                            Opcode::CallClassStaticBlock => {
+                                let _ = self
+                                    .stack
+                                    .pop()
+                                    .expect("paused static call retains its closure");
+                            }
+                            _ => unreachable!("nested caller retains a direct-call opcode"),
+                        }
                         root.pc += call.opcode.width();
+                        let offset = root.pc;
+                        self.reconcile_scheduling_ownership();
+                        if let Err(error) = self.check_scheduling_failure() {
+                            return self
+                                .finish_root_execution(Err(error))
+                                .map(|_| VmDebuggerNestedExecutionState::Completed);
+                        }
                         Ok(VmDebuggerNestedExecutionState::FrameReturned {
-                            root_bytecode_offset: u32::try_from(root.pc)
+                            root_bytecode_offset: u32::try_from(offset)
                                 .expect("verified bytecode offsets fit the debugger wire range"),
                         })
                     }
@@ -805,6 +929,94 @@ impl Vm {
         }
     }
 
+    /// Rejoins one retained synchronous caller between the selected child
+    /// and the classic root. The child's instruction is never replayed: its
+    /// completion is applied to the exact waiting call operand stack before
+    /// the intermediate frame continues to its own return or throw.
+    fn finish_nested_intermediate_after_child(
+        &mut self,
+        child: Result<Value, RuntimeError>,
+    ) -> Result<Value, RuntimeError> {
+        let mut intermediate = self
+            .debugger_nested_intermediate_continuation
+            .take()
+            .expect("a depth-two pause retains its intermediate caller");
+        let root = self.suspend_module_execution();
+        let remaining_instructions = root.remaining_instructions;
+        self.restore_module_execution(intermediate.execution);
+        self.remaining_instructions = remaining_instructions;
+        let previous_call_depth = self.call_depth;
+        let previous_call_stack_len = self.call_stack.len();
+        self.call_depth += 1;
+        self.call_stack.extend(self.callee.object_id());
+        let child = child.and_then(|value| {
+            self.check_string(&value)?;
+            Ok(value)
+        });
+        let resume_pc = match child {
+            Ok(value) => {
+                let call = intermediate
+                    .code
+                    .instruction(intermediate.pc)
+                    .expect("intermediate caller retains a verified call instruction");
+                match call.opcode {
+                    Opcode::Call => {
+                        let base = self.stack.len() - call.operand.unwrap_or(0) as usize - 2;
+                        self.stack.truncate(base);
+                        self.stack.push(value);
+                    }
+                    Opcode::CallClassStaticBlock => {
+                        let _ = self
+                            .stack
+                            .pop()
+                            .expect("paused static call retains its closure");
+                    }
+                    _ => unreachable!("intermediate caller retains a direct-call opcode"),
+                }
+                Ok(intermediate.pc + call.opcode.width())
+            }
+            Err(error) if error.is_catchable() => {
+                match NestedThrowAction::classify(self.resolve_completion(
+                    &intermediate.code,
+                    &mut intermediate.handlers,
+                    &mut intermediate.iterators,
+                    Completion::Throw(error),
+                )) {
+                    NestedThrowAction::Handler(pc) => Ok(pc),
+                    NestedThrowAction::Failed(error) => Err(error),
+                }
+            }
+            Err(error) => Err(error),
+        };
+        let result = match resume_pc {
+            Ok(pc) => match DebuggerInterpreterExit::classify(
+                self.interpret(
+                    &intermediate.code,
+                    &mut intermediate.iterators,
+                    pc,
+                    None,
+                    None,
+                    Some((intermediate.handlers, 0)),
+                ),
+                DebuggerFrameKind::NestedResume,
+            ) {
+                DebuggerInterpreterExit::Completed(result) => result,
+                DebuggerInterpreterExit::Suspended { .. } => Err(RuntimeError::Unsupported(
+                    "intermediate debugger frame suspended after its child returned",
+                )),
+            },
+            Err(error) => Err(error),
+        };
+        let result =
+            self.finish_debugger_interpret_result(result, &mut intermediate.iterators, 0, 0);
+        self.call_stack.truncate(previous_call_stack_len);
+        self.call_depth = previous_call_depth;
+        let remaining_instructions = self.remaining_instructions;
+        self.restore_module_execution(root);
+        self.remaining_instructions = remaining_instructions;
+        result
+    }
+
     fn resume_nested_module_throw(
         &mut self,
         error: RuntimeError,
@@ -820,6 +1032,7 @@ impl Vm {
             .module_graph
             .take()
             .expect("nested module throw retains its linked graph");
+        let previous_module = self.take_module_name();
         self.restore_module_execution(root.execution);
         self.evaluating_linked = Some(std::mem::take(&mut graph.linked));
         let action = self.resolve_completion(
@@ -832,15 +1045,38 @@ impl Vm {
             .evaluating_linked
             .take()
             .expect("module records return after resolving the nested throw");
+        let mut outcome = NestedThrowAction::classify(action);
+        let cells = if matches!(outcome, NestedThrowAction::Handler(_)) {
+            match self.copy_current_linked_module_cells() {
+                Ok(cells) => Some(cells),
+                Err(error) => {
+                    outcome = NestedThrowAction::Failed(error);
+                    None
+                }
+            }
+        } else {
+            None
+        };
         root.execution = self.suspend_module_execution();
+        if let Err(error) = self.retain_debugger_execution_storage(
+            &mut root.execution,
+            &mut root.iterators,
+            &mut root.handlers,
+        ) {
+            outcome = NestedThrowAction::Failed(error);
+        }
         let record = graph
             .linked
             .get_mut(&root.module)
             .expect("the paused entry remains in its linked graph");
-        record.cells = root.execution.cells.clone();
+        if matches!(outcome, NestedThrowAction::Handler(_)) {
+            cells
+                .expect("module handler stages its cell table")
+                .install(record);
+        }
         record.suspended = true;
-        self.active_module_name = root.previous_module.clone();
-        let outcome = match NestedThrowAction::classify(action) {
+        previous_module.restore(self);
+        let outcome = match outcome {
             NestedThrowAction::Handler(pc) => {
                 root.pc = pc;
                 Ok(pc)
@@ -849,6 +1085,10 @@ impl Vm {
         };
         self.debugger_module_continuation = Some(root);
         self.store_module_graph(graph, false);
+        self.reconcile_scheduling_ownership();
+        if let Err(error) = self.check_scheduling_failure() {
+            return self.abort_nested_module_execution(error);
+        }
         match outcome {
             Ok(pc) => Ok(VmDebuggerNestedExecutionState::FrameReturned {
                 root_bytecode_offset: u32::try_from(pc)
@@ -867,46 +1107,78 @@ impl Vm {
             .take()
             .expect("a nested module failure retains its entry root");
         let ModuleDebuggerContinuation {
+            _storage,
             module,
+            module_charge: _module_charge,
             execution,
-            previous_module,
             ..
         } = continuation;
+        let previous_module = self.take_module_name();
         self.restore_module_execution(execution);
-        self.active_module_name = previous_module;
+        previous_module.restore(self);
         let result = if error.is_catchable() {
             self.error_value(error).map(RuntimeError::Thrown)
         } else {
             Ok(error)
         };
         let mut error_root = None;
-        let result = match result {
-            Ok(RuntimeError::Thrown(Value::Object(id))) => match self.heap.root(id) {
-                Ok(root) => {
-                    error_root = Some(root);
+        let mut result = match result {
+            Ok(RuntimeError::Thrown(Value::Object(id))) => match self
+                .module_graph
+                .as_ref()
+                .expect("paused graph exists")
+                .roots
+                .prepare_slot(self.host_scheduling.as_ref())
+                .and_then(|slot| {
+                    self.heap
+                        .root(id)
+                        .map(|root| (slot, root))
+                        .map_err(RuntimeError::from)
+                }) {
+                Ok(reserved) => {
+                    error_root = Some(reserved);
                     Ok(RuntimeError::Thrown(Value::Object(id)))
                 }
-                Err(error) => Err(RuntimeError::from(error)),
+                Err(error) => Err(error),
             },
             other => other,
+        };
+        let origin = ThrowOrigin {
+            source: self.pending_diagnostic_origin.clone(),
+            debugger_site: self.pending_throw_site,
+            epoch: self.throw_epoch,
+        };
+        let retained = match &result {
+            Ok(RuntimeError::Thrown(value)) => match self.retain_module_error(value, origin) {
+                Ok(error) => Some(error),
+                Err(error) => {
+                    if let Some((_slot, root)) = error_root.take() {
+                        self.release_root(root);
+                    }
+                    result = Err(error);
+                    None
+                }
+            },
+            _ => None,
         };
         let graph = self
             .module_graph
             .as_mut()
             .expect("a nested module failure retains its linked graph");
-        if let Some(root) = error_root {
-            graph.roots.push(root);
+        if let Some((slot, root)) = error_root {
+            slot.commit(&mut graph.roots, root);
         }
         let record = graph
             .linked
             .get_mut(&module)
             .expect("the paused entry remains in its linked graph");
         record.cells = std::mem::take(&mut self.cells);
+        record.refresh_cells_charge();
         record.suspended = false;
         record.evaluating = false;
-        if let Ok(RuntimeError::Thrown(value)) = &result {
+        if retained.is_some() {
             record.evaluated = true;
-            record.error = Some(value.clone());
+            record.error = retained;
         }
         let error = match result {
             Ok(error) | Err(error) => error,
@@ -945,7 +1217,9 @@ impl Vm {
             ));
         }
 
-        self.prepare_root_execution(code, false)?;
+        self.begin_root_execution()?;
+        let _code = BorrowedRootCode::new(code, self.host_scheduling.as_ref())?;
+        self.initialize_root_frame(code, false)?;
         if let Err(error) = self.prepare_global_declarations(code) {
             return Err(self
                 .finish_root_execution(Err(error))
@@ -993,6 +1267,7 @@ impl Vm {
                 "no debugger-paused root script is available",
             ))?;
         let DebuggerContinuation {
+            _storage,
             code,
             pc,
             mut iterators,
@@ -1019,6 +1294,7 @@ impl Vm {
                     pc,
                     iterators,
                     handlers,
+                    _storage,
                 });
                 return Ok(VmDebuggerExecutionState::Paused {
                     bytecode_offset: u32::try_from(pc)
@@ -1030,6 +1306,37 @@ impl Vm {
         let result = self.finish_debugger_interpret_result(result, &mut iterators, 0, 0);
         self.finish_root_execution(result)
             .map(|_| VmDebuggerExecutionState::Completed)
+    }
+
+    /// A terminal root has no resumable descendants. Release their leases and
+    /// any uniquely owned completion roots before the final realm collection.
+    pub(super) fn discard_finished_debugger_frames(&mut self) {
+        self.debugger_continuation = None;
+        if let Some(frame) = self.debugger_nested_continuation.take() {
+            self.release_finished_debugger_execution(frame.execution);
+        }
+        if let Some(frame) = self.debugger_nested_intermediate_continuation.take() {
+            self.release_finished_debugger_execution(frame.execution);
+        }
+        if let Some(frame) = self.debugger_module_continuation.take() {
+            self.release_finished_debugger_execution(frame.execution);
+        }
+        if let Some(execution) = self.debugger_nested_parent_execution.take() {
+            self.release_finished_debugger_execution(execution);
+        }
+        self.debugger_module_pause_request = None;
+        self.debugger_nested_pause_request = None;
+        self.debugger_nested_intermediate_active = false;
+        self.debugger_nested_direct_call = false;
+        self.debugger_nested_direct_caller_generation = None;
+        // Root cleanup reconciles after releasing its active containers too.
+    }
+
+    fn release_finished_debugger_execution(&mut self, mut execution: SuspendedModuleExecution) {
+        if let Some(root) = execution.result_root.take() {
+            self.release_root(root);
+        }
+        drop(execution);
     }
 
     /// Whether an ordinary public execution entry would overwrite a paused
@@ -1048,6 +1355,10 @@ impl Vm {
             Err(RuntimeError::Unsupported(
                 "a debugger-paused nested frame must resume before another execution starts",
             ))
+        } else if self.debugger_nested_intermediate_continuation.is_some() {
+            Err(RuntimeError::Unsupported(
+                "a debugger-paused intermediate frame must resume before another execution starts",
+            ))
         } else {
             Ok(())
         }
@@ -1060,21 +1371,35 @@ impl Vm {
     ) -> DebuggerRunOutcome {
         let pending_base = self.pending_completions.len();
         let save_base = self.completion_saves.len();
-        let mut iterators = Vec::new();
+        let mut iterators = self.iterator_records(Vec::new());
         match DebuggerInterpreterExit::classify(
             self.interpret(code, &mut iterators, 0, None, suspension_point, None),
             DebuggerFrameKind::Root,
         ) {
             DebuggerInterpreterExit::Suspended {
                 pc,
-                iterators,
-                handlers,
-            } => DebuggerRunOutcome::Paused(Box::new(DebuggerContinuation {
-                code: code.clone(),
-                pc,
-                iterators,
-                handlers,
-            })),
+                mut iterators,
+                mut handlers,
+            } => match self.prepare_debugger_saved_code(
+                code,
+                Self::debugger_root_storage_bytes(),
+                &mut iterators,
+                &mut handlers,
+            ) {
+                Ok((code, storage)) => DebuggerRunOutcome::Paused(Box::new(DebuggerContinuation {
+                    code,
+                    pc,
+                    iterators,
+                    handlers,
+                    _storage: storage,
+                })),
+                Err(error) => DebuggerRunOutcome::Completed(self.finish_debugger_interpret_result(
+                    Err(error),
+                    &mut iterators,
+                    pending_base,
+                    save_base,
+                )),
+            },
             DebuggerInterpreterExit::Completed(result) => {
                 DebuggerRunOutcome::Completed(self.finish_debugger_interpret_result(
                     result,
@@ -1091,7 +1416,7 @@ impl Vm {
     pub(super) fn finish_debugger_interpret_result(
         &mut self,
         result: Result<Value, RuntimeError>,
-        iterators: &mut Vec<Value>,
+        iterators: &mut IteratorRecords,
         pending_base: usize,
         save_base: usize,
     ) -> Result<Value, RuntimeError> {
@@ -1113,29 +1438,36 @@ impl Vm {
     /// Returns heap edges held only by the Rust-owned debugger continuation.
     /// All remaining root-frame state stays in the VM's ordinary fields and
     /// is already gathered by `Vm::with_roots` before any allocating action.
-    pub(super) fn debugger_continuation_references(&self) -> Vec<ObjectId> {
-        let mut references: Vec<_> = self
-            .debugger_continuation
+    pub(super) fn visit_debugger_continuation_references(&self, visit: &mut impl FnMut(ObjectId)) {
+        self.debugger_continuation
             .iter()
-            .flat_map(|continuation| continuation.iterators.iter())
+            .flat_map(|frame| frame.iterators.iter())
             .filter_map(Value::object_id)
-            .collect();
-        if let Some(continuation) = &self.debugger_module_continuation {
-            references.extend(Self::suspended_execution_references(
-                &continuation.execution,
-            ));
-            references.extend(continuation.iterators.iter().filter_map(Value::object_id));
+            .for_each(&mut *visit);
+        for (execution, iterators) in self
+            .debugger_module_continuation
+            .iter()
+            .map(|frame| (&frame.execution, &frame.iterators))
+            .chain(
+                self.debugger_nested_continuation
+                    .iter()
+                    .map(|frame| (&frame.execution, &frame.iterators)),
+            )
+            .chain(
+                self.debugger_nested_intermediate_continuation
+                    .iter()
+                    .map(|frame| (&frame.execution, &frame.iterators)),
+            )
+        {
+            Self::suspended_execution_references(execution).for_each(&mut *visit);
+            iterators
+                .iter()
+                .filter_map(Value::object_id)
+                .for_each(&mut *visit);
         }
-        if let Some(continuation) = &self.debugger_nested_continuation {
-            references.extend(Self::suspended_execution_references(
-                &continuation.execution,
-            ));
-            references.extend(continuation.iterators.iter().filter_map(Value::object_id));
+        if let Some(frame) = &self.debugger_nested_parent_execution {
+            Self::suspended_execution_references(frame).for_each(visit);
         }
-        if let Some(execution) = &self.debugger_nested_parent_execution {
-            references.extend(Self::suspended_execution_references(execution));
-        }
-        references
     }
 }
 

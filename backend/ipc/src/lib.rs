@@ -43,6 +43,7 @@ pub mod browser_contexts;
 pub mod compiler;
 pub mod compiler_catalog;
 pub mod compiler_output;
+pub mod console;
 pub mod context_menu;
 pub mod debugger;
 pub mod display;
@@ -339,6 +340,9 @@ pub enum ClientMessage {
     /// This is observability only: it neither enables JavaScript execution nor
     /// exposes a script's source, diagnostics, or runtime values.
     GetBlueJsScriptReports,
+    /// Drains bounded console output from the current document without
+    /// enabling script execution or running any page work.
+    GetConsoleMessages,
     /// Opens a new, blank tab, replied to with [`ServerMessage::TabOpened`]
     /// -- `phase-16-multi-tab-and-tab-groups/PLAN.md`'s minimal first
     /// slice. `url` is optional purely for convenience (equivalent to
@@ -554,6 +558,7 @@ pub enum ServerMessage {
     /// standard JavaScript declarations executed by an explicitly enabled
     /// BlueJS page host.
     BlueJsScriptReports(Vec<BlueJsScriptExecutionReport>),
+    ConsoleMessages(console::ConsoleMessages),
     /// Reply to [`ClientMessage::OpenTab`]. `url` reflects whatever
     /// actually ended up loaded -- `None` for a blank tab (`OpenTab`
     /// was given no `url`), `Some(final_url)` once a requested
@@ -738,22 +743,81 @@ fn write_framed<W: Write, T: Serialize>(w: &mut W, msg: &T) -> io::Result<()> {
     write_framed_with_limit(w, msg, MAX_FRAME_BYTES)
 }
 
-pub(crate) fn write_framed_with_limit<W: Write, T: Serialize>(
-    w: &mut W,
-    msg: &T,
-    max_bytes: usize,
-) -> io::Result<()> {
-    let bytes = serde_json::to_vec(msg).map_err(io::Error::other)?;
-    if bytes.len() > max_bytes {
+#[cfg(test)]
+#[path = "../tests/fixtures/framing_storage.rs"]
+mod framing_storage_tests;
+
+struct EncodedLength {
+    bytes: usize,
+    maximum: usize,
+    exceeded: bool,
+}
+impl Write for EncodedLength {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let next = self.bytes.checked_add(bytes.len());
+        if next.is_none_or(|count| count > self.maximum) {
+            self.exceeded = true;
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "frame exceeds protocol byte limit",
+            ));
+        }
+        self.bytes = next.unwrap();
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+/// Count immutable wire data without an output allocation before reserving it.
+pub(crate) fn encoded_payload_len<T: Serialize>(message: &T, maximum: usize) -> io::Result<usize> {
+    let mut length = EncodedLength {
+        bytes: 0,
+        maximum,
+        exceeded: false,
+    };
+    if let Err(error) = serde_json::to_writer(&mut length, message) {
+        return Err(if length.exceeded {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "frame exceeds protocol byte limit",
+            )
+        } else {
+            io::Error::other(error)
+        });
+    }
+    u32::try_from(length.bytes).map_err(io::Error::other)?;
+    Ok(length.bytes)
+}
+/// Serialize into admitted fixed storage. Changing/custom serialization cannot
+/// grow a Vec or publish a prefix after size validation has failed.
+pub(crate) fn encode_payload_into<T: Serialize>(message: &T, buffer: &mut [u8]) -> io::Result<()> {
+    let expected = buffer.len();
+    let mut writer = io::Cursor::new(buffer);
+    serde_json::to_writer(&mut writer, message).map_err(io::Error::other)?;
+    if writer.position() != expected as u64 {
         return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "frame exceeds protocol byte limit",
+            io::ErrorKind::InvalidData,
+            "serialized frame changed after size admission",
         ));
     }
-    let len = u32::try_from(bytes.len()).map_err(io::Error::other)?;
-    w.write_all(&len.to_le_bytes())?;
-    w.write_all(&bytes)?;
-    w.flush()
+    Ok(())
+}
+
+pub(crate) fn write_framed_with_limit<W: Write, T: Serialize>(
+    writer: &mut W,
+    message: &T,
+    max_bytes: usize,
+) -> io::Result<()> {
+    let length = encoded_payload_len(message, max_bytes)?;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(length).map_err(io::Error::other)?;
+    bytes.resize(length, 0);
+    encode_payload_into(message, &mut bytes)?;
+    let length = u32::try_from(length).map_err(io::Error::other)?;
+    writer.write_all(&length.to_le_bytes())?;
+    writer.write_all(&bytes)?;
+    writer.flush()
 }
 
 fn read_frame_bytes<R: Read>(r: &mut R) -> io::Result<Vec<u8>> {
@@ -770,7 +834,7 @@ pub(crate) fn read_frame_bytes_with_limit<R: Read>(
     max_bytes: usize,
 ) -> io::Result<Vec<u8>> {
     let mut len_bytes = [0u8; 4];
-    read_exact_no_progress_loss(r, &mut len_bytes)?;
+    read_exact_no_progress_loss(r, &mut len_bytes, false)?;
     let len = u32::from_le_bytes(len_bytes) as usize;
     if len > max_bytes {
         return Err(io::Error::new(
@@ -779,7 +843,7 @@ pub(crate) fn read_frame_bytes_with_limit<R: Read>(
         ));
     }
     let mut buf = vec![0u8; len];
-    read_exact_no_progress_loss(r, &mut buf)?;
+    read_exact_no_progress_loss(r, &mut buf, true)?;
     Ok(buf)
 }
 
@@ -790,7 +854,7 @@ fn read_frame_bytes_bounded<R: Read>(r: &mut R, maximum_bytes: usize) -> io::Res
 }
 
 /// Like [`Read::read_exact`], but a read *timeout* that occurs after
-/// some bytes have already been consumed into `buf` is retried rather
+/// some bytes of the frame have already been consumed is retried rather
 /// than propagated as an error. Plain `read_exact` would propagate it
 /// immediately -- silently discarding those already-read bytes forever
 /// (the stream's position has already advanced past them), which
@@ -802,11 +866,15 @@ fn read_frame_bytes_bounded<R: Read>(r: &mut R, maximum_bytes: usize) -> io::Res
 /// abandoned mid-read just because the timeout window closed while
 /// only *part* of it had arrived.
 ///
-/// A timeout with *zero* bytes read so far for this call is still
+/// A timeout with *zero* bytes read so far for the frame is still
 /// propagated immediately (nothing has been consumed, so there's
 /// nothing to lose) -- this is what lets a caller polling for other
 /// work between whole messages actually get control back promptly.
-fn read_exact_no_progress_loss<R: Read>(r: &mut R, buf: &mut [u8]) -> io::Result<()> {
+fn read_exact_no_progress_loss<R: Read>(
+    r: &mut R,
+    buf: &mut [u8],
+    frame_started: bool,
+) -> io::Result<()> {
     let mut filled = 0;
     while filled < buf.len() {
         match r.read(&mut buf[filled..]) {
@@ -819,7 +887,7 @@ fn read_exact_no_progress_loss<R: Read>(r: &mut R, buf: &mut [u8]) -> io::Result
             Ok(n) => filled += n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e)
-                if filled > 0
+                if (frame_started || filled > 0)
                     && matches!(
                         e.kind(),
                         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut

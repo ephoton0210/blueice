@@ -110,6 +110,17 @@ pub(crate) fn matches_tokens(tokens: &[Token], env: &MediaEnvironment) -> bool {
     }
     query_truth(&tokens[start..], env) == Truth::Yes
 }
+/// Whether a container query's condition holds for a container whose content box is
+/// `width` by `height`. (An empty container still has a size: a zero is nudged up so the
+/// environment check, which a viewport of zero fails, lets it through.)
+pub(crate) fn matches_container_condition(tokens: &[Token], width: f64, height: f64) -> bool {
+    let env = MediaEnvironment {
+        width: width.max(0.001),
+        height: height.max(0.001),
+        ..MediaEnvironment::default()
+    };
+    matches_tokens(tokens, &env)
+}
 fn query_truth(tokens: &[Token], env: &MediaEnvironment) -> Truth {
     let mut tokens = tokens;
     let mut negate = false;
@@ -247,6 +258,10 @@ fn feature(tokens: &[Token], env: &MediaEnvironment) -> Truth {
             "prefers-contrast" => Truth::of(env.high_contrast),
             "prefers-reduced-motion" => Truth::of(env.reduced_motion),
             "width" | "height" | "resolution" => Truth::Yes,
+            // The device always has these (see `device_feature`): a boolean query asks
+            // whether the feature is there at all.
+            "hover" | "any-hover" | "pointer" | "any-pointer" | "orientation" | "scripting"
+            | "update" | "forced-colors" | "display-mode" => Truth::Yes,
             _ => Truth::Unknown,
         };
     }
@@ -262,7 +277,7 @@ fn feature(tokens: &[Token], env: &MediaEnvironment) -> Truth {
                 ("prefers-contrast", "less" | "custom") => Some(false),
                 ("prefers-reduced-motion", "reduce") => Some(env.reduced_motion),
                 ("prefers-reduced-motion", "no-preference") => Some(!env.reduced_motion),
-                _ => None,
+                _ => device_feature(name.as_str(), value.as_str(), env),
             };
             if let Some(result) = result {
                 return Truth::of(result);
@@ -285,6 +300,32 @@ fn feature(tokens: &[Token], env: &MediaEnvironment) -> Truth {
         return Truth::Unknown;
     }
     range(tokens, env)
+}
+/// What the device is, for the discrete features that describe it. BlueIce runs in a desktop
+/// window with a mouse: a fine pointer that can hover, no touch; it runs scripts, redraws at
+/// full speed, forces no colours and is a browser window rather than an installed app.
+/// `None` is a feature or value this does not know.
+fn device_feature(name: &str, value: &str, env: &MediaEnvironment) -> Option<bool> {
+    Some(match (name, value) {
+        ("hover" | "any-hover", "hover") => true,
+        ("hover" | "any-hover", "none" | "on-demand") => false,
+        ("pointer" | "any-pointer", "fine") => true,
+        ("pointer" | "any-pointer", "coarse" | "none") => false,
+        // A square window counts as portrait, as in browsers.
+        ("orientation", "landscape") => env.width > env.height,
+        ("orientation", "portrait") => env.width <= env.height,
+        ("scripting", "enabled") => true,
+        ("scripting", "none" | "initial-only") => false,
+        ("update", "fast") => true,
+        ("update", "slow" | "none") => false,
+        ("forced-colors", "none") => true,
+        ("forced-colors", "active") => false,
+        ("display-mode", "browser") => true,
+        ("display-mode", "standalone" | "minimal-ui" | "fullscreen" | "picture-in-picture") => {
+            false
+        }
+        _ => return None,
+    })
 }
 fn dimension(name: &str, env: &MediaEnvironment) -> Option<f64> {
     match name {
@@ -346,7 +387,65 @@ fn operator(tokens: &[Token]) -> Option<(Comparison, usize)> {
         if equal { 2 } else { 1 },
     ))
 }
+/// `tokens` with every `calc()`/`min()`/`max()`/`clamp()` call replaced by the pixel length it
+/// comes to (the root font size is 16px and there is no containing block), so a range such as
+/// `(width >= calc(1rem * 2 + 31rem))` reads like `(width >= 528px)`. `None` when one cannot
+/// be evaluated.
+fn fold_math(tokens: &[Token], env: &MediaEnvironment) -> Option<Vec<Token>> {
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    while i < tokens.len() {
+        let is_math = matches!(&tokens[i], Token::Ident(n) if matches!(n.to_ascii_lowercase().as_str(), "calc" | "min" | "max" | "clamp"))
+            && tokens.get(i + 1) == Some(&Token::LeftParen);
+        if !is_math {
+            out.push(tokens[i].clone());
+            i += 1;
+            continue;
+        }
+        let mut depth = 0usize;
+        let mut end = None;
+        for (j, token) in tokens.iter().enumerate().skip(i + 1) {
+            match token {
+                Token::LeftParen => depth += 1,
+                Token::RightParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(j);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let end = end?;
+        let calc = crate::calc::parse_calc(&tokens[i..=end])?;
+        let px = calc.to_px(&crate::value::LengthContext {
+            zero_advance: 0.0,
+            font_size: 16.0,
+            root_font_size: 16.0,
+            viewport_width: env.width,
+            viewport_height: env.height,
+            percent_base: f64::NAN,
+        })?;
+        out.push(Token::Dimension(px, "px".to_string()));
+        i = end + 1;
+    }
+    Some(out)
+}
+
 fn range(tokens: &[Token], env: &MediaEnvironment) -> Truth {
+    let folded;
+    let tokens = if tokens.iter().any(|t| matches!(t, Token::Ident(n) if n.eq_ignore_ascii_case("calc") || n.eq_ignore_ascii_case("min") || n.eq_ignore_ascii_case("max") || n.eq_ignore_ascii_case("clamp"))) {
+        match fold_math(tokens, env) {
+            Some(t) => {
+                folded = t;
+                &folded[..]
+            }
+            None => return Truth::Unknown,
+        }
+    } else {
+        tokens
+    };
     if tokens.len() < 3 {
         return Truth::Unknown;
     }

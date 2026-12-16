@@ -207,6 +207,32 @@ pub fn canonical_http_origin(url: &str) -> Result<String, FetchError> {
     Ok(format!("{scheme}://{}{port}", host.to_ascii_lowercase()))
 }
 
+mod languages;
+pub use languages::{accept_language, system_languages};
+
+/// The `Accept-Language` every request carries unless the page set its own: the person's
+/// languages, as a browser sends them.
+fn accept_language_value() -> &'static str {
+    static VALUE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VALUE.get_or_init(|| accept_language(system_languages()))
+}
+
+/// What BlueIce calls itself to a server: a browser-style string that names BlueIce. The same
+/// string is what a page's scripts read as `navigator.userAgent` (a test holds the two
+/// together), so a page is told one thing about who is asking, not one by its requests and
+/// another by its scripts. It does not claim to be any other browser.
+pub const USER_AGENT: &str =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) BlueIce/1.0 Safari/537.36";
+
+/// An HTTP agent that sends [`USER_AGENT`] and otherwise behaves as `ureq`'s default.
+fn default_agent() -> ureq::Agent {
+    ureq::Agent::new_with_config(
+        ureq::config::Config::builder()
+            .user_agent(USER_AGENT)
+            .build(),
+    )
+}
+
 /// Fetches `url` with a plain GET, following redirects, and returns the
 /// response body as text. `http://`/`https://` only -- `file://` and
 /// anything else is rejected as an unsupported scheme for this
@@ -215,7 +241,9 @@ pub fn canonical_http_origin(url: &str) -> Result<String, FetchError> {
 pub fn fetch(url: &str) -> Result<FetchedPage, FetchError> {
     validate_url_scheme(url)?;
 
-    let mut response = ureq::get(url)
+    let mut response = default_agent()
+        .get(url)
+        .header("Accept-Language", accept_language_value())
         .call()
         .map_err(|e| FetchError::Request(e.to_string()))?;
     // MVP simplification: report the requested URL, not the post-
@@ -238,6 +266,219 @@ pub fn fetch(url: &str) -> Result<FetchedPage, FetchError> {
     })
 }
 
+/// The resolved, validated HTTP(S) `Location` of a redirect response, or
+/// `None` when the response is not a redirect.
+fn redirect_target(
+    url: &str,
+    response: &ureq::http::Response<ureq::Body>,
+) -> Result<Option<(String, u16)>, FetchError> {
+    let status = response.status().as_u16();
+    if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+        return Ok(None);
+    }
+    let location = response
+        .headers()
+        .get("location")
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| {
+            FetchError::Request("redirect response has no valid Location header".to_string())
+        })?;
+    let base = Url::parse(url).map_err(|error| {
+        FetchError::InvalidUrl(format!("invalid navigation URL {url:?}: {error}"))
+    })?;
+    let location = base.join(location).map_err(|error| {
+        FetchError::InvalidUrl(format!("redirect Location is invalid for {url:?}: {error}"))
+    })?;
+    validate_url_scheme(location.as_str())?;
+    Ok(Some((location.to_string(), status)))
+}
+
+/// One hop of a subresource request (a stylesheet today).
+pub enum SubresourceHop {
+    /// A resolved HTTP(S) redirect target; nothing was requested from it.
+    Redirect { location: String, status: u16 },
+    /// A non-redirect response, whatever its status or type, read in full.
+    Response {
+        final_url: String,
+        status: u16,
+        content_type: Option<String>,
+        body: Vec<u8>,
+    },
+    /// The body is longer than the caller's byte limit; reading stopped there.
+    TooLarge,
+}
+
+/// Fetches exactly one GET hop for a subresource. Unlike a navigation hop it
+/// never treats the response type as a download -- the caller decides whether
+/// the type is acceptable -- and it reads at most `max_bytes` of body. Redirects
+/// stay off so the caller can review every target before it is requested.
+pub fn fetch_subresource_hop(url: &str, max_bytes: usize) -> Result<SubresourceHop, FetchError> {
+    validate_url_scheme(url)?;
+    let agent = navigation_transport::agent(ResponseCancellation::default());
+    let mut response = agent
+        .get(url)
+        .header("Accept-Language", accept_language_value())
+        .call()
+        .map_err(|error| FetchError::Request(error.to_string()))?;
+    if let Some((location, status)) = redirect_target(url, &response)? {
+        return Ok(SubresourceHop::Redirect { location, status });
+    }
+    let status = response.status().as_u16();
+    let content_type = safe_content_type(&response);
+    let limit = u64::try_from(max_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let body = response.body_mut().with_config().limit(limit).read_to_vec();
+    match body {
+        Ok(body) if body.len() > max_bytes => Ok(SubresourceHop::TooLarge),
+        Ok(body) => Ok(SubresourceHop::Response {
+            final_url: url.to_string(),
+            status,
+            content_type,
+            body,
+        }),
+        Err(ureq::Error::BodyExceedsLimit(_)) => Ok(SubresourceHop::TooLarge),
+        Err(error) => Err(FetchError::Body(error.to_string())),
+    }
+}
+
+/// A request a page's own script makes (`fetch`, `XMLHttpRequest`).
+pub struct ScriptRequest {
+    pub method: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    /// Headers the caller (the browser itself, not the page) sets, such as
+    /// `Origin` and the CORS preflight headers.
+    pub trusted_headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+/// What came back for one hop of a [`ScriptRequest`].
+pub enum ScriptHop {
+    /// A redirect target, resolved; nothing was requested from it.
+    Redirect {
+        location: String,
+        status: u16,
+    },
+    Response {
+        status: u16,
+        status_text: String,
+        headers: Vec<(String, String)>,
+        body: Vec<u8>,
+    },
+    TooLarge,
+}
+
+/// Request headers a page's script may not set (the browser owns them).
+fn forbidden_request_header(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.starts_with("sec-")
+        || name.starts_with("proxy-")
+        || matches!(
+            name.as_str(),
+            "accept-charset"
+                | "accept-encoding"
+                | "access-control-request-headers"
+                | "access-control-request-method"
+                | "connection"
+                | "content-length"
+                | "cookie"
+                | "cookie2"
+                | "date"
+                | "dnt"
+                | "expect"
+                | "host"
+                | "keep-alive"
+                | "origin"
+                | "referer"
+                | "set-cookie"
+                | "te"
+                | "trailer"
+                | "transfer-encoding"
+                | "upgrade"
+                | "via"
+        )
+}
+
+/// Executes exactly one hop of a script's request: any of GET, HEAD, POST, PUT,
+/// PATCH and DELETE, with the script's headers (minus the forbidden ones) and
+/// body, no automatic redirects and at most `max_bytes` of response body.
+/// Cookies are not sent; the caller reviews every target before calling.
+pub fn fetch_script_request_hop(
+    request: &ScriptRequest,
+    max_bytes: usize,
+) -> Result<ScriptHop, FetchError> {
+    validate_url_scheme(&request.url)?;
+    let method = request.method.to_ascii_uppercase();
+    if !matches!(
+        method.as_str(),
+        "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS"
+    ) {
+        return Err(FetchError::Request(format!(
+            "method {method} is not allowed"
+        )));
+    }
+    let agent = navigation_transport::agent(ResponseCancellation::default());
+    let mut builder = ureq::http::Request::builder()
+        .method(method.as_str())
+        .uri(request.url.as_str());
+    if !request
+        .headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("accept-language"))
+    {
+        builder = builder.header("Accept-Language", accept_language_value());
+    }
+    for (name, value) in &request.headers {
+        if !forbidden_request_header(name) {
+            builder = builder.header(name.as_str(), value.as_str());
+        }
+    }
+    for (name, value) in &request.trusted_headers {
+        builder = builder.header(name.as_str(), value.as_str());
+    }
+    let built = builder
+        .body(request.body.clone())
+        .map_err(|error| FetchError::Request(error.to_string()))?;
+    let mut response = agent
+        .run(built)
+        .map_err(|error| FetchError::Request(error.to_string()))?;
+    if let Some((location, status)) = redirect_target(&request.url, &response)? {
+        return Ok(ScriptHop::Redirect { location, status });
+    }
+    let status = response.status().as_u16();
+    let status_text = response
+        .status()
+        .canonical_reason()
+        .unwrap_or("")
+        .to_string();
+    let headers: Vec<(String, String)> = response
+        .headers()
+        .iter()
+        .filter_map(|(name, value)| {
+            let name = name.as_str().to_ascii_lowercase();
+            // The page never sees cookies it is not entitled to.
+            (name != "set-cookie" && name != "set-cookie2")
+                .then(|| value.to_str().ok().map(|v| (name, v.to_string())))
+                .flatten()
+        })
+        .collect();
+    let limit = u64::try_from(max_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    match response.body_mut().with_config().limit(limit).read_to_vec() {
+        Ok(body) if body.len() > max_bytes => Ok(ScriptHop::TooLarge),
+        Ok(body) => Ok(ScriptHop::Response {
+            status,
+            status_text,
+            headers,
+            body,
+        }),
+        Err(ureq::Error::BodyExceedsLimit(_)) => Ok(ScriptHop::TooLarge),
+        Err(error) => Err(FetchError::Body(error.to_string())),
+    }
+}
+
 /// Fetches exactly one HTTP navigation hop, never following a `Location`
 /// response automatically. A redirect target is resolved against `url` and
 /// must itself be HTTP(S), but no request to it is made here. This preserves a
@@ -257,30 +498,17 @@ pub fn fetch_navigation_request_hop(request: &NavigationRequest) -> Result<Fetch
         agent
             .post(url)
             .header("Content-Type", content_type)
+            .header("Accept-Language", accept_language_value())
             .send(request.body())
     } else {
-        agent.get(url).call()
+        agent
+            .get(url)
+            .header("Accept-Language", accept_language_value())
+            .call()
     }
     .map_err(|error| FetchError::Request(error.to_string()))?;
-    if matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
-        let location = response
-            .headers()
-            .get("location")
-            .and_then(|value| value.to_str().ok())
-            .ok_or_else(|| {
-                FetchError::Request("redirect response has no valid Location header".to_string())
-            })?;
-        let base = Url::parse(url).map_err(|error| {
-            FetchError::InvalidUrl(format!("invalid navigation URL {url:?}: {error}"))
-        })?;
-        let location = base.join(location).map_err(|error| {
-            FetchError::InvalidUrl(format!("redirect Location is invalid for {url:?}: {error}"))
-        })?;
-        validate_url_scheme(location.as_str())?;
-        return Ok(FetchHop::Redirect {
-            location: location.to_string(),
-            status: response.status().as_u16(),
-        });
+    if let Some((location, status)) = redirect_target(url, &response)? {
+        return Ok(FetchHop::Redirect { location, status });
     }
     let status = response.status().as_u16();
     let content_type = safe_content_type(&response);
@@ -332,6 +560,30 @@ mod tests {
             stream.write_all(response.as_bytes()).unwrap();
         });
         format!("http://{addr}")
+    }
+
+    #[test]
+    fn a_page_request_carries_the_systems_accept_language() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap();
+            stream
+                .write_all(
+                    b"HTTP/1.0 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\n\r\nhi",
+                )
+                .unwrap();
+            String::from_utf8_lossy(&buf[..n]).to_string()
+        });
+        fetch(&format!("http://{addr}/")).unwrap();
+        let request = seen.join().unwrap().to_ascii_lowercase();
+        let expected = format!(
+            "accept-language: {}",
+            accept_language(system_languages()).to_ascii_lowercase()
+        );
+        assert!(request.contains(&expected), "{request}");
     }
 
     #[test]
@@ -463,5 +715,178 @@ mod tests {
             fetch_navigation_hop(&url),
             Err(FetchError::Request(message)) if message.contains("Location")
         ));
+    }
+
+    fn serve_n(responses: Vec<&'static str>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            for response in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[test]
+    fn a_subresource_hop_returns_a_css_body_that_a_navigation_would_download() {
+        let url = serve_once(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nContent-Length: 6\r\nConnection: close\r\n\r\np{a:b}",
+        );
+        match fetch_subresource_hop(&url, 1024).unwrap() {
+            SubresourceHop::Response {
+                status,
+                content_type,
+                body,
+                ..
+            } => {
+                assert_eq!(status, 200);
+                assert_eq!(content_type.as_deref(), Some("text/css"));
+                assert_eq!(body, b"p{a:b}");
+            }
+            _ => panic!("expected a response"),
+        }
+    }
+
+    #[test]
+    fn a_subresource_hop_reports_a_redirect_without_following_it() {
+        let url = serve_once(
+            "HTTP/1.1 302 Found\r\nLocation: /next.css\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        match fetch_subresource_hop(&url, 1024).unwrap() {
+            SubresourceHop::Redirect { location, status } => {
+                assert_eq!(status, 302);
+                assert!(location.ends_with("/next.css"), "{location}");
+                assert!(location.starts_with("http://127.0.0.1:"));
+            }
+            _ => panic!("expected a redirect"),
+        }
+    }
+
+    #[test]
+    fn a_subresource_hop_stops_reading_past_the_byte_limit() {
+        let url = serve_once(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nContent-Length: 20\r\nConnection: close\r\n\r\n01234567890123456789",
+        );
+        assert!(matches!(
+            fetch_subresource_hop(&url, 10).unwrap(),
+            SubresourceHop::TooLarge
+        ));
+        let exact = serve_n(vec![
+            "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nContent-Length: 10\r\nConnection: close\r\n\r\n0123456789",
+        ]);
+        assert!(matches!(
+            fetch_subresource_hop(&exact, 10).unwrap(),
+            SubresourceHop::Response { .. }
+        ));
+    }
+
+    #[test]
+    fn a_subresource_hop_refuses_a_non_http_url_before_any_request() {
+        assert!(fetch_subresource_hop("file:///etc/passwd", 10).is_err());
+        assert!(fetch_subresource_hop("data:text/css,p{}", 10).is_err());
+    }
+
+    #[test]
+    fn a_script_request_carries_method_headers_and_body_and_hides_forbidden_headers() {
+        use std::sync::mpsc;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            // The head and the body may arrive in separate segments.
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_millis(300)))
+                .unwrap();
+            let mut received = Vec::new();
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = stream.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                received.extend_from_slice(&buf[..n]);
+                if received.ends_with(b"{\"a\":1}") {
+                    break;
+                }
+            }
+            tx.send(String::from_utf8_lossy(&received).to_string())
+                .unwrap();
+            stream
+                .write_all(b"HTTP/1.1 201 Created\r\nX-Reply: yes\r\nSet-Cookie: s=1\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .unwrap();
+        });
+        let hop = fetch_script_request_hop(
+            &ScriptRequest {
+                method: "post".into(),
+                url: format!("http://{addr}/api"),
+                headers: vec![
+                    ("X-Custom".into(), "1".into()),
+                    ("Cookie".into(), "secret=1".into()),
+                    ("Content-Type".into(), "application/json".into()),
+                ],
+                trusted_headers: vec![],
+                body: b"{\"a\":1}".to_vec(),
+            },
+            1000,
+        )
+        .unwrap();
+        let sent = rx.recv().unwrap().to_ascii_lowercase();
+        assert!(sent.starts_with("post /api"));
+        assert!(sent.contains("x-custom: 1") && sent.contains("application/json"));
+        assert!(
+            !sent.contains("secret=1"),
+            "a script cannot set Cookie: {sent}"
+        );
+        assert!(sent.ends_with("{\"a\":1}"));
+        let ScriptHop::Response {
+            status,
+            status_text,
+            headers,
+            body,
+        } = hop
+        else {
+            panic!("expected a response")
+        };
+        assert_eq!(
+            (status, status_text.as_str(), body.as_slice()),
+            (201, "Created", &b"ok"[..])
+        );
+        assert!(headers.iter().any(|(k, v)| k == "x-reply" && v == "yes"));
+        assert!(
+            !headers.iter().any(|(k, _)| k == "set-cookie"),
+            "cookies are not exposed"
+        );
+    }
+
+    #[test]
+    fn script_requests_refuse_unknown_methods_and_oversized_bodies() {
+        let bad = fetch_script_request_hop(
+            &ScriptRequest {
+                method: "TRACE".into(),
+                url: "http://127.0.0.1:1/".into(),
+                headers: vec![],
+                trusted_headers: vec![],
+                body: vec![],
+            },
+            10,
+        );
+        assert!(matches!(bad, Err(FetchError::Request(_))));
+        let url = serve_once("HTTP/1.1 200 OK\r\nContent-Length: 20\r\nConnection: close\r\n\r\n01234567890123456789");
+        let hop = fetch_script_request_hop(
+            &ScriptRequest {
+                method: "GET".into(),
+                url,
+                headers: vec![],
+                trusted_headers: vec![],
+                body: vec![],
+            },
+            5,
+        )
+        .unwrap();
+        assert!(matches!(hop, ScriptHop::TooLarge));
     }
 }

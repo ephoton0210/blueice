@@ -69,6 +69,23 @@ pub(crate) fn lone_surrogate(character: char) -> Option<u16> {
 pub(crate) fn encode(source: &JsString) -> String {
     let units = source.as_code_units();
     let mut text = String::with_capacity(units.len());
+    append_encoded(source, &mut text);
+    text
+}
+
+pub(crate) fn encoded_bytes(source: &JsString) -> Option<usize> {
+    char::decode_utf16(source.as_code_units().iter().copied()).try_fold(0usize, |bytes, decoded| {
+        let count = match decoded {
+            Ok(character) if is_reserved(character) => ESCAPE.len_utf8() + character.len_utf8(),
+            Ok(character) => character.len_utf8(),
+            Err(_) => 4,
+        };
+        bytes.checked_add(count)
+    })
+}
+
+pub(crate) fn append_encoded(source: &JsString, text: &mut String) {
+    let units = source.as_code_units();
     for decoded in char::decode_utf16(units.iter().copied()) {
         match decoded {
             Ok(character) if is_reserved(character) => {
@@ -79,7 +96,6 @@ pub(crate) fn encode(source: &JsString) -> String {
             Err(error) => text.push(encode_lone_surrogate(error.unpaired_surrogate())),
         }
     }
-    text
 }
 
 /// Turns host text (valid Unicode, so no lone surrogate) into lexer text by
@@ -96,6 +112,22 @@ pub(crate) fn escape(text: &str) -> Cow<'_, str> {
         escaped.push(character);
     }
     Cow::Owned(escaped)
+}
+
+/// Maps each character boundary in [`escape(text)`] back to its byte offset
+/// in the ordinary host source. A genuine reserved character contributes two
+/// lexer characters but only one source character; both starts map to that
+/// original byte offset. The final entry is always `text.len()`.
+pub(crate) fn escaped_character_source_bytes(text: &str) -> Vec<usize> {
+    let mut offsets = Vec::with_capacity(text.chars().count() + 1);
+    for (byte, character) in text.char_indices() {
+        if is_reserved(character) {
+            offsets.push(byte);
+        }
+        offsets.push(byte);
+    }
+    offsets.push(text.len());
+    offsets
 }
 
 /// Decodes lexer text back to the JavaScript string it encodes.
@@ -200,6 +232,17 @@ mod tests {
                 (code < 0x10F800).then_some(0xD800 + (code - 0x10F000) as u16)
             );
         }
+    }
+
+    #[test]
+    fn escaped_character_boundaries_return_original_byte_offsets() {
+        let source = "a😀\u{10F000}b";
+        let encoded = escape(source);
+        assert_eq!(
+            escaped_character_source_bytes(source),
+            vec![0, 1, 5, 5, 9, 10]
+        );
+        assert_eq!(encoded.chars().count() + 1, 6);
     }
 
     #[test]

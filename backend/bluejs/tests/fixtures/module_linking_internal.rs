@@ -12,16 +12,16 @@ fn yield_exit() -> InterpreterExit {
     InterpreterExit::Yield {
         value: Value::Undefined,
         pc: 3,
-        iterators: Vec::new(),
-        handlers: Vec::new(),
+        iterators: Vec::new().into(),
+        handlers: Vec::new().into(),
     }
 }
 
 fn suspend_exit(pc: usize) -> InterpreterExit {
     InterpreterExit::Suspend {
         pc,
-        iterators: Vec::new(),
-        handlers: Vec::new(),
+        iterators: Vec::new().into(),
+        handlers: Vec::new().into(),
     }
 }
 
@@ -29,7 +29,7 @@ fn await_exit() -> InterpreterExit {
     InterpreterExit::Await {
         promise: promise(),
         pc: 5,
-        handlers: Vec::new(),
+        handlers: Vec::new().into(),
     }
 }
 
@@ -67,31 +67,24 @@ fn namespace_and_deferred_walks_reject_invalid_requests_and_missing_execution_co
     ] {
         let code = crate::compile_module(&crate::parse_module(source).unwrap()).unwrap();
         let modules = HashMap::from([("main.mjs".into(), code)]);
-        let mut resolving = Vec::new();
         assert!(matches!(
-            Vm::resolve_export(&modules, "main.mjs", name, &mut resolving),
+            Vm::resolve_export(&modules, "main.mjs", name, None),
             Err(RuntimeError::ModuleResolution(_))
         ));
-        assert!(
-            resolving.is_empty(),
-            "failed export resolution retained its cycle marker"
-        );
         if source.starts_with("export * from") {
-            let mut stars = HashSet::new();
             assert!(matches!(
-                Vm::exported_names(&modules, "main.mjs", &mut stars),
+                Vm::exported_names(&modules, "main.mjs", None),
                 Err(RuntimeError::ModuleResolution(_))
             ));
-            assert!(stars.is_empty());
         }
     }
     let absent = HashMap::new();
     assert_eq!(
-        Vm::gather_async_dependencies("missing", &absent, &HashMap::new(), &mut HashSet::new()),
+        Vm::gather_async_dependencies("missing", &absent, &HashMap::new()),
         Ok(Vec::new())
     );
     assert_eq!(
-        Vm::ready_for_sync_execution("missing", &absent, &HashMap::new(), &mut HashSet::new()),
+        Vm::ready_for_sync_execution("missing", &absent, &HashMap::new(), None),
         Ok(true)
     );
     for broken_entry in [false, true] {
@@ -116,22 +109,26 @@ fn namespace_and_deferred_walks_reject_invalid_requests_and_missing_execution_co
             ("other.mjs".into(), record(false, false)),
         ]);
         assert!(matches!(
-            Vm::gather_async_dependencies("main.mjs", &modules, &linked, &mut HashSet::new()),
+            Vm::gather_async_dependencies("main.mjs", &modules, &linked),
             Err(RuntimeError::ModuleResolution(_))
         ));
         assert!(matches!(
-            Vm::ready_for_sync_execution("main.mjs", &modules, &linked, &mut HashSet::new()),
+            Vm::ready_for_sync_execution("main.mjs", &modules, &linked, None),
             Err(RuntimeError::ModuleResolution(_))
         ));
         linked.get_mut("main.mjs").unwrap().evaluated = true;
         assert!(matches!(
-            Vm::scc_evaluated("main.mjs", &modules, &linked),
+            Vm::scc_evaluated("main.mjs", &modules, &linked, None),
             Err(RuntimeError::ModuleResolution(_))
         ));
-        linked.get_mut("other.mjs").unwrap().error = Some(Value::Number(7.0));
+        linked.get_mut("other.mjs").unwrap().error = Some(
+            Vm::default()
+                .retain_module_error(&Value::Number(7.0), ThrowOrigin::default())
+                .unwrap(),
+        );
         linked.get_mut("other.mjs").unwrap().evaluated = true;
         assert!(matches!(
-            Vm::cycle_root_error("main.mjs", &modules, &linked),
+            Vm::cycle_root_error("main.mjs", &modules, &linked, None),
             Err(RuntimeError::ModuleResolution(_))
         ));
     }
@@ -153,8 +150,8 @@ fn module_turns_separate_a_debugger_pause_from_return_await_and_failure() {
     let promise = vm.new_promise().unwrap();
     match ModuleRun::classify(Ok(InterpreterExit::Suspend {
         pc: 7,
-        iterators: Vec::new(),
-        handlers: Vec::new(),
+        iterators: Vec::new().into(),
+        handlers: Vec::new().into(),
     })) {
         ModuleRun::Paused {
             pc,
@@ -175,7 +172,7 @@ fn module_turns_separate_a_debugger_pause_from_return_await_and_failure() {
     match ModuleRun::classify(Ok(InterpreterExit::Await {
         promise,
         pc: 9,
-        handlers: Vec::new(),
+        handlers: Vec::new().into(),
     })) {
         ModuleRun::Completed(Ok(StraightLineExit::Await {
             promise: actual,
@@ -336,9 +333,9 @@ fn a_frame_carries_on_as_its_thrown_value_was_resolved() {
     let mut resume = |action: Result<CompletionAction, RuntimeError>| {
         straight_line(vm.interpret_after_throw(
             &Bytecode::empty(),
-            &mut Vec::new(),
+            &mut Default::default(),
             4,
-            Vec::new(),
+            Default::default(),
             action,
             "no tails",
         ))
@@ -385,8 +382,7 @@ fn a_module_only_counts_as_reachable_when_every_request_on_the_way_resolves() {
             hand_built(Vec::new(), &[("./leaf.js", false)], Some(0)),
         ),
     ]);
-    let reaches =
-        |from: &str, goal: &str| Vm::module_reaches(from, goal, &modules, &mut HashSet::new());
+    let reaches = |from: &str, goal: &str| Vm::module_reaches(from, goal, &modules, None);
     assert_eq!(
         reaches("t/nowhere.js", "t/goal.js"),
         Err(RuntimeError::ModuleResolution(
@@ -397,28 +393,29 @@ fn a_module_only_counts_as_reachable_when_every_request_on_the_way_resolves() {
     assert_eq!(reaches("t/b.js", "t/goal.js"), escapes);
     assert_eq!(reaches("t/a.js", "t/goal.js"), escapes);
     // A module reaches itself, and what its requests reach; a deferred
-    // request is no edge, and a module that is asked about twice while
-    // one walk is under way is only walked once.
+    // request is no edge; a fresh walk of a leaf reaches no other module.
     assert_eq!(reaches("t/a.js", "t/a.js"), Ok(true));
     assert_eq!(reaches("t/d.js", "t/leaf.js"), Ok(true));
     assert_eq!(reaches("t/d.js", "t/a.js"), Ok(false));
-    let mut visited = HashSet::from(["t/leaf.js".to_string()]);
     assert_eq!(
-        Vm::module_reaches("t/leaf.js", "t/a.js", &modules, &mut visited),
+        Vm::module_reaches("t/leaf.js", "t/a.js", &modules, None),
         Ok(false)
     );
 }
 
 fn record(evaluating: bool, suspended: bool) -> LinkedModule {
     LinkedModule {
-        cells: HashMap::new(),
+        cells: Default::default(),
+        cells_charge: Vm::default().charge_module_cells(0),
         namespace: None,
         deferred_namespace: None,
+        namespace_epochs: [0; 2],
         evaluated: false,
         evaluating,
         suspended,
         completion: None,
         error: None,
+        host_error_pending: false,
     }
 }
 
@@ -439,6 +436,7 @@ fn the_cycle_root_of_a_dependency_is_the_waiting_parent_it_reaches() {
         ),
     ]);
     let mut vm = Vm::default();
+    vm.module_async_parents.reserve(2);
     vm.module_async_parents.insert(
         "t/dep.js".to_string(),
         vec![
@@ -457,12 +455,12 @@ fn the_cycle_root_of_a_dependency_is_the_waiting_parent_it_reaches() {
     // and is reached from the dependency is its cycle root.
     assert_eq!(
         vm.async_dependency_root("t/dep.js", &modules, &linked),
-        Ok("t/parent.js".to_string())
+        Ok("t/parent.js")
     );
     // One that waits without being reachable leaves the dependency itself.
     assert_eq!(
         vm.async_dependency_root("t/parent.js", &modules, &linked),
-        Ok("t/parent.js".to_string())
+        Ok("t/parent.js")
     );
     assert_eq!(
         vm.async_dependency_root("t/broken.js", &modules, &linked),
@@ -491,7 +489,7 @@ fn namespaces_reject_missing_records_sources_and_export_cells() {
     let modules = HashMap::from([("t/main.mjs".to_string(), code)]);
     let mut vm = Vm::default();
     let mut linked = HashMap::new();
-    let mut roots = Vec::new();
+    let mut roots = ModuleRoots::default();
     assert!(matches!(
         vm.module_namespace("t/main.mjs", false, &modules, &mut linked, &mut roots),
         Err(RuntimeError::ModuleResolution(_))
@@ -551,7 +549,7 @@ fn failed_namespace_allocations_roll_back_nested_cycles_and_allow_retry() {
                 ("t/main.mjs".to_string(), record(false, false)),
                 ("t/child.mjs".to_string(), record(false, false)),
             ]);
-            let mut roots = Vec::new();
+            let mut roots = ModuleRoots::default();
             let limit = vm.heap.allow_only(extra);
             match vm.module_namespace("t/main.mjs", deferred, &modules, &mut linked, &mut roots) {
                 Ok(_) => completed = true,
@@ -626,7 +624,7 @@ fn namespace_root_exhaustion_rolls_back_new_placeholders_and_preserves_existing_
                 .keys()
                 .map(|name| (name.clone(), record(false, false)))
                 .collect();
-            let mut roots = Vec::new();
+            let mut roots = ModuleRoots::default();
             let retained = vm
                 .module_namespace("t/retained.mjs", false, &modules, &mut linked, &mut roots)
                 .unwrap();
@@ -696,7 +694,7 @@ fn source_export_namespaces_roll_back_when_the_host_source_is_missing_or_cannot_
     for exhausted in [false, true] {
         let mut vm = Vm::default();
         let mut linked = HashMap::from([("t/main.mjs".to_string(), record(false, false))]);
-        let mut roots = Vec::new();
+        let mut roots = ModuleRoots::default();
         if exhausted {
             vm.set_module_source_loader_context(vec!["t/blob.wasm".into()]);
             vm.heap.allow_root_registrations(2);
@@ -730,7 +728,7 @@ fn source_export_namespaces_preserve_source_identity_at_each_allocation_and_root
         let mut vm = Vm::default();
         vm.set_module_source_loader_context(vec!["t/blob.wasm".into()]);
         let mut linked = HashMap::from([("t/main.mjs".to_string(), record(false, false))]);
-        let mut roots = Vec::new();
+        let mut roots = ModuleRoots::default();
         vm.heap.allow_root_registrations(remaining);
         let result = vm.module_namespace("t/main.mjs", false, &modules, &mut linked, &mut roots);
         if remaining < 4 {
@@ -766,7 +764,7 @@ fn source_export_namespaces_preserve_source_identity_at_each_allocation_and_root
         let mut vm = Vm::default();
         vm.set_module_source_loader_context(vec!["t/blob.wasm".into()]);
         let mut linked = HashMap::from([("t/main.mjs".to_string(), record(false, false))]);
-        let mut roots = Vec::new();
+        let mut roots = ModuleRoots::default();
         let limit = vm.heap.allow_only(extra);
         match vm.module_namespace("t/main.mjs", false, &modules, &mut linked, &mut roots) {
             Ok(_) => completed = true,
@@ -811,25 +809,23 @@ fn export_resolution_reports_missing_default_and_missing_host_dependencies() {
         ("export * from './missing.mjs';", true),
     ] {
         let modules = HashMap::from([("t/main.mjs".to_string(), compiled_module(source))]);
-        let mut resolving = Vec::new();
         assert!(matches!(
-            Vm::resolve_export(&modules, "t/main.mjs", "answer", &mut resolving),
+            Vm::resolve_export(&modules, "t/main.mjs", "answer", None),
             Err(RuntimeError::ModuleResolution(_))
         ));
-        assert!(resolving.is_empty());
         if star {
             assert!(matches!(
-                Vm::exported_names(&modules, "t/main.mjs", &mut HashSet::new()),
+                Vm::exported_names(&modules, "t/main.mjs", None),
                 Err(RuntimeError::ModuleResolution(_))
             ));
             assert!(matches!(
-                Vm::resolve_export(&modules, "t/main.mjs", "default", &mut Vec::new()),
+                Vm::resolve_export(&modules, "t/main.mjs", "default", None),
                 Ok(ExportResolution::Missing)
             ));
         } else {
             let mut vm = Vm::default();
             let mut linked = HashMap::from([("t/main.mjs".to_string(), record(false, false))]);
-            let mut roots = Vec::new();
+            let mut roots = ModuleRoots::default();
             assert!(matches!(
                 vm.module_namespace("t/main.mjs", false, &modules, &mut linked, &mut roots),
                 Err(RuntimeError::ModuleResolution(_))
@@ -1185,7 +1181,7 @@ fn module_scope_cleanup_retains_graph_owned_export_cells() {
         .cells
         .clone();
     assert!(!cells.is_empty());
-    vm.enter_module_record(&code, cells.clone());
+    vm.enter_module_record(&code, &mut cells.clone()).unwrap();
     vm.reset_scope(&code, 0);
     assert_eq!(vm.cells, cells);
     assert!(vm.bindings.iter().all(Option::is_none));
@@ -1220,10 +1216,8 @@ fn changed_host_registry_errors_preserve_deferred_records_and_observer_roots() {
     vm.set_module_loader_context("entry.mjs", changed.clone());
     let linked = &vm.module_graph.as_ref().unwrap().linked;
     for result in [
-        Vm::gather_async_dependencies("entry.mjs", &changed, linked, &mut HashSet::new())
-            .map(|_| ()),
-        Vm::ready_for_sync_execution("entry.mjs", &changed, linked, &mut HashSet::new())
-            .map(|_| ()),
+        Vm::gather_async_dependencies("entry.mjs", &changed, linked).map(|_| ()),
+        Vm::ready_for_sync_execution("entry.mjs", &changed, linked, None).map(|_| ()),
     ] {
         assert!(
             matches!(result, Err(RuntimeError::ModuleResolution(_))),
@@ -1574,4 +1568,128 @@ fn debugger_resume_preserves_an_unsettled_top_level_await() {
         vm.execute_script(&script("21 + 21")),
         Ok(Value::Number(42.0))
     );
+}
+
+#[cfg_attr(test, test)]
+fn module_origin_accounting_follows_displaced_owners_without_rooting_values() {
+    let mut vm = Vm::default();
+    let baseline = vm.host_scheduling_usage().unwrap().payload_bytes;
+    let value = vm.with_roots(|heap| heap.alloc_object(None)).unwrap();
+    let origin = ThrowOrigin {
+        source: Some(crate::diagnostics::DiagnosticSourceLocation {
+            filename: "memory:///displaced.js".into(),
+            line: 2,
+            column: 1,
+        }),
+        ..Default::default()
+    };
+    let error = vm
+        .retain_module_error(&Value::Object(value), origin)
+        .unwrap();
+    let bytes = vm.host_scheduling_usage().unwrap().payload_bytes;
+    assert!(bytes > baseline);
+    // No linked graph owns this native completion yet. Its filename remains
+    // charged, while the native provenance ledger adds no JavaScript root.
+    vm.with_roots(|heap| {
+        heap.collect_major();
+        Ok(())
+    })
+    .unwrap();
+    assert!(!vm.heap.contains(value));
+    assert_eq!(vm.host_scheduling_usage().unwrap().payload_bytes, bytes);
+    drop(error);
+    vm.with_roots(|heap| {
+        heap.collect_major();
+        Ok(())
+    })
+    .unwrap();
+    assert!(vm.module_error_origins.is_empty());
+    assert_eq!(vm.host_scheduling_usage().unwrap().payload_bytes, baseline);
+}
+
+#[cfg_attr(test, test)]
+fn module_origin_admission_charges_spare_capacity_before_cache_publication() {
+    let mut vm = Vm::default();
+    vm.use_bounded_host_microtask_checkpoints().unwrap();
+    let mut filename = String::with_capacity(MAX_HOST_SCHEDULING_BYTES);
+    filename.push_str("memory:///short.js");
+    let origin = ThrowOrigin {
+        source: Some(crate::diagnostics::DiagnosticSourceLocation {
+            filename,
+            line: 2,
+            column: 1,
+        }),
+        ..Default::default()
+    };
+    assert!(matches!(
+        vm.retain_module_error(&Value::Undefined, origin),
+        Err(RuntimeError::SchedulingLimit)
+    ));
+    assert!(vm.module_error_origins.is_empty());
+    assert_eq!(
+        vm.check_scheduling_failure(),
+        Err(RuntimeError::SchedulingLimit)
+    );
+}
+
+#[cfg_attr(test, test)]
+fn debugger_resumed_module_reports_its_retained_source() {
+    use crate::diagnostics::{
+        DiagnosticSourceLocation, DiagnosticSourceMap, DiagnosticSourceRange,
+    };
+    for source in [
+        "throw 'probe';",
+        "await 0;throw 'probe';",
+        "try{throw 'probe';}finally{await 0;}",
+    ] {
+        let identity = crate::BlueJsSourceIdentity::new("memory:///paused.js", "original").unwrap();
+        let mut registry = crate::BlueJsProgramRegistry::default();
+        let handle = registry
+            .install(
+                identity.clone(),
+                &crate::BlueJsProgramV1::Module(crate::parse_module(source).unwrap()),
+            )
+            .unwrap();
+        let end = registry.get(handle).unwrap().bytecode().code.len() as u32;
+        registry
+            .bind_diagnostic_sources(
+                handle,
+                DiagnosticSourceMap::new(
+                    identity,
+                    vec![DiagnosticSourceRange {
+                        code_unit_ordinal: 0,
+                        start: 0,
+                        end,
+                        location: DiagnosticSourceLocation {
+                            filename: "memory:///paused.js".into(),
+                            line: 7,
+                            column: 3,
+                        },
+                    }],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let code = registry.get(handle).unwrap().bytecode().clone();
+        let offset = code.module_evaluate_entry.unwrap();
+        let graph = HashMap::from([("entry.js".into(), code)]);
+        let mut vm = Vm::default();
+        vm.install_web_file_api().unwrap();
+        vm.install_host_console().unwrap();
+        vm.install_window_aliases().unwrap();
+        vm.install_host_error_reporting().unwrap();
+        let script = |source| crate::compile(&crate::parse(source).unwrap()).unwrap();
+        vm.execute_script(&script("var observed='waiting';onerror=function(m,f,l,c){observed=f+':'+l+':'+c;return true;};"))
+            .unwrap();
+        vm.execute_module_graph_until_debugger_pause("entry.js", &graph, offset)
+            .unwrap();
+        assert!(vm.resume_debugger_module_execution().is_err(), "{source}");
+        vm.run_host_microtask_checkpoint().unwrap();
+        assert_eq!(
+            vm.execute_script(&script("observed")).unwrap(),
+            Value::String("memory:///paused.js:7:3".into()),
+            "{source}"
+        );
+        assert!(vm.drain_host_console().unwrap().records.is_empty());
+    }
 }

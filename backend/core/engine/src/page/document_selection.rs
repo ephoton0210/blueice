@@ -30,6 +30,11 @@ struct Span {
     node: Option<NodeId>,
     line: usize,
     bounds: Bounds,
+    /// Its characters run leftward: the start of the text is the span's right edge.
+    rtl: bool,
+    /// In a vertical line: its characters run down the page, the start of the text being the
+    /// top of the span.
+    vertical: bool,
 }
 
 #[derive(Default)]
@@ -95,7 +100,14 @@ fn public_text(page: &Page, node: NodeId) -> bool {
 }
 
 impl Index {
-    fn append(&mut self, text: &str, node: Option<NodeId>, line: usize, bounds: Bounds) {
+    fn append(
+        &mut self,
+        text: &str,
+        node: Option<NodeId>,
+        line: usize,
+        bounds: Bounds,
+        (rtl, vertical): (bool, bool),
+    ) {
         let length = text.encode_utf16().count() as u32;
         let encoded_bytes = text
             .chars()
@@ -117,6 +129,8 @@ impl Index {
             node,
             line,
             bounds,
+            rtl,
+            vertical,
         });
         self.text.push_str(text);
         self.length += length;
@@ -158,7 +172,9 @@ impl Index {
                 continue;
             }
             match &fragment.kind {
-                FragmentKind::NativeControl { .. } | FragmentKind::NativeText { .. } => {
+                FragmentKind::NativeControl { .. }
+                | FragmentKind::NativeText { .. }
+                | FragmentKind::Placeholder(_) => {
                     boundary = true;
                     continue;
                 }
@@ -177,44 +193,130 @@ impl Index {
                     }
                     if let Some(previous) = index.spans.last() {
                         let previous_end = previous.bounds.x + previous.bounds.width;
-                        let bounds = Bounds {
-                            x: previous_end,
-                            y: previous.bounds.y,
-                            width: if !boundary && (previous.bounds.y - y).abs() < 0.01 {
-                                (x - previous_end).max(0.0)
-                            } else {
-                                0.0
-                            },
-                            height: previous.bounds.height,
+                        // Between two right-to-left words the gap lies to the left of the
+                        // earlier one.
+                        let leftward = previous.rtl && fragment.rtl && !boundary;
+                        let down = previous.vertical
+                            && !previous.rtl
+                            && fragment.orient != blueice_layout::TextOrient::Horizontal
+                            && !boundary
+                            && (previous.bounds.x - x).abs() < 0.01;
+                        let bounds = if down {
+                            // Within one column the gap lies below the earlier run.
+                            Bounds {
+                                x: previous.bounds.x,
+                                y: previous.bounds.y + previous.bounds.height,
+                                width: previous.bounds.width,
+                                height: (y - previous.bounds.y - previous.bounds.height).max(0.0),
+                            }
+                        } else {
+                            Bounds {
+                                x: if leftward {
+                                    x + fragment.width
+                                } else {
+                                    previous_end
+                                },
+                                y: previous.bounds.y,
+                                width: if leftward && (previous.bounds.y - y).abs() < 0.01 {
+                                    (previous.bounds.x - (x + fragment.width)).max(0.0)
+                                } else if !boundary && (previous.bounds.y - y).abs() < 0.01 {
+                                    (x - previous_end).max(0.0)
+                                } else {
+                                    0.0
+                                },
+                                height: previous.bounds.height,
+                            }
                         };
                         index.append(
                             if boundary { "\n" } else { " " },
                             None,
                             previous.line,
                             bounds,
+                            (false, false),
                         );
                     }
                     boundary = false;
-                    let mut pen = x;
+                    let vertical = fragment.orient != blueice_layout::TextOrient::Horizontal;
+                    let mut pen = if fragment.rtl { x + fragment.width } else { x };
+                    // Text that runs up the page starts at the bottom of its box.
+                    let upward = fragment.orient == blueice_layout::TextOrient::SidewaysCcw;
+                    let mut pen_y = if upward { y + fragment.height } else { y };
+                    // Arabic and Hebrew are laid out by the font's tables: a ligature's width is its
+                    // first character's, a mark has none.
+                    // Synthesized small capitals are measured at the size they are drawn at.
+                    let size = style.font_size_px * fragment.size_scale;
+                    let shaped_widths = blueice_font::char_advances(
+                        text,
+                        style.is_bold(),
+                        style.is_italic(),
+                        None,
+                        blueice_font::register_features(
+                            &blueice_css::text_features(style, &|tag| {
+                                blueice_font::face_supports_feature(
+                                    style.is_bold(),
+                                    style.is_italic(),
+                                    None,
+                                    tag,
+                                )
+                            })
+                            .features,
+                        ),
+                        size as f32,
+                        fragment.rtl,
+                    );
+                    let mut char_index = 0;
                     for cluster in text.graphemes(true) {
-                        let width = blueice_font::measure_text_width(
-                            cluster,
-                            style.font_size_px,
-                            style.is_bold(),
-                            style.is_italic(),
-                        );
-                        index.append(
-                            cluster,
-                            Some(node),
-                            line,
+                        let chars = cluster.chars().count();
+                        let width = match &shaped_widths {
+                            Some(w) => w[char_index..(char_index + chars).min(w.len())]
+                                .iter()
+                                .sum(),
+                            None => blueice_font::measure_text_width(
+                                cluster,
+                                size,
+                                style.is_bold(),
+                                style.is_italic(),
+                            ),
+                        };
+                        char_index += chars;
+                        if fragment.rtl {
+                            pen -= width;
+                        }
+                        // A vertical run's characters run down its column; their advance is
+                        // their length along it.
+                        let bounds = if vertical {
+                            if upward {
+                                pen_y -= width;
+                            }
+                            Bounds {
+                                x,
+                                y: pen_y,
+                                width: fragment.width,
+                                height: width,
+                            }
+                        } else {
                             Bounds {
                                 x: pen,
                                 y,
                                 width,
                                 height: fragment.height,
-                            },
+                            }
+                        };
+                        // For a vertical span, `rtl` says its start is the bottom.
+                        index.append(
+                            cluster,
+                            Some(node),
+                            line,
+                            bounds,
+                            (fragment.rtl || upward, vertical),
                         );
-                        pen += width;
+                        if vertical {
+                            if !upward {
+                                pen_y += width;
+                            }
+                        } else if !fragment.rtl {
+                            pen += width;
+                        }
                         if index.limited {
                             break;
                         }
@@ -224,12 +326,15 @@ impl Index {
             if index.limited {
                 break;
             }
+            // A line's items are in screen order; the text reads in `logical` order.
+            let mut children: Vec<&Fragment> = fragment.children.iter().take(MAX_VISITS).collect();
+            if fragment.kind == FragmentKind::Line {
+                children.sort_by_key(|child| child.logical);
+            }
             pending.extend(
-                fragment
-                    .children
-                    .iter()
+                children
+                    .into_iter()
                     .rev()
-                    .take(MAX_VISITS)
                     .map(|child| Visit::Enter(child, x, y, depth + 1)),
             );
         }
@@ -303,8 +408,22 @@ impl Index {
             .iter()
             .find(|span| span.start <= offset && offset < span.end)
             .or_else(|| self.spans.last())?;
+        // The end of a right-to-left span is its left edge.
+        let at_end = offset >= span.end;
+        if span.vertical {
+            // A caret in a vertical line is a bar across the column.
+            return Some(Bounds {
+                y: if at_end != span.rtl {
+                    span.bounds.y + span.bounds.height
+                } else {
+                    span.bounds.y
+                },
+                height: 1.0,
+                ..span.bounds
+            });
+        }
         Some(Bounds {
-            x: if offset >= span.end {
+            x: if at_end != span.rtl {
                 span.bounds.x + span.bounds.width
             } else {
                 span.bounds.x
@@ -322,12 +441,34 @@ impl Index {
                 && span.bounds.width > 0.0
         }) {
             if let Some(last) = rects.last_mut() {
+                if span.vertical
+                    && (last.x - span.bounds.x).abs() < 0.01
+                    && (last.width - span.bounds.width).abs() < 0.01
+                {
+                    if (span.bounds.y - last.y - last.height).abs() < 0.01 {
+                        last.height += span.bounds.height;
+                        continue;
+                    }
+                    // Text running up adds each character above the last.
+                    if span.rtl && (span.bounds.y + span.bounds.height - last.y).abs() < 0.01 {
+                        last.y = span.bounds.y;
+                        last.height += span.bounds.height;
+                        continue;
+                    }
+                }
                 if (last.y - span.bounds.y).abs() < 0.01
                     && (last.height - span.bounds.height).abs() < 0.01
-                    && (span.bounds.x - last.x - last.width).abs() < 0.01
                 {
-                    last.width += span.bounds.width;
-                    continue;
+                    if (span.bounds.x - last.x - last.width).abs() < 0.01 {
+                        last.width += span.bounds.width;
+                        continue;
+                    }
+                    // A right-to-left run adds each character on its left.
+                    if span.rtl && (span.bounds.x + span.bounds.width - last.x).abs() < 0.01 {
+                        last.x = span.bounds.x;
+                        last.width += span.bounds.width;
+                        continue;
+                    }
                 }
             }
             if rects.len() == MAX_RECTS {
@@ -344,11 +485,35 @@ impl Index {
         for span in self.spans.iter().filter(|s| {
             s.node.is_some() && s.start >= scope.location && s.end <= scope.end().unwrap_or(0)
         }) {
+            if span.vertical {
+                // Nearest column first, then nearest edge down it.
+                let dx = (x - span.bounds.x - span.bounds.width / 2.0).abs();
+                let (top, bottom) = (span.bounds.y, span.bounds.y + span.bounds.height);
+                for (offset, cy) in if span.rtl {
+                    [(span.start, bottom), (span.end, top)]
+                } else {
+                    [(span.start, top), (span.end, bottom)]
+                } {
+                    let d = (dx, (y - cy).abs());
+                    if d.0
+                        .total_cmp(&distance.0)
+                        .then_with(|| d.1.total_cmp(&distance.1))
+                        .is_lt()
+                    {
+                        distance = d;
+                        best = Some(offset);
+                    }
+                }
+                continue;
+            }
             let dy = (y - span.bounds.y - span.bounds.height / 2.0).abs();
-            for (offset, cx) in [
-                (span.start, span.bounds.x),
-                (span.end, span.bounds.x + span.bounds.width),
-            ] {
+            let (left, right) = (span.bounds.x, span.bounds.x + span.bounds.width);
+            let edges = if span.rtl {
+                [(span.start, right), (span.end, left)]
+            } else {
+                [(span.start, left), (span.end, right)]
+            };
+            for (offset, cx) in edges {
                 let d = (dy, (x - cx).abs());
                 if d.0
                     .total_cmp(&distance.0)

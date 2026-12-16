@@ -53,6 +53,39 @@ fn optional_member_parts(expr: &Expr) -> Option<OptionalMemberParts<'_>> {
 }
 
 impl Compiler {
+    /// Keep an operand's certified source through its implicit protocol step.
+    pub(super) fn expression_with_operation(
+        &mut self,
+        expression: &Expr,
+        opcode: Opcode,
+        operand: u32,
+    ) -> Result<(), CompileError> {
+        self.with_expression_owner(expression, |compiler| {
+            compiler.expression(expression)?;
+            compiler.emit(opcode, operand)?;
+            Ok(())
+        })
+    }
+
+    /// Remembers what the call instruction about to be emitted calls, for its error message.
+    fn note_call(&mut self, callee: &Expr) {
+        // Names are kept short and only for calls a script can make a mistake in.
+        let name = callee_description(callee, 0);
+        let offset = self.offset();
+        self.bytecode.call_names.push((offset, name));
+    }
+
+    fn spread_argument(&mut self, argument: &Argument) -> Result<(), CompileError> {
+        match argument {
+            Argument::Normal(value) => {
+                self.expression(value)?;
+                self.emit(Opcode::ArrayPush, 0)?;
+                Ok(())
+            }
+            Argument::Spread(value) => self.expression_with_operation(value, Opcode::ArrayPush, 2),
+        }
+    }
+
     fn tagged_template_expression(
         &mut self,
         tag: &Expr,
@@ -62,22 +95,25 @@ impl Compiler {
     ) -> Result<(), CompileError> {
         let argument_count = self.list_count(expressions.len().saturating_add(1))?;
         let tail = std::mem::take(&mut self.tail_call_pending);
-        if matches!(tag, Expr::Member { .. }) {
-            if let Some((object, name)) = private_member_parts(tag) {
-                let owner = self.private_member_reference(object, name)?;
-                self.emit(Opcode::PrivateGetMethod, owner)?;
-            } else if is_super_member(tag) {
-                self.member_reference(tag)?;
-                self.emit_this()?;
-                self.emit(Opcode::SuperGetMethod, 0)?;
+        self.with_expression_owner(tag, |compiler| {
+            if matches!(tag, Expr::Member { .. }) {
+                if let Some((object, name)) = private_member_parts(tag) {
+                    let owner = compiler.private_member_reference(object, name)?;
+                    compiler.emit(Opcode::PrivateGetMethod, owner)?;
+                } else if is_super_member(tag) {
+                    compiler.member_reference(tag)?;
+                    compiler.emit_this()?;
+                    compiler.emit(Opcode::SuperGetMethod, 0)?;
+                } else {
+                    compiler.member_reference(tag)?;
+                    compiler.emit(Opcode::GetMethod, 0)?;
+                }
             } else {
-                self.member_reference(tag)?;
-                self.emit(Opcode::GetMethod, 0)?;
+                compiler.expression(tag)?;
+                compiler.constant(Value::Undefined)?;
             }
-        } else {
-            self.expression(tag)?;
-            self.constant(Value::Undefined)?;
-        }
+            Ok(())
+        })?;
         let site = self.bytecode.templates.len() as u32;
         self.bytecode.templates.push(crate::bytecode::TemplateSite {
             id: crate::bytecode::TemplateSiteId::new(),
@@ -97,7 +133,55 @@ impl Compiler {
     }
 
     pub(super) fn expression(&mut self, expr: &Expr) -> Result<(), CompileError> {
-        self.expression_plain(expr)
+        self.with_expression_owner(expr, |compiler| compiler.expression_with_owner(expr))
+    }
+
+    pub(super) fn with_expression_owner<T>(
+        &mut self,
+        expr: &Expr,
+        compile: impl FnOnce(&mut Self) -> Result<T, CompileError>,
+    ) -> Result<T, CompileError> {
+        let previous = self.diagnostic_owner;
+        self.diagnostic_owner = self
+            .diagnostic_ast_ids
+            .as_ref()
+            .and_then(|ids| ids.expression_ordinal(expr))
+            .map(|ordinal| self.metadata_index(ordinal))
+            .transpose()?;
+        let result = compile(self);
+        self.diagnostic_owner = previous;
+        result
+    }
+
+    fn emit_reference(
+        &mut self,
+        target: &Expr,
+        opcode: Opcode,
+        operand: u32,
+    ) -> Result<usize, CompileError> {
+        self.with_expression_owner(strip_target_parentheses(target), |compiler| {
+            compiler.emit(opcode, operand)
+        })
+    }
+
+    fn expression_with_owner(&mut self, expr: &Expr) -> Result<(), CompileError> {
+        let start = self.offset();
+        self.expression_plain(expr)?;
+        if let (Some(statement_index), Expr::Identifier(name)) =
+            (self.current_root_statement_index, expr)
+        {
+            if self.offset() > start {
+                self.metadata_index(self.bytecode.identifier_offsets.len())?;
+                self.bytecode
+                    .identifier_offsets
+                    .push(crate::bytecode::IdentifierOffset {
+                        statement_index,
+                        name: name.clone(),
+                        bytecode_offset: start,
+                    });
+            }
+        }
+        Ok(())
     }
 
     fn compile_optional_chain(&mut self, expr: &Expr) -> Result<(), CompileError> {
@@ -317,7 +401,7 @@ impl Compiler {
                             && self.resolve_inside_innermost_with(name).is_none()
                         {
                             let index = self.name_constant(name)?;
-                            self.emit(Opcode::DeleteWithBinding, index)?;
+                            self.emit_reference(arg, Opcode::DeleteWithBinding, index)?;
                             self.emit(Opcode::Dup, 0)?;
                             let found = self.emit(Opcode::JumpIfNotNullish, 0)?;
                             self.emit(Opcode::Pop, 0)?;
@@ -360,7 +444,7 @@ impl Compiler {
                             self.bytecode
                                 .constants
                                 .push(Value::String(name.as_str().into()));
-                            self.emit(Opcode::WithGetOrUndefined, index)?;
+                            self.emit_reference(arg, Opcode::WithGetOrUndefined, index)?;
                             self.emit(opcode, 0)?;
                         }
                         Expr::Identifier(name)
@@ -512,20 +596,19 @@ impl Compiler {
                 {
                     self.emit(Opcode::NewArray, 0)?;
                     for element in elements {
-                        let kind = match element {
+                        match element {
                             None => {
                                 self.constant(Value::Undefined)?;
-                                1
+                                self.emit(Opcode::ArrayPush, 1)?;
                             }
-                            Some(element) => {
-                                self.expression(array_element_expr(element))?;
-                                match element {
-                                    ArrayElement::Normal(_) => 0,
-                                    ArrayElement::Spread(_) => 2,
-                                }
+                            Some(ArrayElement::Normal(value)) => {
+                                self.expression(value)?;
+                                self.emit(Opcode::ArrayPush, 0)?;
                             }
-                        };
-                        self.emit(Opcode::ArrayPush, kind)?;
+                            Some(ArrayElement::Spread(value)) => {
+                                self.expression_with_operation(value, Opcode::ArrayPush, 2)?;
+                            }
+                        }
                     }
                     return Ok(());
                 }
@@ -546,8 +629,7 @@ impl Compiler {
                 for property in properties {
                     match property {
                         ObjectProp::Spread(value) => {
-                            self.expression(value)?;
-                            self.emit(Opcode::CopyDataProperties, 0)?;
+                            self.expression_with_operation(value, Opcode::CopyDataProperties, 0)?;
                         }
                         ObjectProp::Method { key, function }
                         | ObjectProp::Accessor { key, function, .. } => {
@@ -560,7 +642,11 @@ impl Compiler {
                                 false,
                                 FunctionCompileOptions::object_method(),
                             )?;
-                            std::rc::Rc::get_mut(self.bytecode.functions.last_mut().unwrap())
+                            self.bytecode
+                                .functions
+                                .last_mut()
+                                .unwrap()
+                                .get_mut()
                                 .unwrap()
                                 .constructible = false;
                             if matches!(key, PropertyKey::Computed(_)) {
@@ -666,8 +752,9 @@ impl Compiler {
                 if let Expr::Identifier(name) = &**arg {
                     if self.with_depth != 0 && self.resolve_inside_innermost_with(name).is_none() {
                         let index = self.name_constant(name)?;
-                        self.emit(Opcode::ResolveWithReference, index)?;
-                        self.emit(
+                        self.emit_reference(arg, Opcode::ResolveWithReference, index)?;
+                        self.emit_reference(
+                            arg,
                             Opcode::UpdateWithReference,
                             u32::from(*op == UpdateOp::Dec) | (u32::from(*prefix) << 1),
                         )?;
@@ -680,10 +767,10 @@ impl Compiler {
                         None
                     };
                     if let Some(slot) = binding {
-                        self.emit(Opcode::ResolveBindingReference, slot)?;
-                        self.emit(Opcode::LoadBindingReference, 0)?;
+                        self.emit_reference(arg, Opcode::ResolveBindingReference, slot)?;
+                        self.emit_reference(arg, Opcode::LoadBindingReference, 0)?;
                     } else {
-                        self.emit(Opcode::UnboundName, name_index.unwrap())?;
+                        self.emit_reference(arg, Opcode::UnboundName, name_index.unwrap())?;
                     }
                     // ToNumeric, not ToNumber: `++`/`--` must round-trip a
                     // BigInt operand rather than throwing on it, and
@@ -706,9 +793,13 @@ impl Compiler {
                     if binding.is_some() {
                         // Postfix update keeps the previous numeric value on
                         // the stack as its expression result.
-                        self.emit(Opcode::StoreBindingReference, u32::from(!*prefix))?;
+                        self.emit_reference(
+                            arg,
+                            Opcode::StoreBindingReference,
+                            u32::from(!*prefix),
+                        )?;
                     } else {
-                        self.emit(Opcode::SetUnboundName, name_index.unwrap())?;
+                        self.emit_reference(arg, Opcode::SetUnboundName, name_index.unwrap())?;
                     }
                     if !prefix {
                         self.emit(Opcode::Pop, 0)?;
@@ -766,8 +857,7 @@ impl Compiler {
                 }
                 self.constant(Value::String(quasis[0].clone()))?;
                 for (expr, tail) in expressions.iter().zip(&quasis[1..]) {
-                    self.expression(expr)?;
-                    self.emit(Opcode::ToString, 0)?;
+                    self.expression_with_operation(expr, Opcode::ToString, 0)?;
                     self.emit(Opcode::Add, 0)?;
                     self.constant(Value::String(tail.clone()))?;
                     self.emit(Opcode::Add, 0)?;
@@ -782,12 +872,7 @@ impl Compiler {
                     if args.iter().any(|arg| matches!(arg, Argument::Spread(_))) {
                         self.emit(Opcode::NewArray, 0)?;
                         for arg in args {
-                            let kind = match arg {
-                                Argument::Normal(_) => 0,
-                                Argument::Spread(_) => 2,
-                            };
-                            self.expression(argument_expr(arg))?;
-                            self.emit(Opcode::ArrayPush, kind)?;
+                            self.spread_argument(arg)?;
                         }
                         self.emit(Opcode::SuperCallSpread, 0)?;
                     } else {
@@ -845,13 +930,9 @@ impl Compiler {
                 if args.iter().any(|arg| matches!(arg, Argument::Spread(_))) {
                     self.emit(Opcode::NewArray, 0)?;
                     for arg in args {
-                        let kind = match arg {
-                            Argument::Normal(_) => 0,
-                            Argument::Spread(_) => 2,
-                        };
-                        self.expression(argument_expr(arg))?;
-                        self.emit(Opcode::ArrayPush, kind)?;
+                        self.spread_argument(arg)?;
                     }
+                    self.note_call(callee);
                     self.emit(
                         if !construct
                             && matches!(&**callee, Expr::Identifier(name) if name == "eval")
@@ -868,6 +949,7 @@ impl Compiler {
                     self.expression(argument_expr(arg))?;
                 }
                 let eval_candidate = matches!(&**callee, Expr::Identifier(name) if name == "eval");
+                self.note_call(callee);
                 if tail {
                     self.emit(
                         Opcode::TailCall,
@@ -907,42 +989,44 @@ impl Compiler {
                     let value = value
                         .as_deref()
                         .ok_or(CompileError::InvalidSyntax("yield* requires an operand"))?;
-                    self.expression(value)?;
-                    if !self.bytecode.async_function {
-                        // Keep the iterator record beneath the yielded value.
-                        // On resumption the ordinary generator receives its
-                        // next argument above that record, which IteratorNext
-                        // forwards to the delegate on the following turn.
-                        self.emit(Opcode::GetIterator, 0)?;
-                        self.constant(Value::Undefined)?;
-                        let next = self.offset();
-                        self.emit(Opcode::IteratorNext, 1)?;
-                        let done = self.emit(Opcode::IteratorStepValue, 0)?;
-                        self.emit(Opcode::Yield, 0)?;
-                        let resume = self.offset();
-                        self.emit(Opcode::Jump, next)?;
-                        let exit = self.offset();
-                        self.patch(done, exit);
-                        self.bytecode.yield_delegates.push((resume, exit));
-                        return Ok(());
-                    }
-                    // Keep the async iterator record beneath the yielded
-                    // value. A resumed generator receives its next argument
-                    // above that record, which AsyncIteratorNext forwards to
-                    // the delegate on the following loop turn.
-                    self.emit(Opcode::GetAsyncIterator, 0)?;
-                    self.constant(Value::Undefined)?;
-                    let next = self.offset();
-                    self.emit(Opcode::AsyncIteratorNext, 1)?;
-                    self.emit(Opcode::Await, 0)?;
-                    let done = self.emit(Opcode::AsyncIteratorStepValue, 0)?;
-                    self.emit(Opcode::Yield, 0)?;
-                    let resume = self.offset();
-                    self.emit(Opcode::Jump, next)?;
-                    let exit = self.offset();
-                    self.patch(done, exit);
-                    self.bytecode.async_yield_delegates.push((resume, exit));
-                    return Ok(());
+                    return self.with_expression_owner(value, |compiler| {
+                        compiler.expression(value)?;
+                        if !compiler.bytecode.async_function {
+                            // Keep the iterator record beneath the yielded value.
+                            // On resumption the ordinary generator receives its
+                            // next argument above that record, which IteratorNext
+                            // forwards to the delegate on the following turn.
+                            compiler.emit(Opcode::GetIterator, 0)?;
+                            compiler.constant(Value::Undefined)?;
+                            let next = compiler.offset();
+                            compiler.emit(Opcode::IteratorNext, 1)?;
+                            let done = compiler.emit(Opcode::IteratorStepValue, 0)?;
+                            compiler.emit(Opcode::Yield, 0)?;
+                            let resume = compiler.offset();
+                            compiler.emit(Opcode::Jump, next)?;
+                            let exit = compiler.offset();
+                            compiler.patch(done, exit);
+                            compiler.bytecode.yield_delegates.push((resume, exit));
+                            return Ok(());
+                        }
+                        // Keep the async iterator record beneath the yielded
+                        // value. A resumed generator receives its next argument
+                        // above that record, which AsyncIteratorNext forwards to
+                        // the delegate on the following loop turn.
+                        compiler.emit(Opcode::GetAsyncIterator, 0)?;
+                        compiler.constant(Value::Undefined)?;
+                        let next = compiler.offset();
+                        compiler.emit(Opcode::AsyncIteratorNext, 1)?;
+                        compiler.emit(Opcode::Await, 0)?;
+                        let done = compiler.emit(Opcode::AsyncIteratorStepValue, 0)?;
+                        compiler.emit(Opcode::Yield, 0)?;
+                        let resume = compiler.offset();
+                        compiler.emit(Opcode::Jump, next)?;
+                        let exit = compiler.offset();
+                        compiler.patch(done, exit);
+                        compiler.bytecode.async_yield_delegates.push((resume, exit));
+                        Ok(())
+                    });
                 }
                 if let Some(value) = value {
                     self.expression(value)?;
@@ -990,21 +1074,7 @@ impl Compiler {
                 is_async,
                 source_text,
             } => {
-                let body = match body {
-                    ArrowBody::Expr(expr) => vec![Stmt::Return(Some(*expr.clone()))],
-                    ArrowBody::Block(body) => body.clone(),
-                };
-                self.function(
-                    &Function {
-                        name: None,
-                        params: params.clone(),
-                        body,
-                        generator: false,
-                        is_async: *is_async,
-                        source_text: source_text.clone(),
-                    },
-                    true,
-                )?;
+                self.arrow_function(params, body, *is_async, source_text, None)?;
             }
         }
         Ok(())
@@ -1016,6 +1086,16 @@ impl Compiler {
     /// accesses and calls in the same chain rather than merely its immediate
     /// property lookup.
     pub(super) fn optional_chain_expression(
+        &mut self,
+        expr: &Expr,
+        exits: &mut Vec<usize>,
+    ) -> Result<(), CompileError> {
+        self.with_expression_owner(expr, |compiler| {
+            compiler.optional_chain_expression_inner(expr, exits)
+        })
+    }
+
+    fn optional_chain_expression_inner(
         &mut self,
         expr: &Expr,
         exits: &mut Vec<usize>,
@@ -1042,43 +1122,49 @@ impl Compiler {
             {
                 let argument_count = self.list_count(args.len())?;
                 let optional_call = matches!(expr, Expr::OptionalCall { .. });
-                match callee.as_ref() {
-                    Expr::Member {
-                        object,
-                        property,
-                        computed,
-                    } if matches!(object.as_ref(), Expr::Super) => {
-                        self.super_reference(property, *computed)?;
-                        self.emit_this()?;
-                        self.emit(Opcode::SuperGetMethod, 0)?;
-                    }
-                    Expr::Member { object, .. } | Expr::OptionalMember { object, .. } => {
-                        if let Some(name) = private_member_name(callee) {
-                            let owner = self.private_member_chain_reference(object, name, exits)?;
-                            self.emit(Opcode::PrivateGetMethod, owner)?;
-                        } else {
-                            match self.optional_chain_member_reference(
-                                optional_member_parts(callee).expect("call member was checked"),
-                                exits,
-                            )? {
-                                Some(owner) => self.emit(Opcode::PrivateGetMethod, owner)?,
-                                None => self.emit(Opcode::GetMethod, 0)?,
-                            };
+                self.with_expression_owner(callee, |compiler| {
+                    match callee.as_ref() {
+                        Expr::Member {
+                            object,
+                            property,
+                            computed,
+                        } if matches!(object.as_ref(), Expr::Super) => {
+                            compiler.super_reference(property, *computed)?;
+                            compiler.emit_this()?;
+                            compiler.emit(Opcode::SuperGetMethod, 0)?;
+                        }
+                        Expr::Member { object, .. } | Expr::OptionalMember { object, .. } => {
+                            if let Some(name) = private_member_name(callee) {
+                                let owner =
+                                    compiler.private_member_chain_reference(object, name, exits)?;
+                                compiler.emit(Opcode::PrivateGetMethod, owner)?;
+                            } else {
+                                match compiler.optional_chain_member_reference(
+                                    optional_member_parts(callee).expect("call member was checked"),
+                                    exits,
+                                )? {
+                                    Some(owner) => {
+                                        compiler.emit(Opcode::PrivateGetMethod, owner)?
+                                    }
+                                    None => compiler.emit(Opcode::GetMethod, 0)?,
+                                };
+                            }
+                        }
+                        Expr::Parenthesized(inner)
+                            if matches!(
+                                inner.as_ref(),
+                                Expr::Member { .. } | Expr::OptionalMember { .. }
+                            ) =>
+                        {
+                            compiler.parenthesized_optional_member_method(inner)?;
+                        }
+                        _ => {
+                            compiler.optional_chain_expression(callee, exits)?;
+                            compiler.constant(Value::Undefined)?;
                         }
                     }
-                    Expr::Parenthesized(inner)
-                        if matches!(
-                            inner.as_ref(),
-                            Expr::Member { .. } | Expr::OptionalMember { .. }
-                        ) =>
-                    {
-                        self.parenthesized_optional_member_method(inner)?;
-                    }
-                    _ => {
-                        self.optional_chain_expression(callee, exits)?;
-                        self.constant(Value::Undefined)?;
-                    }
-                }
+                    Ok(())
+                })?;
                 if optional_call {
                     // GetMethod leaves [callee, receiver]. Test the callee
                     // before evaluating arguments, then restore Call's
@@ -1096,18 +1182,15 @@ impl Compiler {
                 if args.iter().any(|arg| matches!(arg, Argument::Spread(_))) {
                     self.emit(Opcode::NewArray, 0)?;
                     for arg in args {
-                        let kind = match arg {
-                            Argument::Normal(_) => 0,
-                            Argument::Spread(_) => 2,
-                        };
-                        self.expression(argument_expr(arg))?;
-                        self.emit(Opcode::ArrayPush, kind)?;
+                        self.spread_argument(arg)?;
                     }
+                    self.note_call(callee);
                     self.emit(Opcode::CallSpread, 0)?;
                 } else {
                     for arg in args {
                         self.expression(argument_expr(arg))?;
                     }
+                    self.note_call(callee);
                     self.emit(Opcode::Call, argument_count)?;
                 }
             }
@@ -1181,6 +1264,15 @@ impl Compiler {
     /// with `object` as `this`.  A nullish member becomes an ordinary call of
     /// `undefined`, which then raises TypeError as required.
     pub(super) fn parenthesized_optional_member_method(
+        &mut self,
+        expr: &Expr,
+    ) -> Result<(), CompileError> {
+        self.with_expression_owner(expr, |compiler| {
+            compiler.parenthesized_optional_member_method_inner(expr)
+        })
+    }
+
+    fn parenthesized_optional_member_method_inner(
         &mut self,
         expr: &Expr,
     ) -> Result<(), CompileError> {
@@ -1311,25 +1403,18 @@ impl Compiler {
                 DeclKind::Var,
             )?;
         }
-        self.expression(right)?;
         // A for-in loop's iterator is the engine's own record of the walk over
         // the prototype chain, not a call into the ECMAScript iterator protocol.
-        if for_in {
-            self.emit(Opcode::ForInKeys, 0)?;
+        let acquisition = if for_in {
+            Opcode::ForInKeys
+        } else if is_await {
+            Opcode::GetAsyncIterator
         } else {
-            self.emit(
-                if is_await {
-                    Opcode::GetAsyncIterator
-                } else {
-                    Opcode::GetIterator
-                },
-                0,
-            )?;
-        }
+            Opcode::GetIterator
+        };
+        self.expression_with_operation(right, acquisition, 0)?;
         self.emit(Opcode::InitializeBinding, iterator)?;
-        // A for-await loop owns an async finalizer around the whole loop,
-        // retaining its iterator binding until return() has settled.
-        let close_handler = if is_await {
+        let async_handler = if is_await {
             let index = self.metadata_index(self.bytecode.handlers.len())?;
             self.bytecode.handlers.push(Handler {
                 try_start: 0,
@@ -1348,19 +1433,22 @@ impl Compiler {
         };
         let start = self.offset();
         self.emit(Opcode::GetBinding, iterator)?;
-        let exit = if is_await {
-            self.emit(Opcode::AsyncIteratorNext, 0)?;
-            self.emit(Opcode::Await, 0)?;
-            self.emit(Opcode::AsyncIteratorStep, 0)?
-        } else {
-            self.emit(Opcode::IteratorStep, 0)?
-        };
+        let exit = self.with_expression_owner(right, |compiler| {
+            if is_await {
+                compiler.emit(Opcode::AsyncIteratorNext, 0)?;
+                compiler.emit(Opcode::Await, 0)?;
+                compiler.emit(Opcode::AsyncIteratorStep, 0)
+            } else {
+                compiler.emit(Opcode::IteratorStep, 0)
+            }
+        })?;
         self.loops.push(Loop {
             labels,
             breakable: true,
             scope_depth: self.scopes.len(),
             breaks: Vec::new(),
             continues: Some(Vec::new()),
+            // The async loop's finalizer owns its awaited cleanup.
             iterator: (!is_await).then_some(iterator),
         });
         if lexical {
@@ -1391,7 +1479,9 @@ impl Compiler {
             self.wrap_with_disposal(is_async, &mut |this| {
                 this.emit(Opcode::Dup, 0)?;
                 this.bind_pattern(pattern, kind)?;
-                this.emit(Opcode::AddDisposableResource, u32::from(is_async))?;
+                this.with_pattern_owner(pattern, |compiler| {
+                    compiler.emit(Opcode::AddDisposableResource, u32::from(is_async))
+                })?;
                 this.statement(body, false)
             })?;
         } else {
@@ -1417,6 +1507,23 @@ impl Compiler {
         self.emit(Opcode::Jump, start)?;
         let end = self.offset();
         self.patch(exit, end);
+        let end = if let Some(index) = async_handler {
+            self.tail_call_blockers -= 1;
+            self.bytecode.handlers[index as usize].try_end = end;
+            self.emit(Opcode::EnterFinalizer, 0)?;
+            let normal = self.emit(Opcode::Jump, 0)?;
+            let finally = self.offset();
+            self.bytecode.handlers[index as usize].finally = Some(finally);
+            self.emit(Opcode::GetBinding, iterator)?;
+            self.emit(Opcode::AsyncIteratorClose, 0)?;
+            self.emit(Opcode::AsyncIteratorCloseFinish, 0)?;
+            self.emit(Opcode::ResumeCompletion, index)?;
+            self.bytecode.handlers[index as usize].finally_end = Some(self.offset());
+            self.patch(normal, finally);
+            self.offset()
+        } else {
+            end
+        };
         let context = self.loops.pop().unwrap();
         for (jump, control) in context.breaks {
             self.patch(jump, end);
@@ -1425,27 +1532,6 @@ impl Compiler {
         for (jump, control) in context.continues.expect("for-of loop has continue targets") {
             self.patch(jump, start);
             self.bytecode.abrupt_jumps[control].target = start;
-        }
-        if let Some(index) = close_handler {
-            self.tail_call_blockers -= 1;
-            // The local break/EOF target must lie inside the try region.
-            // Otherwise abrupt dispatch runs this finalizer first and the
-            // resumed cleanup gateway enters it a second time.
-            let exit_gateway = self.emit(Opcode::Jump, 0)?;
-            self.patch(exit_gateway, self.offset());
-            self.bytecode.handlers[index as usize].try_end = self.offset();
-            self.emit(Opcode::EnterFinalizer, 0)?;
-            let normal_exit = self.emit(Opcode::Jump, 0)?;
-            let finally_start = self.offset();
-            self.bytecode.handlers[index as usize].finally = Some(finally_start);
-            self.emit(Opcode::GetBinding, iterator)?;
-            let skipped = self.emit(Opcode::AsyncIteratorClose, 0)?;
-            self.emit(Opcode::Await, 0)?;
-            self.emit(Opcode::Pop, 0)?;
-            self.patch(skipped, self.offset());
-            self.emit(Opcode::ResumeCompletion, index)?;
-            self.bytecode.handlers[index as usize].finally_end = Some(self.offset());
-            self.patch(normal_exit, finally_start);
         }
         self.leave_scope()?;
         Ok(())
@@ -1498,7 +1584,7 @@ impl Compiler {
                     self.emit(Opcode::ToPropertyKey, 0)?;
                     self.emit(Opcode::Dup2, 0)?;
                     self.emit_this()?;
-                    self.emit(Opcode::SuperGet, 0)?;
+                    self.emit_reference(target, Opcode::SuperGet, 0)?;
                 }
                 if let Some(logical_op) = logical_assignment {
                     self.logical_assignment(
@@ -1506,8 +1592,8 @@ impl Compiler {
                         2,
                         value,
                         inferred_name,
-                        Opcode::SuperSet,
-                        0,
+                        (Opcode::SuperSet, 0),
+                        target,
                     )?;
                     return Ok(());
                 }
@@ -1516,7 +1602,7 @@ impl Compiler {
                     self.emit(opcode, 0)?;
                 }
                 self.emit_this()?;
-                self.emit(Opcode::SuperSet, 0)?;
+                self.emit_reference(target, Opcode::SuperSet, 0)?;
                 return Ok(());
             }
         }
@@ -1524,26 +1610,26 @@ impl Compiler {
             let owner = self.private_member_reference(object, name)?;
             if let Some(logical_op) = logical_assignment {
                 self.emit(Opcode::Dup2, 0)?;
-                self.emit(Opcode::PrivateGet, owner)?;
+                self.emit_reference(target, Opcode::PrivateGet, owner)?;
                 self.logical_assignment(
                     logical_op,
                     2,
                     value,
                     inferred_name,
-                    Opcode::PrivateSet,
-                    owner,
+                    (Opcode::PrivateSet, owner),
+                    target,
                 )?;
                 return Ok(());
             }
             if op != AssignOp::Assign {
                 self.emit(Opcode::Dup2, 0)?;
-                self.emit(Opcode::PrivateGet, owner)?;
+                self.emit_reference(target, Opcode::PrivateGet, owner)?;
             }
             self.expression_with_name(value, inferred_name)?;
             if let Some(opcode) = compound_assignment_opcode(op) {
                 self.emit(opcode, 0)?;
             }
-            self.emit(Opcode::PrivateSet, owner)?;
+            self.emit_reference(target, Opcode::PrivateSet, owner)?;
             return Ok(());
         }
         if let Expr::Identifier(name) = target {
@@ -1552,27 +1638,27 @@ impl Compiler {
                 // Resolve the object-environment binding before evaluating
                 // the RHS. A deletion or eval in that RHS must not redirect
                 // PutValue to a later binding lookup.
-                self.emit(Opcode::ResolveWithReference, index)?;
+                self.emit_reference(target, Opcode::ResolveWithReference, index)?;
                 if let Some(logical_op) = logical_assignment {
-                    self.emit(Opcode::LoadWithReference, 0)?;
+                    self.emit_reference(target, Opcode::LoadWithReference, 0)?;
                     self.logical_assignment(
                         logical_op,
                         2,
                         value,
                         inferred_name,
-                        Opcode::StoreWithReference,
-                        0,
+                        (Opcode::StoreWithReference, 0),
+                        target,
                     )?;
                     return Ok(());
                 }
                 if op != AssignOp::Assign {
-                    self.emit(Opcode::LoadWithReference, 0)?;
+                    self.emit_reference(target, Opcode::LoadWithReference, 0)?;
                 }
                 self.expression_with_name(value, inferred_name)?;
                 if let Some(opcode) = compound_assignment_opcode(op) {
                     self.emit(opcode, 0)?;
                 }
-                self.emit(Opcode::StoreWithReference, 0)?;
+                self.emit_reference(target, Opcode::StoreWithReference, 0)?;
                 return Ok(());
             }
         }
@@ -1580,31 +1666,32 @@ impl Compiler {
             if self.resolve(name).is_none() {
                 let index = self.name_constant(name)?;
                 if let Some(logical_op) = logical_assignment {
-                    self.emit(Opcode::UnboundName, index)?;
+                    self.emit_reference(target, Opcode::UnboundName, index)?;
                     self.logical_assignment(
                         logical_op,
                         0,
                         value,
                         inferred_name,
-                        Opcode::SetUnboundName,
-                        index,
+                        (Opcode::SetUnboundName, index),
+                        target,
                     )?;
                     return Ok(());
                 }
                 if op != AssignOp::Assign {
-                    self.emit(Opcode::UnboundName, index)?;
+                    self.emit_reference(target, Opcode::UnboundName, index)?;
                 }
                 // Strict `name = value`: the Reference is resolved before the
                 // right-hand side runs, which may create the binding.
                 let resolve_first = self.bytecode.strict && op == AssignOp::Assign;
                 if resolve_first {
-                    self.emit(Opcode::ResolveUnboundName, index)?;
+                    self.emit_reference(target, Opcode::ResolveUnboundName, index)?;
                 }
                 self.expression_with_name(value, inferred_name)?;
                 if let Some(opcode) = compound_assignment_opcode(op) {
                     self.emit(opcode, 0)?;
                 }
-                self.emit(
+                self.emit_reference(
+                    target,
                     if resolve_first {
                         Opcode::SetResolvedUnboundName
                     } else {
@@ -1638,39 +1725,39 @@ impl Compiler {
             // PutValue. In particular, a sloppy direct eval in the RHS may
             // introduce a same-named var binding, but it cannot retarget the
             // reference that was already resolved here.
-            self.emit(Opcode::ResolveBindingReference, slot)?;
+            self.emit_reference(target, Opcode::ResolveBindingReference, slot)?;
         }
         if let Some(logical_op) = logical_assignment {
             if binding.is_some() {
-                self.emit(Opcode::LoadBindingReference, 0)?;
+                self.emit_reference(target, Opcode::LoadBindingReference, 0)?;
                 self.logical_assignment(
                     logical_op,
                     2,
                     value,
                     inferred_name,
-                    Opcode::StoreBindingReference,
-                    0,
+                    (Opcode::StoreBindingReference, 0),
+                    target,
                 )?;
             } else {
                 self.emit(Opcode::Dup2, 0)?;
-                self.emit(Opcode::GetProperty, 0)?;
+                self.emit_reference(target, Opcode::GetProperty, 0)?;
                 self.logical_assignment(
                     logical_op,
                     2,
                     value,
                     inferred_name,
-                    Opcode::SetProperty,
-                    0,
+                    (Opcode::SetProperty, 0),
+                    target,
                 )?;
             }
             return Ok(());
         }
         if op != AssignOp::Assign {
             if binding.is_some() {
-                self.emit(Opcode::LoadBindingReference, 0)?;
+                self.emit_reference(target, Opcode::LoadBindingReference, 0)?;
             } else {
                 self.emit(Opcode::Dup2, 0)?;
-                self.emit(Opcode::GetProperty, 0)?;
+                self.emit_reference(target, Opcode::GetProperty, 0)?;
             }
         }
         self.expression_with_name(value, inferred_name)?;
@@ -1678,9 +1765,9 @@ impl Compiler {
             self.emit(opcode, 0)?;
         }
         if binding.is_some() {
-            self.emit(Opcode::StoreBindingReference, 0)?;
+            self.emit_reference(target, Opcode::StoreBindingReference, 0)?;
         } else {
-            self.emit(Opcode::SetProperty, 0)?;
+            self.emit_reference(target, Opcode::SetProperty, 0)?;
         }
         Ok(())
     }
@@ -1695,8 +1782,8 @@ impl Compiler {
         reference_values: u32,
         value: &Expr,
         inferred_name: Option<&str>,
-        store: Opcode,
-        store_operand: u32,
+        store: (Opcode, u32),
+        target: &Expr,
     ) -> Result<(), CompileError> {
         self.emit(Opcode::Dup, 0)?;
         let bypass = self.emit(
@@ -1709,10 +1796,11 @@ impl Compiler {
         )?;
         self.emit(Opcode::Pop, 0)?;
         self.expression_with_name(value, inferred_name)?;
+        let (store, store_operand) = store;
         if store == Opcode::SuperSet {
             self.emit_this()?;
         }
-        self.emit(store, store_operand)?;
+        self.emit_reference(target, store, store_operand)?;
         let done = self.emit(Opcode::Jump, 0)?;
         self.patch(bypass, self.offset());
         if reference_values != 0 {
@@ -1738,6 +1826,19 @@ impl Compiler {
         &mut self,
         pattern: &AssignmentPattern,
     ) -> Result<(), CompileError> {
+        let previous = self.diagnostic_owner;
+        self.diagnostic_owner = self
+            .diagnostic_ast_ids
+            .as_ref()
+            .and_then(|ids| ids.assignment_pattern_ordinal(pattern))
+            .map(|ordinal| self.metadata_index(ordinal))
+            .transpose()?;
+        let result = self.assign_pattern_inner(pattern);
+        self.diagnostic_owner = previous;
+        result
+    }
+
+    fn assign_pattern_inner(&mut self, pattern: &AssignmentPattern) -> Result<(), CompileError> {
         match pattern {
             AssignmentPattern::Target(target) => {
                 self.assign_pattern_target(strip_target_parentheses(target))?
@@ -1762,7 +1863,9 @@ impl Compiler {
                                 self.member_reference_uncoerced(target)?;
                                 let prepared = self.prepared_member_kind(target);
                                 self.emit(Opcode::IteratorRestReference, 0)?;
-                                self.assign_prepared_pattern_target(prepared)?;
+                                self.with_expression_owner(target, |compiler| {
+                                    compiler.assign_prepared_pattern_target(prepared)
+                                })?;
                                 // IteratorRestReference keeps the original
                                 // record below the prepared reference while
                                 // collecting. Rest exhaustion marks it done,
@@ -1785,7 +1888,7 @@ impl Compiler {
                             self.member_reference_uncoerced(target)?;
                             let prepared = self.prepared_member_kind(target);
                             self.array_pattern_reference_value()?;
-                            Some(prepared)
+                            Some((target, prepared))
                         }
                         _ => {
                             self.array_pattern_value()?;
@@ -1793,8 +1896,10 @@ impl Compiler {
                         }
                     };
                     self.assignment_pattern_default(element.default.as_ref(), &element.pattern)?;
-                    if let Some(prepared) = prepared_member_target {
-                        self.assign_prepared_pattern_target(prepared)?;
+                    if let Some((target, prepared)) = prepared_member_target {
+                        self.with_expression_owner(target, |compiler| {
+                            compiler.assign_prepared_pattern_target(prepared)
+                        })?;
                     } else {
                         self.assign_pattern(&element.pattern)?;
                     }
@@ -1829,7 +1934,7 @@ impl Compiler {
                                     self.member_reference_uncoerced(target)?;
                                     let prepared = self.prepared_member_kind(target);
                                     self.emit(Opcode::DestructurePropertyReference, 0)?;
-                                    Some(prepared)
+                                    Some((target, prepared))
                                 }
                                 _ => {
                                     self.emit(Opcode::DestructureProperty, 0)?;
@@ -1837,8 +1942,10 @@ impl Compiler {
                                 }
                             };
                             self.assignment_pattern_default(default.as_ref(), value)?;
-                            if let Some(prepared) = prepared_member_target {
-                                self.assign_prepared_pattern_target(prepared)?;
+                            if let Some((target, prepared)) = prepared_member_target {
+                                self.with_expression_owner(target, |compiler| {
+                                    compiler.assign_prepared_pattern_target(prepared)
+                                })?;
                             } else {
                                 self.assign_pattern(value)?;
                             }
@@ -1860,6 +1967,12 @@ impl Compiler {
     /// Consumes a leaf value while assigning an existing binding or member;
     /// the outer assignment pattern keeps its duplicate RHS beneath it.
     pub(super) fn assign_pattern_target(&mut self, target: &Expr) -> Result<(), CompileError> {
+        self.with_expression_owner(target, |compiler| {
+            compiler.assign_pattern_target_inner(target)
+        })
+    }
+
+    fn assign_pattern_target_inner(&mut self, target: &Expr) -> Result<(), CompileError> {
         if let Expr::Identifier(name) = target {
             if self.with_depth != 0 && self.resolve_inside_innermost_with(name).is_none() {
                 // For-in/of assignment heads and destructuring leaves perform
@@ -1949,6 +2062,16 @@ impl Compiler {
     }
 
     pub(super) fn member_reference_with_key(
+        &mut self,
+        target: &Expr,
+        coerce_key: bool,
+    ) -> Result<(), CompileError> {
+        self.with_expression_owner(target, |compiler| {
+            compiler.member_reference_with_key_inner(target, coerce_key)
+        })
+    }
+
+    fn member_reference_with_key_inner(
         &mut self,
         target: &Expr,
         coerce_key: bool,
@@ -2085,7 +2208,16 @@ impl Compiler {
             PropertyKey::Identifier(name) => self.constant(Value::String(name.clone().into()))?,
             PropertyKey::String(name) => self.constant(Value::String(name.clone()))?,
             PropertyKey::Number(n) => self.constant(Value::Number(*n))?,
-            PropertyKey::Computed(expr) => self.expression(expr)?,
+            PropertyKey::Computed(expr) => {
+                return self.with_expression_owner(expr, |compiler| {
+                    compiler.expression(expr)?;
+                    // Conversion is part of the written computed key. A
+                    // successful coercion callback may have caught another
+                    // throw; a later native failure still belongs to this key.
+                    compiler.emit(Opcode::ToPropertyKey, 0)?;
+                    Ok(())
+                });
+            }
         }
         self.emit(Opcode::ToPropertyKey, 0)?;
         Ok(())
@@ -2094,3 +2226,37 @@ impl Compiler {
 
 #[cfg(test)]
 mod tests;
+
+/// How the source spells a callee: `f`, `a.b.c`, `a[...]`, `this.x`; anything else is an
+/// "intermediate value", as engines word it.
+fn callee_description(expr: &Expr, depth: usize) -> String {
+    const MAX_DEPTH: usize = 8;
+    const MAX_LEN: usize = 80;
+    if depth > MAX_DEPTH {
+        return "(intermediate value)".to_string();
+    }
+    let text = match expr {
+        Expr::Identifier(name) => name.clone(),
+        Expr::This => "this".to_string(),
+        Expr::Super => "super".to_string(),
+        Expr::Parenthesized(inner) => callee_description(inner, depth + 1),
+        Expr::Member {
+            object,
+            property,
+            computed,
+        } => {
+            let base = callee_description(object, depth + 1);
+            match (&**property, computed) {
+                (Expr::Identifier(name), false) => format!("{base}.{name}"),
+                _ => format!("{base}[...]"),
+            }
+        }
+        _ => "(intermediate value)".to_string(),
+    };
+    if text.chars().count() > MAX_LEN {
+        let cut: String = text.chars().take(MAX_LEN).collect();
+        format!("{cut}...")
+    } else {
+        text
+    }
+}

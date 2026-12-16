@@ -233,7 +233,7 @@ impl BlueJsChildHost {
             } => {
                 let Ok(expected) = self
                     .runtime
-                    .module_evaluate_entry_safe_point(tab_id, attachment.entry.handle)
+                    .module_evaluate_entry_safe_point(tab_id, attachment.entry_handle())
                 else {
                     return invalid_debugger_state();
                 };
@@ -281,6 +281,16 @@ impl BlueJsChildHost {
             return Err(invalid_debugger_state());
         }
         let document = self.documents.get_mut(&tab_id).expect("validated document");
+        if document
+            .emitted_maps
+            .get(&safe_point.program)
+            .is_some_and(|map| map.emission_profile == PageHostBlueTsEmissionProfile::System)
+        {
+            // The foreign page loader's caller chain cannot be retained by
+            // the bounded classic nested debugger. Raw safe-point arming
+            // must not bypass generated-position resolution's refusal.
+            return Err(invalid_debugger_state());
+        }
         if !document.debugger_execution_control
             || document.debugger_execution_states.get(&safe_point.program)
                 != Some(&ChildDebuggerExecutionStatus::Pending)
@@ -320,6 +330,135 @@ impl BlueJsChildHost {
         document.debugger_breakpoints.insert(safe_point);
         pending.nested_safe_point = Some(safe_point);
         Ok(())
+    }
+
+    /// Read-only ownership relation shared by private System lookup and arm.
+    /// It does not expose a breakpoint or mutate the pending scheduler.
+    pub(super) fn validate_system_pending_loader(
+        &self,
+        tab_id: u64,
+        document_generation: u64,
+        loader_program: PageHostDebuggerProgram,
+        emitted_program: PageHostDebuggerProgram,
+    ) -> Result<(), PageHostReply> {
+        if !loader_program.is_well_formed()
+            || !emitted_program.is_well_formed()
+            || loader_program == emitted_program
+        {
+            return Err(invalid_debugger_state());
+        }
+        let document = self.exact_document(tab_id, document_generation)?;
+        let target_pending = document
+            .pending_debugger_executions
+            .iter()
+            .find(|pending| pending.program == Some(emitted_program))
+            .ok_or_else(invalid_debugger_state)?;
+        let target_ordinal = target_pending.ordinal;
+        if !document.debugger_execution_control
+            || document.debugger_execution_states.get(&emitted_program)
+                != Some(&ChildDebuggerExecutionStatus::Pending)
+            || document
+                .emitted_maps
+                .get(&emitted_program)
+                .is_none_or(|map| map.emission_profile != PageHostBlueTsEmissionProfile::System)
+            || target_pending.language != PageHostScriptLanguage::BlueTsEmitted
+            || target_pending.kind != PageHostScriptKind::Classic
+            || target_pending.nested_safe_point.is_some()
+            || target_pending.system_loader_program.is_some()
+            || target_pending.linked_safe_point.is_some()
+            || !matches!(
+                target_pending.execution,
+                DeferredChildExecution::JavaScriptClassic {
+                    root_safe_point: None,
+                    ..
+                }
+            )
+        {
+            return Err(invalid_debugger_state());
+        }
+        let loader_is_earlier = document.pending_debugger_executions.iter().any(|pending| {
+            pending.program == Some(loader_program)
+                && pending.ordinal < target_ordinal
+                && pending.language == PageHostScriptLanguage::JavaScript
+                && pending.kind == PageHostScriptKind::Classic
+                && matches!(
+                    pending.execution,
+                    DeferredChildExecution::JavaScriptClassic { .. }
+                )
+        });
+        if !loader_is_earlier
+            || document.debugger_execution_states.get(&loader_program)
+                != Some(&ChildDebuggerExecutionStatus::Pending)
+            || document
+                .debugger_programs
+                .get(&loader_program.program_handle)
+                .is_none_or(|record| record.program_generation != loader_program.program_generation)
+        {
+            return Err(invalid_debugger_state());
+        }
+        Ok(())
+    }
+
+    /// Child-private System arm with an explicit, earlier page-owned loader.
+    /// This is not reachable from raw or generated public arming until core
+    /// can require independent same-stream receipts for both programs.
+    pub(super) fn arm_debugger_system_target(
+        &mut self,
+        tab_id: u64,
+        document_generation: u64,
+        loader_program: PageHostDebuggerProgram,
+        safe_point: PageHostDebuggerSafePoint,
+    ) -> Result<(), PageHostReply> {
+        self.exact_debugger_safe_point(tab_id, document_generation, safe_point)?;
+        if safe_point.code_unit_ordinal == 0 {
+            return Err(invalid_debugger_state());
+        }
+        self.validate_system_pending_loader(
+            tab_id,
+            document_generation,
+            loader_program,
+            safe_point.program,
+        )?;
+        let document = self.documents.get_mut(&tab_id).expect("validated document");
+        let max = usize::try_from(PAGE_HOST_DEBUGGER_MAX_BREAKPOINTS_PER_REALM)
+            .expect("page-host debugger breakpoint cap fits usize");
+        if !document.debugger_breakpoints.contains(&safe_point)
+            && document.debugger_breakpoints.len() == max
+        {
+            return Err(resource_limit());
+        }
+        document.debugger_breakpoints.insert(safe_point);
+        let pending = document
+            .pending_debugger_executions
+            .iter_mut()
+            .find(|pending| pending.program == Some(safe_point.program))
+            .expect("validated pending System script");
+        pending.nested_safe_point = Some(safe_point);
+        pending.system_loader_program = Some(loader_program);
+        Ok(())
+    }
+
+    pub(super) fn arm_debugger_system_nested_breakpoint(
+        &mut self,
+        tab_id: u64,
+        document_generation: u64,
+        loader_program: PageHostDebuggerProgram,
+        safe_point: PageHostDebuggerSafePoint,
+    ) -> PageHostReply {
+        match self.arm_debugger_system_target(
+            tab_id,
+            document_generation,
+            loader_program,
+            safe_point,
+        ) {
+            Ok(()) => PageHostReply::DebuggerSystemNestedBreakpointArmed {
+                tab_id,
+                document_generation,
+                loader_program,
+                safe_point,
+            },
+            Err(reply) => reply,
+        }
     }
 
     pub(super) fn arm_debugger_nested_safe_point_breakpoint(
@@ -387,11 +526,8 @@ impl BlueJsChildHost {
         };
         if pending.nested_safe_point.is_some()
             || pending.linked_safe_point.is_some()
-            || attachment.entry.handle != entry_handle
-            || !attachment
-                .modules
-                .values()
-                .any(|module| module.handle == dependency_handle)
+            || attachment.entry_handle() != entry_handle
+            || !attachment.module_handles().contains(&dependency_handle)
         {
             return Err(invalid_debugger_state());
         }
@@ -415,7 +551,7 @@ impl BlueJsChildHost {
                 tab_id,
                 entry_handle,
                 dependency_handle,
-                attachment.modules.values().map(|module| module.handle),
+                attachment.module_handles(),
                 point,
             )
             .map_err(|_| invalid_request())?;
@@ -517,10 +653,10 @@ impl BlueJsChildHost {
         &self,
         frame: PageHostDebuggerLinkedFrame,
         max_scope_entries: u32,
-    ) -> PageHostReply {
+    ) -> BlueJsHostReply {
         let active = match self.exact_linked_runtime_frame(frame) {
             Ok(active) => active,
-            Err(reply) => return reply,
+            Err(reply) => return reply.into(),
         };
         let snapshot = match self.debugger_linked_stack_snapshot(
             frame.tab_id,
@@ -529,16 +665,13 @@ impl BlueJsChildHost {
             active,
             max_scope_entries,
         ) {
-            Ok(snapshot) => snapshot.to_wire(),
-            Err(reply) => return reply,
+            Ok(snapshot) => snapshot,
+            Err(reply) => return reply.into(),
         };
         if !snapshot.is_well_formed(frame) {
-            return invalid_debugger_state();
+            return invalid_debugger_state().into();
         }
-        PageHostReply::DebuggerLinkedStackSnapshot {
-            frame,
-            snapshot: Box::new(snapshot),
-        }
+        project_linked_reply(&snapshot, frame)
     }
 
     pub(super) fn debugger_linked_stack_spans_reply(
@@ -546,37 +679,43 @@ impl BlueJsChildHost {
         frame: PageHostDebuggerLinkedFrame,
         expected_stack: PageHostDebuggerLinkedStackSnapshot,
         sources: [PageHostDebuggerLinkedSource; 2],
-    ) -> PageHostReply {
+    ) -> BlueJsHostReply {
         if !expected_stack.is_well_formed(frame)
             || sources
                 .iter()
                 .any(|source| !source.metadata.is_well_formed())
         {
-            return invalid_request();
+            return invalid_request().into();
         }
         let active = match self.exact_linked_runtime_frame(frame) {
             Ok(active) => active,
-            Err(reply) => return reply,
+            Err(reply) => return reply.into(),
         };
         let spans = match self.debugger_linked_source_spans(
             frame.tab_id,
             frame.document_generation,
             frame.entry_program,
             active,
-            &ChildLinkedStackSnapshot::from_wire(&expected_stack),
+            &expected_stack,
             [
                 (sources[0].metadata, sources[0].source_id),
                 (sources[1].metadata, sources[1].source_id),
             ],
         ) {
             Ok(spans) => spans,
-            Err(reply) => return reply,
+            Err(reply) => return reply.into(),
         };
-        PageHostReply::DebuggerLinkedStackSpans {
-            frame,
-            snapshot: Box::new(expected_stack),
-            spans: Box::new(spans),
-        }
+        let snapshot = match self.debugger_linked_stack_snapshot(
+            frame.tab_id,
+            frame.document_generation,
+            frame.entry_program,
+            active,
+            expected_stack.max_scope_entries,
+        ) {
+            Ok(snapshot) => snapshot,
+            Err(reply) => return reply.into(),
+        };
+        project_linked_spans(&snapshot, frame, spans)
     }
 
     pub(super) fn request_debugger_linked_resume(
@@ -741,7 +880,7 @@ impl BlueJsChildHost {
         frame: Option<PageHostDebuggerFrame>,
         max_frames: u32,
         max_scope_entries: u32,
-    ) -> PageHostReply {
+    ) -> BlueJsHostReply {
         if max_frames == 0
             || max_frames > PAGE_HOST_DEBUGGER_MAX_STACK_FRAMES
             || max_frames > VM_DEBUGGER_MAX_STACK_FRAMES
@@ -751,11 +890,11 @@ impl BlueJsChildHost {
             || !program.is_well_formed()
             || frame.is_some_and(|frame| !frame.is_well_formed())
         {
-            return invalid_request();
+            return invalid_request().into();
         }
         let document = match self.exact_document(tab_id, document_generation) {
             Ok(document) => document,
-            Err(reply) => return reply,
+            Err(reply) => return reply.into(),
         };
         if !document.debugger_execution_control
             || document
@@ -764,13 +903,13 @@ impl BlueJsChildHost {
                 .and_then(|pending| pending.program)
                 != Some(program)
         {
-            return invalid_debugger_state();
+            return invalid_debugger_state().into();
         }
         let Some(record) = document.debugger_programs.get(&program.program_handle) else {
-            return invalid_debugger_state();
+            return invalid_debugger_state().into();
         };
         if record.program_generation != program.program_generation {
-            return invalid_debugger_state();
+            return invalid_debugger_state().into();
         }
         let runtime_frame = match (
             frame,
@@ -794,7 +933,7 @@ impl BlueJsChildHost {
             {
                 Some(active)
             }
-            _ => return invalid_debugger_state(),
+            _ => return invalid_debugger_state().into(),
         };
         let snapshot = match self.runtime.debugger_stack_snapshot(
             tab_id,
@@ -804,34 +943,122 @@ impl BlueJsChildHost {
             max_scope_entries,
         ) {
             Ok(snapshot) => snapshot,
-            Err(_) => return invalid_debugger_state(),
+            Err(_) => return invalid_debugger_state().into(),
         };
-        PageHostReply::DebuggerStackSnapshot {
-            tab_id,
-            document_generation,
-            program,
-            frame,
-            snapshot: PageHostDebuggerStackSnapshot {
-                frames: snapshot
-                    .frames
-                    .into_iter()
-                    .map(|frame| PageHostDebuggerStackFrame {
-                        code_unit_ordinal: frame.code_unit_ordinal,
-                        bytecode_offset: frame.bytecode_offset,
-                        scope_entries: frame
-                            .scope_entries
-                            .into_iter()
-                            .map(|entry| PageHostDebuggerScopeEntry {
-                                slot_ordinal: entry.slot_ordinal,
-                                scope_depth: entry.scope_depth,
-                            })
-                            .collect(),
-                        scope_truncated: frame.scope_truncated,
-                    })
-                    .collect(),
-                stack_truncated: snapshot.stack_truncated,
-            },
+        project_classic_stack(&snapshot, tab_id, document_generation, program, frame)
+    }
+
+    /// Re-maps the exact retained System execute path without passing through
+    /// the single-program classic stack or relabeling the foreign caller.
+    pub(super) fn debugger_system_stack_snapshot(
+        &self,
+        frame: PageHostDebuggerFrame,
+        loader_program: PageHostDebuggerProgram,
+        max_scope_entries: u32,
+    ) -> BlueJsHostReply {
+        if !frame.is_well_formed()
+            || !loader_program.is_well_formed()
+            || loader_program == frame.program
+            || !(1..=PAGE_HOST_DEBUGGER_MAX_SCOPE_ENTRIES).contains(&max_scope_entries)
+            || max_scope_entries > VM_DEBUGGER_MAX_SCOPE_ENTRIES
+        {
+            return invalid_request().into();
         }
+        let document = match self.exact_document(frame.tab_id, frame.document_generation) {
+            Ok(document) => document,
+            Err(reply) => return reply.into(),
+        };
+        if !document.debugger_execution_control
+            || !document
+                .pending_debugger_executions
+                .front()
+                .is_some_and(|pending| {
+                    pending.program == Some(frame.program)
+                        && pending.system_loader_program == Some(loader_program)
+                })
+        {
+            return invalid_debugger_state().into();
+        }
+        let Some(ChildDebuggerExecutionStatus::NestedPaused {
+            frame: active,
+            safe_point,
+        }) = document
+            .debugger_execution_states
+            .get(&frame.program)
+            .copied()
+        else {
+            return invalid_debugger_state().into();
+        };
+        if frame
+            != child_debugger_frame(
+                frame.tab_id,
+                frame.document_generation,
+                frame.program,
+                active,
+            )
+            || !frame.matches_safe_point(safe_point)
+        {
+            return invalid_debugger_state().into();
+        }
+        let runtime_handle = |program: PageHostDebuggerProgram| {
+            document
+                .debugger_programs
+                .get(&program.program_handle)
+                .filter(|record| record.program_generation == program.program_generation)
+                .map(|record| record.runtime_handle)
+                .ok_or_else(invalid_debugger_state)
+        };
+        let emitted_handle = match runtime_handle(frame.program) {
+            Ok(handle) if handle == active.program() => handle,
+            _ => return invalid_debugger_state().into(),
+        };
+        let loader_handle = match runtime_handle(loader_program) {
+            Ok(handle) => handle,
+            Err(reply) => return reply.into(),
+        };
+        let snapshot = match self.runtime.debugger_foreign_intermediate_stack_snapshot(
+            frame.tab_id,
+            active,
+            loader_handle,
+            3,
+            max_scope_entries,
+        ) {
+            Ok(snapshot) => snapshot,
+            Err(_) => return invalid_debugger_state().into(),
+        };
+        let [child, loader, root] = snapshot.frames.as_slice() else {
+            return invalid_debugger_state().into();
+        };
+        if snapshot.stack_truncated
+            || [
+                child.program_generation,
+                loader.program_generation,
+                root.program_generation,
+            ] != [
+                emitted_handle.generation().as_u64(),
+                loader_handle.generation().as_u64(),
+                emitted_handle.generation().as_u64(),
+            ]
+        {
+            return invalid_debugger_state().into();
+        }
+        let programs = [frame.program, loader_program, frame.program];
+        let points =
+            [child, loader, root].map(|source| (source.code_unit_ordinal, source.bytecode_offset));
+        let points = std::array::from_fn::<_, 3, _>(|index| PageHostDebuggerSafePoint {
+            program: programs[index],
+            code_unit_ordinal: points[index].0,
+            bytecode_offset: points[index].1,
+        });
+        if points[0] != safe_point
+            || points.iter().any(|point| {
+                self.exact_debugger_safe_point(frame.tab_id, frame.document_generation, *point)
+                    .is_err()
+            })
+        {
+            return invalid_debugger_state().into();
+        }
+        project_system_stack(&snapshot, frame, loader_program, max_scope_entries)
     }
 
     /// Re-maps only an exact retained dependency/entry stack. Every frame
@@ -843,7 +1070,7 @@ impl BlueJsChildHost {
         entry_program: PageHostDebuggerProgram,
         frame: BlueJsPageDebuggerLinkedFrame,
         max_scope_entries: u32,
-    ) -> Result<ChildLinkedStackSnapshot, PageHostReply> {
+    ) -> Result<blueice_bluejs::VmDebuggerInspection<ChildLinkedStackSnapshot>, PageHostReply> {
         if max_scope_entries == 0
             || max_scope_entries > PAGE_HOST_DEBUGGER_MAX_SCOPE_ENTRIES
             || max_scope_entries > VM_DEBUGGER_MAX_SCOPE_ENTRIES
@@ -918,36 +1145,7 @@ impl BlueJsChildHost {
         {
             return Err(invalid_debugger_state());
         }
-        Ok(ChildLinkedStackSnapshot {
-            frames: [
-                ChildLinkedStackFrame {
-                    safe_point: child_point,
-                    scope_entries: child
-                        .scope_entries
-                        .iter()
-                        .map(|entry| PageHostDebuggerScopeEntry {
-                            slot_ordinal: entry.slot_ordinal,
-                            scope_depth: entry.scope_depth,
-                        })
-                        .collect(),
-                    scope_truncated: child.scope_truncated,
-                },
-                ChildLinkedStackFrame {
-                    safe_point: root_point,
-                    scope_entries: root
-                        .scope_entries
-                        .iter()
-                        .map(|entry| PageHostDebuggerScopeEntry {
-                            slot_ordinal: entry.slot_ordinal,
-                            scope_depth: entry.scope_depth,
-                        })
-                        .collect(),
-                    scope_truncated: root.scope_truncated,
-                },
-            ],
-            stack_truncated: snapshot.stack_truncated,
-            max_scope_entries,
-        })
+        project_linked_stack(&snapshot, [child_point, root_point], max_scope_entries)
     }
 
     /// Maps a complete live linked stack through two independent retained
@@ -969,7 +1167,7 @@ impl BlueJsChildHost {
             frame,
             expected_stack.max_scope_entries,
         )?;
-        if current != *expected_stack {
+        if current.as_ref() != expected_stack {
             return Err(invalid_request());
         }
         let document = self.exact_document(tab_id, document_generation)?;

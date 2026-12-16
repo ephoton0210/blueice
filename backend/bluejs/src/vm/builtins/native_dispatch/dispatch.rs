@@ -129,22 +129,6 @@ impl Vm {
                 rejected,
             } => self.stream_reaction(stream, action, rejected, first.clone()),
             NativeFunction::TeePull { tee, branch } => self.tee_pull(tee, branch),
-            NativeFunction::AsyncIteratorCloseResult {
-                preserve_throw,
-                rejected,
-            } => {
-                if preserve_throw {
-                    Ok(Value::Undefined)
-                } else if rejected {
-                    Err(RuntimeError::Thrown(first.clone()))
-                } else if !matches!(first, Value::Object(_)) {
-                    Err(RuntimeError::TypeError(
-                        "async iterator return must return an object".into(),
-                    ))
-                } else {
-                    Ok(Value::Undefined)
-                }
-            }
             NativeFunction::StreamIteration {
                 request,
                 action,
@@ -192,6 +176,9 @@ impl Vm {
             NativeFunction::Host(index) => {
                 self.host_function_call(index, receiver, &args, construct)
             }
+            NativeFunction::HostAsync(index) => {
+                self.host_async_function_call(index, receiver, &args, construct)
+            }
             NativeFunction::HostObjectFactory(index) => {
                 self.host_object_factory_call(index, receiver, &args, construct)
             }
@@ -206,6 +193,21 @@ impl Vm {
             }
             NativeFunction::HostClickListenerRemove(index) => {
                 self.host_click_listener_call(index, receiver, &args, construct, false)
+            }
+            NativeFunction::HostTimer(function) => self.host_timer_call(function, &args, construct),
+            NativeFunction::HostAnimationFrame(function) => {
+                self.host_animation_frame_call(function, &args, construct)
+            }
+            NativeFunction::WindowAliasGet => self.window_alias_call(&receiver, None, construct),
+            NativeFunction::Console(function) => self.console_call(function, &args, construct),
+            NativeFunction::HostError(function) => {
+                self.host_error_call(function, &receiver, &args, construct)
+            }
+            NativeFunction::HostRejectionHandler(event, set) => {
+                self.host_rejection_handler(event, set, &receiver, &args, construct)
+            }
+            NativeFunction::WindowAliasSet(name) => {
+                self.window_alias_call(&receiver, Some((name, first.clone())), construct)
             }
             NativeFunction::HostNodeDispatch(index) => {
                 self.host_node_dispatch_call(index, &receiver, &args, construct)
@@ -1182,9 +1184,7 @@ impl Vm {
                 self.disposable_stack_disposed(&receiver, is_async)
             }
             NativeFunction::ShadowRealm => self.shadow_realm_constructor(construct),
-            NativeFunction::ShadowRealmEvaluate => {
-                self.shadow_realm_evaluate(receiver, first.clone())
-            }
+            NativeFunction::ShadowRealmEvaluate => self.shadow_realm_evaluate(receiver, first),
             NativeFunction::ShadowRealmImportValue => {
                 let second = native::argument(&args, 1);
                 self.shadow_realm_import_value(receiver, first.clone(), second.clone())
@@ -1399,12 +1399,13 @@ impl Vm {
                     return Err(RuntimeError::TypeError("apply requires a callable".into()));
                 }
                 let list = native::argument(&args, 1);
-                let values = if matches!(list, Value::Null | Value::Undefined) {
-                    Vec::new()
+                if matches!(list, Value::Null | Value::Undefined) {
+                    self.call_native(receiver, first.clone(), Vec::new(), false)
                 } else {
-                    self.array_like_values(list)?
-                };
-                self.call_native(receiver, first.clone(), values, false)
+                    self.with_array_like_values(list, |vm, values| {
+                        values.call_native(vm, receiver, first.clone(), false)
+                    })
+                }
             }
             NativeFunction::ReflectApply => {
                 if !self.is_callable(first)? {
@@ -1412,13 +1413,9 @@ impl Vm {
                         "Reflect.apply requires a callable target".into(),
                     ));
                 }
-                let values = self.array_like_values(native::argument(&args, 2))?;
-                self.call_native(
-                    first.clone(),
-                    native::argument(&args, 1).clone(),
-                    values,
-                    false,
-                )
+                self.with_array_like_values(native::argument(&args, 2), |vm, values| {
+                    values.call_native(vm, first.clone(), native::argument(&args, 1).clone(), false)
+                })
             }
             NativeFunction::ReflectConstruct => {
                 let new_target = if args.len() > 2 {
@@ -1431,8 +1428,9 @@ impl Vm {
                         "Reflect.construct requires constructors".into(),
                     ));
                 }
-                let values = self.array_like_values(native::argument(&args, 1))?;
-                self.call_with_target(first.clone(), Value::Undefined, values, true, new_target)
+                self.with_array_like_values(native::argument(&args, 1), |vm, values| {
+                    values.call(vm, first.clone(), Value::Undefined, true, new_target)
+                })
             }
             NativeFunction::FunctionToString => {
                 if !self.is_callable(&receiver)? {
@@ -1960,12 +1958,8 @@ impl Vm {
             ))),
             NativeFunction::SymbolFor => {
                 let key = self.coerce_string(first)?;
-                let symbol = self
-                    .symbol_registry
-                    .borrow_mut()
-                    .entry(key.clone())
-                    .or_insert_with(|| JsSymbol::new(Some(key)))
-                    .clone();
+                self.synchronize_scheduling_usage()?;
+                let symbol = self.symbol_registry.borrow_mut().symbol_for(key)?;
                 Ok(Value::Symbol(symbol))
             }
             NativeFunction::SymbolKeyFor => {
@@ -1977,8 +1971,7 @@ impl Vm {
                 Ok(self
                     .symbol_registry
                     .borrow()
-                    .iter()
-                    .find_map(|(key, candidate)| (candidate == symbol).then(|| key.clone()))
+                    .key_for(symbol)
                     .map_or(Value::Undefined, Value::String))
             }
             NativeFunction::Object => {
@@ -1994,7 +1987,7 @@ impl Vm {
                 if construct && self.new_target != object_constructor {
                     let prototype = self.constructor_prototype(self.object_prototype)?;
                     return Ok(Value::Object(
-                        self.with_roots(|heap| heap.alloc_object(Some(prototype)))?,
+                        self.with_roots_lazy(|heap| heap.alloc_object(Some(prototype)))?,
                     ));
                 }
                 if matches!(first, Value::Undefined | Value::Null) {
@@ -2002,7 +1995,7 @@ impl Vm {
                     // Object constructor owns this immutable prototype slot.
                     let proto = self.object_prototype;
                     return Ok(Value::Object(
-                        self.with_roots(|heap| heap.alloc_object(Some(proto)))?,
+                        self.with_roots_lazy(|heap| heap.alloc_object(Some(proto)))?,
                     ));
                 }
                 self.coerce_object(first).map(Value::Object)
@@ -2020,9 +2013,9 @@ impl Vm {
                     .base_iterator_prototype()
                     .expect("Iterator installation initialized its base prototype");
                 let prototype = self.constructor_prototype(iterator_prototype)?;
-                Ok(Value::Object(
-                    self.with_roots(|heap| heap.alloc_object(Some(prototype)))?,
-                ))
+                Ok(Value::Object(self.with_roots_lazy(|heap| {
+                    heap.alloc_object(Some(prototype))
+                })?))
             }
             NativeFunction::IteratorFrom => {
                 if construct {

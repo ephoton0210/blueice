@@ -68,6 +68,20 @@ pub(super) fn run_session_with_script_runtime<S: Read + Write + ReadTimeout>(
 
     let mut requests = requests;
     loop {
+        let timeout = page_script_runtime
+            .javascript_executor
+            .as_deref()
+            .and_then(|executor| executor.next_task_wake())
+            .map_or(POLL_INTERVAL, |deadline| {
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(POLL_INTERVAL)
+            })
+            .min(tabs.next_web_wake().unwrap_or(POLL_INTERVAL))
+            .max(Duration::from_millis(1));
+        // As during setup, a peer disconnect may make setsockopt fail;
+        // the following read owns clean-disconnect handling.
+        let _ = stream.set_read_timeout(Some(timeout));
         print_jobs.expire(tabs);
         pending_downloads.retain(|tab, pending| pending.is_current(tabs, &pending_nav_seq, *tab));
         pending_resubmissions.retain(|tab, pending| {
@@ -1589,6 +1603,31 @@ pub(super) fn run_session_with_script_runtime<S: Read + Write + ReadTimeout>(
                         }
                         None => write_unknown_tab_error(stream, request_id, target)?,
                     },
+                    ClientMessage::GetConsoleMessages => {
+                        if tabs.get(target).is_none() {
+                            write_unknown_tab_error(stream, request_id, target)?;
+                        } else {
+                            let result = page_script_runtime
+                                .javascript_executor
+                                .as_deref_mut()
+                                .ok_or_else(|| io::Error::other("Page console is unavailable"))
+                                .and_then(|executor| executor.drain_console(tabs, target));
+                            match result {
+                                Ok(messages) => blueice_ipc::write_server_message_with_ids(
+                                    stream,
+                                    reply_tab,
+                                    request_id,
+                                    &ServerMessage::ConsoleMessages(messages),
+                                )?,
+                                Err(_) => write_error(
+                                    stream,
+                                    reply_tab,
+                                    request_id,
+                                    "Page console is unavailable".into(),
+                                )?,
+                            }
+                        }
+                    }
                     ClientMessage::GetBlueJsScriptReports => match tabs.get(target) {
                         Some(_) => match page_script_runtime.javascript_executor.as_deref_mut() {
                             Some(executor) => blueice_ipc::write_server_message_with_ids(
@@ -2177,6 +2216,33 @@ pub(super) fn run_session_with_script_runtime<S: Read + Write + ReadTimeout>(
             )?;
         }
 
+        // Page scripts' timers, then any navigation they asked for.
+        let script_tabs: Vec<_> = tabs.ids().collect();
+        for tab in script_tabs {
+            let Some(page) = tabs.get_mut(tab) else {
+                continue;
+            };
+            page.tick_web();
+            if let Some(url) = page.take_web_navigation() {
+                begin_gated_navigation(
+                    tabs,
+                    stream,
+                    frame_dir,
+                    generation,
+                    Some(tab.as_u64()),
+                    None,
+                    tab,
+                    url,
+                    PendingKind::Navigate,
+                    &mut pending_nav_seq,
+                    &mut downloads_refresher,
+                    &completion_tx,
+                    gatekeeper_socket,
+                    extension_events,
+                )?;
+            }
+        }
+
         // Keep any open `about:downloads` tab current, off this thread.
         downloads_refresher.tick(tabs, &listing_tx, Instant::now());
         while let Ok(listing) = listing_rx.try_recv() {
@@ -2219,6 +2285,28 @@ pub(super) fn run_session_with_script_runtime<S: Read + Write + ReadTimeout>(
         // for the opaque location needed to arm it.
         if !synchronized_after_completion {
             synchronize_page_script_runtime(&mut page_script_runtime, tabs, requests.script)?;
+        }
+        if let Some(executor) = page_script_runtime.javascript_executor.as_deref_mut() {
+            executor.run_render_opportunities_serving_script(tabs, requests.script)?;
+        }
+        // Page script changes the document between client requests (timers,
+        // and later network completions). Publish that render pass now, with
+        // the next frame generation, so the human frame and a following
+        // representation read the same state.
+        let changed: Vec<_> = tabs.ids().collect();
+        for tab in changed {
+            if let Some(page) = tabs.get_mut(tab) {
+                if page.take_unpublished_script_change() {
+                    send_frame(
+                        page,
+                        stream,
+                        frame_dir,
+                        generation,
+                        Some(tab.as_u64()),
+                        None,
+                    )?;
+                }
+            }
         }
     }
 }

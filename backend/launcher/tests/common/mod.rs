@@ -25,28 +25,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Reads a live process's niceness through the platform's process listing.
-pub fn niceness(pid: u32) -> i32 {
-    let output = Command::new("ps")
-        .args(["-o", "ni=", "-p", &pid.to_string()])
-        .output()
-        .expect("ps is needed for this test");
-    String::from_utf8_lossy(&output.stdout)
-        .trim()
-        .parse()
-        .expect("a niceness")
-}
-
-pub fn assert_absolute_niceness(pid: u32, launcher_nice: i32, configured: i32) {
-    let actual = niceness(pid);
-    // The OS can deny an attempt to raise priority, leaving the child at
-    // its inherited niceness.
-    assert!(
-        actual == configured || (configured < launcher_nice && actual == launcher_nice),
-        "expected assistant niceness {configured}, got {actual} (launcher: {launcher_nice})"
-    );
-}
-
 pub fn unique_dir(label: &str) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);

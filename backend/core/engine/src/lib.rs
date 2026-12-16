@@ -17,15 +17,73 @@ pub mod compiler_service;
 pub mod credits;
 pub mod debugger;
 pub mod downloads_page;
+mod fonts;
 mod gatekeeper_client;
 pub mod gatekeeper_settings_page;
+mod images;
+mod linked_styles;
 mod navigation_request;
 mod object_urls;
 mod page;
 mod page_text;
 pub mod script;
+mod scripts_fetch;
 pub mod session;
 mod stylesheet;
+mod web;
+
+static WEB_SCRIPTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Turns page-script execution on for every page in this process. Off by
+/// default: running a site's own JavaScript is a reviewed decision of the
+/// embedder (`blueice-core --web-scripts`), not something a page can ask for.
+pub fn enable_web_scripts(enabled: bool) {
+    WEB_SCRIPTS.store(enabled, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub(crate) fn web_scripts_enabled() -> bool {
+    WEB_SCRIPTS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+static ASYNC_SCRIPTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Runs each page's scripts in the background: the session keeps painting and
+/// answering input from the document it has while a script turn runs, and takes
+/// the result when it is done. Off by default, as page scripts themselves are.
+pub fn enable_async_scripts(enabled: bool) {
+    ASYNC_SCRIPTS.store(enabled, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub(crate) fn async_scripts_enabled() -> bool {
+    ASYNC_SCRIPTS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+static SCRIPT_PROCESS: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+
+/// Runs each page's scripts in a process of its own: `exe` is started as
+/// `exe --page-scripts-child <socket>` (the core binary does this itself; see
+/// [`run_script_child`]). `None` goes back to a thread. A script that crashes, hangs
+/// or eats memory then costs the page its scripts, not the core.
+pub fn enable_script_process(exe: Option<std::path::PathBuf>) {
+    *SCRIPT_PROCESS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = exe;
+}
+
+pub(crate) fn script_process_exe() -> Option<std::path::PathBuf> {
+    SCRIPT_PROCESS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+/// The scripts' process: what `blueice-core --page-scripts-child <socket>` runs.
+/// Returns the exit status.
+#[doc(hidden)]
+#[cfg(unix)]
+pub fn run_script_child(socket: &std::path::Path) -> i32 {
+    web::process_child::run_script_child(socket)
+}
 mod tabs;
 mod translation;
 
@@ -60,6 +118,7 @@ pub fn render(html: &str, css: &str, viewport_width: f64) -> Frame {
         &styles,
         blueice_layout::Constraints {
             available_width: viewport_width,
+            viewport_height: viewport_width * 9.0 / 16.0,
         },
     );
     blueice_paint::paint(&fragment, &styles)

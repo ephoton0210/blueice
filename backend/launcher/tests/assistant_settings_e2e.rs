@@ -13,8 +13,6 @@
 //! by the test through a command directory; everything else is the real
 //! launcher, core, gatekeeper, and assistant.
 
-mod common;
-
 use blueice_assistant_settings::{AssistantSettings, BackendKind, LoopbackSettings};
 use blueice_ipc::{
     client_handshake, read_server_message, write_client_message, AiSnapshot, ClientMessage,
@@ -24,7 +22,6 @@ use blueice_launcher::control::{
     read_control_reply, write_control_request, ControlReply, ControlRequest,
 };
 use blueice_launcher::trusted_window::{TrustedWindowReply, TrustedWindowRequest};
-use common::{assert_absolute_niceness, niceness};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
@@ -145,6 +142,18 @@ fn settings_file(model_url: &str) -> SettingsFile {
     };
     blueice_assistant_settings::save(&path, &settings).unwrap();
     SettingsFile(path)
+}
+
+/// A live process's niceness, read the portable way.
+fn niceness(pid: u32) -> i32 {
+    let output = Command::new("ps")
+        .args(["-o", "ni=", "-p", &pid.to_string()])
+        .output()
+        .expect("ps is needed for this test");
+    String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .expect("a niceness")
 }
 
 fn page_url() -> String {
@@ -423,7 +432,7 @@ fn an_agents_proposal_takes_effect_only_after_the_person_approves_it_and_then_at
     let launcher_nice = niceness(stack.child.id());
 
     let before = use_the_assistant(&stack, &mut client, &url);
-    assert_absolute_niceness(before, launcher_nice, 10);
+    assert_eq!(niceness(before), launcher_nice + 10);
 
     // The rule-base blocks a request for higher priority; the person is never asked.
     match stack.control(&ControlRequest::ProposeAssistantSettings {
@@ -544,7 +553,7 @@ fn an_agents_proposal_takes_effect_only_after_the_person_approves_it_and_then_at
     );
     let after = use_the_assistant(&stack, &mut client, &url);
     assert_ne!(after, before);
-    assert_absolute_niceness(after, launcher_nice, 12);
+    assert_eq!(niceness(after), launcher_nice + 12);
 }
 
 #[test]
@@ -613,7 +622,7 @@ fn a_denied_proposal_changes_nothing_and_a_direct_edit_by_the_person_may_exceed_
     }
     let after = use_the_assistant(&stack, &mut client, &url);
     assert_ne!(after, before);
-    assert_absolute_niceness(after, launcher_nice, 0);
+    assert_eq!(niceness(after), launcher_nice);
 }
 
 #[test]

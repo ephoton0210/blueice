@@ -289,8 +289,9 @@ fn about_settings_shows_and_applies_the_running_gatekeepers_additive_policy() {
     use std::sync::Arc;
     use std::thread;
 
-    let socket =
-        blueice_ipc::local_socket::default_socket_dir().join(format!("gks-{}", std::process::id()));
+    let dir = blueice_ipc::local_socket::default_socket_dir();
+    blueice_ipc::local_socket::ensure_private_socket_dir(&dir).unwrap();
+    let socket = dir.join(format!("gks-{}", std::process::id()));
     let _ = std::fs::remove_file(&socket);
     let listener = UnixListener::bind(&socket).unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -941,12 +942,12 @@ fn dom_dump_includes_nodes_the_ai_snapshot_would_exclude() {
 fn script_appended_element_receives_author_style_before_rasterization() {
     let mut page = Page::new(320.0, 200.0);
     page.load_html_str(
-        "<style>span { display: block; width: 100px; height: 30px; background-color: red; }</style><div id='target'></div>",
+        "<style>body{margin:0} span { display: block; width: 100px; height: 30px; background-color: red; }</style><div id='target'></div>",
         None,
     );
     let mut static_page = Page::new(320.0, 200.0);
     static_page.load_html_str(
-        "<style>span { display: block; width: 100px; height: 30px; background-color: red; }</style><div id='target'><span></span></div>",
+        "<style>body{margin:0} span { display: block; width: 100px; height: 30px; background-color: red; }</style><div id='target'><span></span></div>",
         None,
     );
     assert_eq!(
@@ -1098,7 +1099,10 @@ fn scroll_clamps_to_the_content_range() {
 #[test]
 fn click_on_a_link_returns_its_href() {
     let mut page = Page::new(320.0, 200.0);
-    page.load_html_str(r#"<a href="https://example.com/next">click me</a>"#, None);
+    page.load_html_str(
+        r#"<style>body{margin:0}</style><a href="https://example.com/next">click me</a>"#,
+        None,
+    );
     // the link is the only content, at the top-left of the page
     assert_eq!(
         page.click(2.0, 2.0),
@@ -1109,7 +1113,10 @@ fn click_on_a_link_returns_its_href() {
 #[test]
 fn click_on_nested_content_inside_a_link_still_finds_the_href() {
     let mut page = Page::new(320.0, 200.0);
-    page.load_html_str(r#"<a href="/x"><b>bold link text</b></a>"#, None);
+    page.load_html_str(
+        r#"<style>body{margin:0}</style><a href="/x"><b>bold link text</b></a>"#,
+        None,
+    );
     assert_eq!(page.click(2.0, 2.0), Some("/x".to_string()));
 }
 
@@ -1117,7 +1124,7 @@ fn click_on_nested_content_inside_a_link_still_finds_the_href() {
 fn clicking_a_relative_link_resolves_it_against_the_current_page_url() {
     let mut page = Page::new(320.0, 200.0);
     page.load_html_str(
-        r#"<a href="../next?q=blue#section">next</a>"#,
+        r#"<style>body{margin:0}</style><a href="../next?q=blue#section">next</a>"#,
         Some("https://example.com/guide/start/index.html?old=query".to_string()),
     );
 
@@ -1172,7 +1179,7 @@ fn render_visible_crops_to_the_viewport_size() {
 fn render_visible_shows_content_at_the_current_scroll_offset() {
     let mut page = Page::new(20.0, 10.0);
     page.load_html_str(
-        "<div style=\"height: 10px; background-color: red;\"></div><div style=\"height: 10px; background-color: blue;\"></div>",
+        "<style>body{margin:0}</style><div style=\"height: 10px; background-color: red;\"></div><div style=\"height: 10px; background-color: blue;\"></div>",
         None,
     );
     let top = page.render_visible();
@@ -1323,4 +1330,323 @@ fn refreshing_to_shorter_content_clamps_the_scroll_to_what_still_exists() {
     assert!(before > 100.0);
     page.refresh_html("<p>just one line</p>");
     assert_eq!(page.scroll_y(), 0.0, "nothing left to scroll to");
+}
+
+#[test]
+fn script_dom_mutation_leaves_an_unpublished_frame_until_taken() {
+    let mut page = Page::new(300.0, 100.0);
+    page.load_html_str("<p id='t'>one</p><div id='box'></div>", None);
+    assert!(!page.take_unpublished_script_change());
+    let target = page.script_get_element_by_id("t").unwrap();
+    let handle = page.script_handle_for_node(target);
+    page.script_set_text_content(handle, "two".into()).unwrap();
+    assert!(page.take_unpublished_script_change());
+    assert!(
+        !page.take_unpublished_script_change(),
+        "a published change is reported once"
+    );
+
+    let parent = page.script_get_element_by_id("box").unwrap();
+    let parent = page.script_handle_for_node(parent);
+    let child = page.script_create_element("span".to_string()).unwrap();
+    let child = page.script_handle_for_node(child);
+    page.script_append_child(parent, child).unwrap();
+    assert!(page.take_unpublished_script_change());
+}
+
+#[test]
+fn a_refused_script_mutation_does_not_claim_a_new_frame() {
+    let mut page = Page::new(300.0, 100.0);
+    page.load_html_str("<p id='t'>one</p>", None);
+    assert!(page.script_set_text_content(999_999, "x".into()).is_err());
+    assert!(!page.take_unpublished_script_change());
+}
+
+#[test]
+fn publishing_a_frame_clears_the_unpublished_script_change() {
+    let mut page = Page::new(300.0, 100.0);
+    page.load_html_str("<p id='t'>one</p>", None);
+    let target = page.script_get_element_by_id("t").unwrap();
+    let handle = page.script_handle_for_node(target);
+    page.script_set_text_content(handle, "two".into()).unwrap();
+    page.advance_frame_generation();
+    assert!(
+        !page.take_unpublished_script_change(),
+        "the frame just published already shows the change"
+    );
+}
+
+/// The width of the first element with `id` in `html`, laid out in an 800 px page.
+#[cfg(test)]
+fn width_of_id(html: &str, id: &str) -> f64 {
+    let mut page = Page::new(800.0, 600.0);
+    page.load_html_str(html, Some("https://example.test/".into()));
+    let node = {
+        let mut found = None;
+        let mut stack = vec![page.doc.root()];
+        while let Some(n) = stack.pop() {
+            if let blueice_dom::NodeData::Element { attributes, .. } = page.doc.data(n) {
+                if attributes.iter().any(|(k, v)| k == "id" && v == id) {
+                    found = Some(n);
+                    break;
+                }
+            }
+            stack.extend(page.doc.children(n));
+        }
+        found.unwrap_or_else(|| panic!("no element with id {id}"))
+    };
+    find_fragment_bounds(page.fragment(), node, 0.0, 0.0)
+        .unwrap_or_else(|| panic!("element {id} has no box"))
+        .width
+}
+
+#[test]
+fn a_utility_css_button_is_as_wide_as_its_label_and_padding() {
+    // Tailwind v4's own rules for a right-aligned header button: logical padding from
+    // `calc(var(--spacing) * 3)`, a gap, a background layer pinned over it with `inset`, and a
+    // pill radius of `calc(infinity * 1px)`.
+    let html = "<style>\
+        :root{--spacing:.25rem;--radius-xl:.75rem;--radius-full:calc(infinity * 1px)}\
+        .px-3{padding-inline:calc(var(--spacing) * 3)}\
+        .py-1\\.5{padding-block:calc(var(--spacing) * 1.5)}\
+        .gap-2{gap:calc(var(--spacing) * 2)}\
+        .shrink-0{flex-shrink:0}.hidden{display:none}.relative{position:relative}\
+        .rounded-xl{border-radius:var(--radius-xl)}\
+        @media (min-width:48rem){.md\\:flex{display:flex}.md\\:rounded-full{border-radius:var(--radius-full)}}\
+        .before\\:absolute::before{position:absolute;content:''}\
+        .before\\:-inset-\\[1px\\]::before{inset:calc(1px * -1)}\
+        .flex{display:flex}.justify-end{justify-content:flex-end}.items-center{align-items:center}\
+        </style>\
+        <div class='flex items-center justify-end gap-2' style='width:700px'>\
+          <a id=b class='relative shrink-0 gap-2 rounded-xl md:rounded-full px-3 py-1.5 hidden md:flex \
+                       before:absolute before:-inset-[1px]'>Login</a></div>";
+    let width = width_of_id(html, "b");
+    // The label's width plus 12 px of padding on each side.
+    assert!(
+        (30.0..90.0).contains(&width),
+        "the button is {width} px wide; its label is a few dozen"
+    );
+}
+
+/// Developer tool, not a test: loads a page and its style sheets saved by `BI_SAVE`
+/// (`BI_SAVED_DIR`), measures the box with id `BI_ID`, and then removes each of its classes
+/// in turn to show which ones decide its width.
+///
+/// `BI_SAVED_DIR=/tmp/saved BI_ID=nav-login-button cargo test -p blueice-engine --release
+/// --lib bisect_a_saved_pages_width -- --ignored --nocapture`
+#[test]
+#[ignore = "needs a page saved with BI_SAVE; run by hand"]
+fn bisect_a_saved_pages_width() {
+    let Ok(dir) = std::env::var("BI_SAVED_DIR") else {
+        return;
+    };
+    let id = std::env::var("BI_ID").unwrap_or_else(|_| "nav-login-button".into());
+    let html = std::fs::read_to_string(format!("{dir}/page.html")).expect("page.html");
+    let mut sheets: Vec<(usize, String, String)> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| {
+            let name = e.ok()?.file_name().into_string().ok()?;
+            let n: usize = name
+                .strip_prefix("sheet")?
+                .strip_suffix(".css")?
+                .parse()
+                .ok()?;
+            let text = std::fs::read_to_string(format!("{dir}/{name}")).ok()?;
+            let (first, rest) = text.split_once('\n')?;
+            let href = first
+                .trim_start_matches("/* ")
+                .trim_end_matches(" */")
+                .to_string();
+            Some((n, href, rest.to_string()))
+        })
+        .collect();
+    sheets.sort();
+    let measure = |html: &str| -> f64 {
+        let mut page = Page::new(1280.0, 900.0);
+        page.pending_linked_styles = sheets
+            .iter()
+            .map(|(_, h, c)| (h.clone(), c.clone()))
+            .collect();
+        page.load_html_str(html, Some("https://www.cloudflare.com/".into()));
+        let mut found = None;
+        let mut stack = vec![page.doc.root()];
+        while let Some(n) = stack.pop() {
+            if let blueice_dom::NodeData::Element { attributes, .. } = page.doc.data(n) {
+                if attributes.iter().any(|(k, v)| k == "id" && *v == id) {
+                    found = Some(n);
+                    break;
+                }
+            }
+            stack.extend(page.doc.children(n));
+        }
+        found
+            .and_then(|n| find_fragment_bounds(page.fragment(), n, 0.0, 0.0))
+            .map_or(f64::NAN, |b| b.width)
+    };
+    let tag_start = html.find(&format!("id=\"{id}\"")).expect("the element");
+    let open = html[..tag_start].rfind('<').unwrap();
+    let close = tag_start + html[tag_start..].find('>').unwrap();
+    let tag = &html[open..=close];
+    let class_at = tag.find("class=\"").expect("a class attribute") + 7;
+    let class_end = class_at + tag[class_at..].find('"').unwrap();
+    let classes: Vec<&str> = tag[class_at..class_end].split_whitespace().collect();
+    let base = measure(&html);
+    eprintln!("BISECT {id}: {} classes, width {base}", classes.len());
+    for (i, class) in classes.iter().enumerate() {
+        let kept: Vec<&str> = classes
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .map(|(_, c)| *c)
+            .collect();
+        let new_tag = format!(
+            "{}{}{}",
+            &tag[..class_at],
+            kept.join(" "),
+            &tag[class_end..]
+        );
+        let variant = html.replacen(tag, &new_tag, 1);
+        let width = measure(&variant);
+        if (width - base).abs() > 1.0 {
+            eprintln!("BISECT without `{class}`: width {width}");
+        }
+    }
+}
+
+#[test]
+fn the_root_background_paints_the_whole_viewport_not_only_the_content() {
+    let at = |html: &str| {
+        let mut page = Page::new(320.0, 200.0);
+        page.load_html_str(html, None);
+        let pixels = page.render_visible();
+        (
+            pixels.get_pixel(5, 5),
+            pixels.get_pixel(160, 195),
+            pixels.get_pixel(315, 100),
+        )
+    };
+    let red = [255, 0, 0, 255];
+    // short content on a root background: the rest of the window carries it too
+    let (top, bottom, right) = at("<style>html{background:red}</style><p>short</p>");
+    assert_eq!((top, bottom, right), (red, red, red));
+    // a body background with no root one propagates to the canvas, margins included
+    let (top, bottom, right) = at("<style>body{background:red}</style><p>short</p>");
+    assert_eq!((top, bottom, right), (red, red, red));
+    // no background anywhere leaves the default
+    let (_, bottom, _) = at("<p>short</p>");
+    assert_eq!(bottom, [255, 255, 255, 255]);
+}
+
+#[test]
+fn an_inline_elements_bounds_cover_all_its_words_and_lines() {
+    use crate::page::find_fragment_bounds;
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html_str(
+        "<style>body{margin:0} p{margin:0;width:150px}</style>\
+         <p><a id=one href=#>Learn more here</a></p>\
+         <p><a id=wrapped href=#>alpha beta gamma delta epsilon zeta eta theta</a></p>",
+        None,
+    );
+    let bounds = |id: &str| {
+        let node = page.script_get_element_by_id(id).unwrap();
+        find_fragment_bounds(page.fragment(), node, 0.0, 0.0).unwrap()
+    };
+    // all three words of a one-line link, not just the first
+    let one = bounds("one");
+    let word = blueice_font::measure_text_width("Learn", 16.0, false, false);
+    assert!(one.width > word * 2.0, "{one:?}");
+    let whole = blueice_font::measure_text_width("Learn more here", 16.0, false, false);
+    assert!((one.width - whole).abs() < 1.0, "{} vs {whole}", one.width);
+    // a link that wraps spans every line it is on
+    let wrapped = bounds("wrapped");
+    assert!(wrapped.height > 30.0, "{wrapped:?}");
+    assert!(wrapped.width > 100.0, "{wrapped:?}");
+}
+
+/// The rectangles a page paints in `rgb`.
+fn rects_of_color(page: &mut Page, rgb: (u8, u8, u8)) -> Vec<blueice_paint::Rect> {
+    page.render()
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            PaintCommand::Rect {
+                rect,
+                color: blueice_css::Color::Rgba(r, g, b, _),
+            } if (*r, *g, *b) == rgb => Some(*rect),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn container_query_units_and_rules_follow_the_containers_laid_out_size() {
+    let mut page = Page::new(1000.0, 600.0);
+    page.load_html_str(
+        r#"<style>
+            #c { container-type: inline-size; width: 400px; }
+            #t { width: 50cqw; height: 10px; background: #00ff00; }
+            @container (min-width: 300px) { #t { background: #ff0000; } }
+        </style><div id="c"><div id="t"></div></div>"#,
+        Some("about:blank".to_string()),
+    );
+    let red = rects_of_color(&mut page, (255, 0, 0));
+    assert_eq!(
+        red.len(),
+        1,
+        "the container query matched once its width was known"
+    );
+    assert_eq!(red[0].width, 200.0, "50cqw of a 400px container");
+    assert!(rects_of_color(&mut page, (0, 255, 0)).is_empty());
+}
+
+#[test]
+fn a_container_query_that_fails_leaves_the_base_rule() {
+    let mut page = Page::new(1000.0, 600.0);
+    page.load_html_str(
+        r#"<style>
+            #c { container-type: inline-size; width: 200px; }
+            #t { width: 100cqw; height: 10px; background: #00ff00; }
+            @container (min-width: 300px) { #t { background: #ff0000; } }
+        </style><div id="c"><div id="t"></div></div>"#,
+        Some("about:blank".to_string()),
+    );
+    let green = rects_of_color(&mut page, (0, 255, 0));
+    assert_eq!(green.len(), 1);
+    assert_eq!(green[0].width, 200.0);
+    assert!(rects_of_color(&mut page, (255, 0, 0)).is_empty());
+}
+
+#[test]
+fn a_container_sized_by_its_own_query_result_settles() {
+    // The container's width comes from a percentage of the viewport; a query on it widens a
+    // child and the page lays out again until nothing changes.
+    let mut page = Page::new(1000.0, 600.0);
+    page.load_html_str(
+        r#"<style>
+            #c { container-type: inline-size; width: 50%; }
+            #t { height: 10px; width: 10px; background: #00ff00; }
+            @container (min-width: 400px) { #t { width: 25cqw; background: #ff0000; } }
+        </style><div id="c"><div id="t"></div></div>"#,
+        Some("about:blank".to_string()),
+    );
+    let red = rects_of_color(&mut page, (255, 0, 0));
+    assert_eq!(red.len(), 1);
+    assert_eq!(
+        red[0].width, 123.0,
+        "25cqw of 492px (50% of 984px, inside the body margins)"
+    );
+}
+
+#[test]
+fn a_size_container_gives_height_units_a_height_to_resolve_against() {
+    let mut page = Page::new(1000.0, 600.0);
+    page.load_html_str(
+        r#"<style>
+            #c { container-type: size; width: 400px; height: 300px; }
+            #t { width: 10cqh; height: 10px; background: #ff0000; }
+        </style><div id="c"><div id="t"></div></div>"#,
+        Some("about:blank".to_string()),
+    );
+    let red = rects_of_color(&mut page, (255, 0, 0));
+    assert_eq!(red[0].width, 30.0);
 }

@@ -15,6 +15,14 @@
 
 use super::*;
 
+#[cfg(any(test, coverage))]
+#[path = "../../../tests/fixtures/disposal_map_storage.rs"]
+mod map_storage_tests;
+
+#[cfg(any(test, coverage))]
+#[path = "../../../tests/fixtures/disposal_ownership.rs"]
+mod ownership_tests;
+
 impl Vm {
     /// `GetDisposeMethod ( V, hint )`. `V` must already be known to be an
     /// Object; callers that also need to handle nullish `V` do so in
@@ -89,14 +97,19 @@ impl Vm {
     /// Adds the resource obtained from the value's disposal method.
     pub(in super::super) fn add_disposable_resource(
         &mut self,
-        capability: &mut Vec<DisposableResource>,
+        capability: &mut ResourceRecords,
         value: Value,
         hint: DisposeHint,
     ) -> Result<(), RuntimeError> {
-        if let Some(resource) = self.create_disposable_resource(value, hint)? {
-            capability.push(resource);
-        }
-        Ok(())
+        let base = self.stack.len();
+        self.root_resources(capability);
+        let result = self
+            .create_disposable_resource(value, hint)
+            .and_then(|resource| {
+                resource.map_or(Ok(()), |resource| capability.try_push(self, resource))
+            });
+        self.stack.truncate(base);
+        result
     }
 
     /// `Dispose ( V, hint, method )` folded into one call.
@@ -123,7 +136,7 @@ impl Vm {
     /// `Vm::async_dispose_helper`.
     pub(in super::super) fn dispose_resources_sync(
         &mut self,
-        resources: Vec<DisposableResource>,
+        resources: ResourceRecords,
         prior: Option<RuntimeError>,
     ) -> Result<(), RuntimeError> {
         // The resources were drained out of a rooted table (`self.disposables`
@@ -142,16 +155,31 @@ impl Vm {
 
     fn dispose_resources_rooted(
         &mut self,
-        mut resources: Vec<DisposableResource>,
+        mut resources: ResourceRecords,
         prior: Option<RuntimeError>,
     ) -> Result<(), RuntimeError> {
         let mut completion = prior;
+        let mut completion_charge = self.charge_execution_payload(
+            completion
+                .as_ref()
+                .map_or(0, host_scheduling::runtime_error_payload_bytes),
+        );
+        let mut origin = self.take_pending_throw_origin();
+        let mut origin_charge = self.charge_diagnostic_payload(origin.payload_bytes());
         while let Some(resource) = resources.pop() {
+            let _resource_charge = self.charge_execution_payload(
+                interpreter_records::InterpreterRecord::payload_bytes(&resource),
+            );
+            let epoch = self.throw_epoch;
             if let Err(new_error) = self.dispose_one(&resource) {
                 if !new_error.is_catchable() {
                     return Err(new_error);
                 }
+                origin = self.caught_rejection_origin(epoch);
+                origin_charge.set_bytes(origin.payload_bytes());
+                self.synchronize_scheduling_usage()?;
                 self.root_error(&new_error);
+                drop(completion_charge);
                 completion = Some(match completion {
                     Some(prior_error) if prior_error.is_catchable() => {
                         let error_value = self.error_value(new_error)?;
@@ -165,24 +193,88 @@ impl Vm {
                     }
                     _ => new_error,
                 });
+                completion_charge = self.charge_execution_payload(
+                    completion
+                        .as_ref()
+                        .map_or(0, host_scheduling::runtime_error_payload_bytes),
+                );
             }
         }
-        completion.map_or(Ok(()), Err)
+        if let Some(error) = completion {
+            self.publish_rejection_origin(origin);
+            Err(error)
+        } else {
+            self.restore_pending_throw_origin(origin);
+            Ok(())
+        }
+    }
+
+    /// Fold a caught disposer failure into the enclosing finalizer's rooted
+    /// pending completion. Neither the value nor its origin passes through a
+    /// generated JavaScript throw or an observable diagnostic property.
+    pub(in super::super) fn update_disposal_completion(
+        &mut self,
+        handlers: &mut [HandlerFrame],
+        parent: usize,
+    ) -> Result<(), RuntimeError> {
+        let position = handlers
+            .iter()
+            .rposition(|frame| frame.metadata == parent)
+            .expect("the disposal catch has an enclosing finalizer");
+        assert!(handlers[position].state == HandlerState::Finally);
+        let pending = handlers[position].pending;
+        let prior = pending.map(|index| self.pending_completions[index].clone());
+        let base = self.stack.len();
+        let caught = self
+            .stack
+            .last()
+            .expect("a disposal catch receives its error")
+            .clone();
+        let value = (|| {
+            if let Some(Completion::Throw(error)) = prior {
+                let suppressed = self.error_value(error)?;
+                self.stack.push(suppressed.clone());
+                self.make_suppressed_error(caught, suppressed)
+            } else {
+                Ok(caught)
+            }
+        })();
+        self.stack.truncate(base - 1);
+        let value = value?;
+        let pending = match pending {
+            Some(index) => {
+                self.pending_completions[index] = Completion::Throw(RuntimeError::Thrown(value));
+                index
+            }
+            None => {
+                let index = self.pending_completions.len();
+                self.pending_completions
+                    .push(Completion::Throw(RuntimeError::Thrown(value)));
+                index
+            }
+        };
+        let origin = std::mem::take(
+            &mut handlers
+                .last_mut()
+                .expect("the catch remains active")
+                .pending_origin,
+        );
+        handlers[position].pending = Some(pending);
+        handlers[position].pending_origin = origin;
+        Ok(())
     }
 
     /// Pushes every heap value held by `resources` onto the VM stack so a
     /// collection cannot reclaim it. The caller truncates the stack to the
     /// length it recorded before calling.
     fn root_resources(&mut self, resources: &[DisposableResource]) {
-        for resource in resources {
-            self.stack.push(resource.receiver.clone());
-            if let Some(argument) = &resource.argument {
-                self.stack.push(argument.clone());
-            }
-            if let Some(method) = &resource.method {
-                self.stack.push(method.clone());
-            }
-        }
+        self.stack.extend(
+            resources
+                .iter()
+                .flat_map(DisposableResource::values)
+                .filter_map(Value::object_id)
+                .map(Value::Object),
+        );
     }
 
     /// Roots the JS value carried by a thrown error (native errors that have
@@ -193,54 +285,33 @@ impl Vm {
         }
     }
 
-    /// Converts a drained resource list plus any prior pending error into
-    /// the plain JS value `[hasError, pendingError, entries]` that
-    /// `Compiler::compile_async_dispose_finally`'s synthesized `while`/
-    /// `try`/`catch` loop destructures and iterates. `entries` is a real
-    /// Array of `[receiver, method, hasArgument, argument, isAsync,
-    /// syncFallback]` records, one per resource, in declaration order (the loop walks it
-    /// back to front, i.e. reverse declaration order).
-    pub(in super::super) fn build_async_dispose_state(
+    /// Drain only resource entries. The enclosing finalizer retains its
+    /// original completion and native origin across every Await.
+    pub(in super::super) fn build_async_dispose_entries(
         &mut self,
-        resources: Vec<DisposableResource>,
+        resources: ResourceRecords,
         prior: Option<RuntimeError>,
     ) -> Result<Value, RuntimeError> {
-        // The drained resources are reachable only from this frame; root
-        // them before `error_value` (which may allocate) and before any
-        // entry array is built.
-        let base = self.stack.len();
-        self.root_resources(&resources);
-        let result = (|| {
-            let (has_error, pending_error) = match prior {
-                None => (false, Value::Undefined),
-                Some(error) => {
-                    if !error.is_catchable() {
-                        return Err(error);
-                    }
-                    (true, self.error_value(error)?)
-                }
-            };
-            self.stack.push(pending_error.clone());
-            let entries = self.entries_array_from_resources(resources)?;
-            self.stack.push(entries.clone());
-            self.array_from(vec![Value::Bool(has_error), pending_error, entries])
-        })();
-        self.stack.truncate(base);
-        result
+        if let Some(error) = prior {
+            if !error.is_catchable() {
+                return Err(error);
+            }
+        }
+        self.entries_array_from_resources(resources)
     }
 
-    /// The `entries` half of `build_async_dispose_state`'s return value:
+    /// Resource entries for the compiler's awaited disposal loop:
     /// a real Array of `[receiver, method, hasArgument, argument, isAsync,
     /// syncFallback]` records, one per resource, in declaration order.
     fn entries_array_from_resources(
         &mut self,
-        resources: Vec<DisposableResource>,
+        mut resources: ResourceRecords,
     ) -> Result<Value, RuntimeError> {
         let base = self.stack.len();
         self.root_resources(&resources);
         let result = (|| {
-            let mut entry_values = Vec::with_capacity(resources.len());
-            for resource in resources {
+            let mut entry_values = self.owned_records(Vec::new());
+            while let Some(resource) = resources.pop() {
                 let entry = self.array_from(vec![
                     resource.receiver,
                     resource.method.unwrap_or(Value::Undefined),
@@ -253,9 +324,11 @@ impl Vm {
                 // building the rest: each is otherwise held only by this
                 // Rust-local `Vec`, which the GC cannot see.
                 self.stack.push(entry.clone());
-                entry_values.push(entry);
+                entry_values.try_push(self, entry)?;
             }
-            self.array_from(entry_values)
+            let mut entries = entry_values.into_vec();
+            entries.reverse();
+            self.array_from(entries)
         })();
         self.stack.truncate(base);
         result
@@ -264,8 +337,9 @@ impl Vm {
     /// Lazily compiles (once) and caches an internal async function
     /// implementing the exact same `Await`-interleaved disposal loop as
     /// `Compiler::compile_async_dispose_finally`'s synthesized bytecode --
-    /// `(hasError, pendingError, entries) => { ...loop...; if (hasError)
-    /// throw pendingError; }` -- reused by `AsyncDisposableStack.prototype.disposeAsync`.
+    /// `(entries) => { ...loop...; }` -- reused by
+    /// `AsyncDisposableStack.prototype.disposeAsync`. Its enclosing native
+    /// completion retains error values and origins through each Await.
     /// A *native* method cannot itself contain a bytecode `Await`, so
     /// calling this real (compiled, not hand-emitted) async function is how
     /// `disposeAsync` gets a real per-resource `Await` -- a dispose method's
@@ -276,40 +350,8 @@ impl Vm {
         if let Some(helper) = &self.async_dispose_helper {
             return Ok(helper.clone());
         }
-        const SOURCE: &str = r#"(async function (hasError, pendingError, entries) {
-            let i = entries.length;
-            while (i > 0) {
-                i = i - 1;
-                let entry = entries[i];
-                try {
-                    if (entry[1] !== undefined) {
-                        let result = entry[2] ? entry[1].call(entry[0], entry[3]) : entry[1].call(entry[0]);
-                        if (entry[4]) { await (entry[5] ? undefined : result); }
-                    } else if (entry[4]) {
-                        await undefined;
-                    }
-                } catch (e) {
-                    if (hasError) {
-                        pendingError = new SuppressedError(e, pendingError);
-                    } else {
-                        pendingError = e;
-                        hasError = true;
-                    }
-                }
-            }
-            if (hasError) throw pendingError;
-        })"#;
-        let program = crate::parse(SOURCE)
-            .expect("the fixed asynchronous disposal helper is valid JavaScript");
-        let code = crate::compiler::compile_eval(
-            &program,
-            &[],
-            &[],
-            &[],
-            crate::compiler::EvalContext::default(),
-            crate::compiler::CompileLimits::default(),
-        )
-        .expect("the fixed asynchronous disposal helper fits the default compile limits");
+        let code = crate::compiler::compile_async_dispose_helper()
+            .expect("the fixed asynchronous disposal helper fits the default compile limits");
         let helper = self.execute_eval(&code, Vec::new(), !code.strict)?;
         self.async_dispose_helper = Some(helper.clone());
         Ok(helper)
@@ -475,14 +517,7 @@ impl Vm {
         }
         let default = self.disposable_stack_prototype(is_async)?;
         let prototype = self.constructor_prototype(default)?;
-        let id = self.with_roots(|heap| heap.alloc_object(Some(prototype)))?;
-        if is_async {
-            self.async_disposable_stacks
-                .insert(id, DisposeCapabilityState::default());
-        } else {
-            self.disposable_stacks
-                .insert(id, DisposeCapabilityState::default());
-        }
+        let id = self.allocate_disposal_capability(prototype, is_async, None)?;
         Ok(Value::Object(id))
     }
 
@@ -510,13 +545,7 @@ impl Vm {
         };
         let resource = self.create_disposable_resource(value.clone(), hint)?;
         if let Some(resource) = resource {
-            let state = if is_async {
-                self.async_disposable_stacks.get_mut(&id)
-            } else {
-                self.disposable_stacks.get_mut(&id)
-            }
-            .expect("presence checked above");
-            state.resources.push(resource);
+            self.append_disposal_resource(id, resource, is_async)?;
         }
         Ok(value)
     }
@@ -549,19 +578,17 @@ impl Vm {
         } else {
             DisposeHint::Sync
         };
-        let state = if is_async {
-            self.async_disposable_stacks.get_mut(&id)
-        } else {
-            self.disposable_stacks.get_mut(&id)
-        }
-        .expect("presence checked above");
-        state.resources.push(DisposableResource {
-            receiver: Value::Undefined,
-            argument: Some(value.clone()),
-            method: Some(on_dispose),
-            hint,
-            sync_fallback: false,
-        });
+        self.append_disposal_resource(
+            id,
+            DisposableResource {
+                receiver: Value::Undefined,
+                argument: Some(value.clone()),
+                method: Some(on_dispose),
+                hint,
+                sync_fallback: false,
+            },
+            is_async,
+        )?;
         Ok(value)
     }
 
@@ -592,19 +619,17 @@ impl Vm {
         } else {
             DisposeHint::Sync
         };
-        let state = if is_async {
-            self.async_disposable_stacks.get_mut(&id)
-        } else {
-            self.disposable_stacks.get_mut(&id)
-        }
-        .expect("presence checked above");
-        state.resources.push(DisposableResource {
-            receiver: Value::Undefined,
-            argument: None,
-            method: Some(on_dispose),
-            hint,
-            sync_fallback: false,
-        });
+        self.append_disposal_resource(
+            id,
+            DisposableResource {
+                receiver: Value::Undefined,
+                argument: None,
+                method: Some(on_dispose),
+                hint,
+                sync_fallback: false,
+            },
+            is_async,
+        )?;
         Ok(Value::Undefined)
     }
 
@@ -631,35 +656,7 @@ impl Vm {
         let prototype = self
             .disposable_stack_prototype(is_async)
             .expect("a branded stack was produced with its initialized intrinsic prototype");
-        let new_id = self.with_roots(|heap| heap.alloc_object(Some(prototype)))?;
-        let moved = if is_async {
-            let mut state = self
-                .async_disposable_stacks
-                .remove(&id)
-                .expect("presence checked above");
-            let moved = std::mem::take(&mut state.resources);
-            state.disposed = true;
-            self.async_disposable_stacks.insert(id, state);
-            moved
-        } else {
-            let mut state = self
-                .disposable_stacks
-                .remove(&id)
-                .expect("presence checked above");
-            let moved = std::mem::take(&mut state.resources);
-            state.disposed = true;
-            self.disposable_stacks.insert(id, state);
-            moved
-        };
-        let new_state = DisposeCapabilityState {
-            resources: moved,
-            disposed: false,
-        };
-        if is_async {
-            self.async_disposable_stacks.insert(new_id, new_state);
-        } else {
-            self.disposable_stacks.insert(new_id, new_state);
-        }
+        let new_id = self.allocate_disposal_capability(prototype, is_async, Some(id))?;
         Ok(Value::Object(new_id))
     }
 
@@ -742,12 +739,7 @@ impl Vm {
             self.stack.push(entries.clone());
             let helper = self.async_dispose_helper()?;
             self.stack.push(helper.clone());
-            self.call_native(
-                helper,
-                Value::Undefined,
-                vec![Value::Bool(false), Value::Undefined, entries],
-                false,
-            )
+            self.call_native(helper, Value::Undefined, vec![entries], false)
         })();
         self.stack.truncate(base);
         result

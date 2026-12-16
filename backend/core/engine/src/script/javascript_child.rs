@@ -27,6 +27,7 @@ use super::{
 use crate::script::inline_runner::InlineBlueTsSourcePosition;
 use crate::script::javascript::{
     AuthorizedJavaScriptModuleGraph, BlueTsPageExecutionReport, JavaScriptPageDebuggerBreakpoint,
+    JavaScriptPageDebuggerEmittedOriginalPosition, JavaScriptPageDebuggerEmittedPausedRootLocation,
     JavaScriptPageDebuggerError, JavaScriptPageDebuggerExceptionLocation,
     JavaScriptPageDebuggerExceptionLocationTarget, JavaScriptPageDebuggerExecutionState,
     JavaScriptPageDebuggerFrame, JavaScriptPageDebuggerLinkedExecutionState,
@@ -60,9 +61,10 @@ use crate::script::javascript::{
     JavaScriptPageDebuggerStaticMetadataSymbolTypeTarget,
     JavaScriptPageDebuggerStaticMetadataTypeDisplay, JavaScriptPageDebuggerStaticMetadataTypeId,
     JavaScriptPageDebuggerStaticMetadataTypeTarget, JavaScriptPageDebuggerStaticScopeRelation,
-    JavaScriptPageDebuggerStaticScopeTarget, JavaScriptPageDebuggerValuePreview,
-    JavaScriptPageDebuggerValueTarget, JavaScriptPageExecutionReport,
-    PageJavaScriptDebuggerLocations, PageJavaScriptExecutor,
+    JavaScriptPageDebuggerStaticScopeTarget, JavaScriptPageDebuggerSystemStackFrame,
+    JavaScriptPageDebuggerSystemStackLocations, JavaScriptPageDebuggerSystemStackSnapshot,
+    JavaScriptPageDebuggerValuePreview, JavaScriptPageDebuggerValueTarget,
+    JavaScriptPageExecutionReport, PageJavaScriptDebuggerLocations, PageJavaScriptExecutor,
 };
 use crate::script::page_source_authorizer::AuthorizedPageScriptGraph;
 pub use crate::script::page_source_authorizer::{
@@ -80,10 +82,11 @@ use blueice_ipc::debugger::{
     DEBUGGER_STATIC_METADATA_TYPE_DISPLAY_MAX_BYTES,
 };
 use blueice_ipc::page_host::{
-    self, PageHostChildStats, PageHostDebuggerBlueTsMetadataSymbolContract,
-    PageHostDebuggerBlueTsMetadataSymbolLocation, PageHostDebuggerBlueTsMetadataSymbolType,
-    PageHostDebuggerExecutionState, PageHostDebuggerFrame, PageHostDebuggerLinkedExecutionState,
-    PageHostDebuggerLinkedFrame, PageHostDebuggerLinkedSource, PageHostDebuggerLinkedStackSnapshot,
+    self, PageHostBlueTsEmissionProfile, PageHostChildStats,
+    PageHostDebuggerBlueTsMetadataSymbolContract, PageHostDebuggerBlueTsMetadataSymbolLocation,
+    PageHostDebuggerBlueTsMetadataSymbolType, PageHostDebuggerExecutionState,
+    PageHostDebuggerFrame, PageHostDebuggerLinkedExecutionState, PageHostDebuggerLinkedFrame,
+    PageHostDebuggerLinkedSource, PageHostDebuggerLinkedStackSnapshot,
     PageHostDebuggerLinkedValueTarget, PageHostDebuggerMetadataHandle, PageHostDebuggerProgram,
     PageHostDebuggerSafePoint, PageHostDebuggerScopeEntry, PageHostDebuggerStackSnapshot,
     PageHostDebuggerStaticScopeTarget, PageHostDebuggerValuePreview, PageHostDebuggerValueTarget,
@@ -109,6 +112,8 @@ use std::time::{Duration, Instant};
 /// The maximum number of source-free child-host results retained by core for
 /// the existing tab-addressed control-plane drain.
 const MAX_EXECUTION_REPORTS: usize = 128;
+/// Software render cadence until the native shell provides a vsync source.
+const ANIMATION_FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 /// One page-host execution receives a fixed total DOM-call allowance. The
 /// session still limits each polling turn independently in `script.rs`.
 const MAX_NESTED_SCRIPT_REQUESTS_PER_WAIT: usize = 1_024;
@@ -201,6 +206,19 @@ pub struct OutOfProcessJavaScriptPageExecutor<C> {
     /// This changes document scheduling, so it is selected only by the core
     /// constructor and defaults to false for the existing page-host path.
     native_debugger_execution_control: bool,
+    /// Trusted startup-only choice to install BlueTSC-emitted classic code
+    /// and its exact source map as one child artifact.
+    emitted_blue_ts_classic: bool,
+    /// Owner-selected type-only page console for emitted classic scripts.
+    emitted_blue_ts_classic_page_console_ambient: bool,
+    /// Independent owner-only choice for generated ESM graph artifacts.
+    /// Neither page markup nor debugger requests can enable this route.
+    emitted_blue_ts_module: bool,
+    /// Owner-selected type-only ambient console for emitted ESM graphs.
+    emitted_blue_ts_module_page_console_ambient: bool,
+    /// Core-selected lowering profile for emitted BlueTS only. Direct BlueTS
+    /// and plain JavaScript are unaffected.
+    emitted_bluets_profile: PageHostBlueTsEmissionProfile,
     hold_pending_debugger_execution_once: bool,
     reserved_debugger_hold_once: BTreeSet<TabId>,
     /// Remaining one-turn discovery/configuration deferrals keyed by the
@@ -212,6 +230,8 @@ pub struct OutOfProcessJavaScriptPageExecutor<C> {
     /// live realm. A page, frontend, debugger, and MCP client receive neither
     /// this record nor a handle that could request it.
     realm_stats: BTreeMap<TabId, PageHostRealmStats>,
+    timer_wakes: BTreeMap<TabId, Instant>,
+    animation_frame_wakes: BTreeMap<TabId, Instant>,
     validation_usage: BTreeMap<TabId, PageHostValidationUsage>,
     /// Core-minted public debugger identities keyed by the child-private
     /// program IDs they represent. Child IDs are transport keys only and can
@@ -656,11 +676,18 @@ impl<C> OutOfProcessJavaScriptPageExecutor<C> {
             child,
             external_source_authorizer: None,
             native_debugger_execution_control: false,
+            emitted_blue_ts_classic: false,
+            emitted_blue_ts_classic_page_console_ambient: false,
+            emitted_blue_ts_module: false,
+            emitted_blue_ts_module_page_console_ambient: false,
+            emitted_bluets_profile: PageHostBlueTsEmissionProfile::Standard,
             hold_pending_debugger_execution_once: false,
             reserved_debugger_hold_once: BTreeSet::new(),
             debugger_execution_deferrals: BTreeMap::new(),
             live_documents: BTreeMap::new(),
             realm_stats: BTreeMap::new(),
+            timer_wakes: BTreeMap::new(),
+            animation_frame_wakes: BTreeMap::new(),
             validation_usage: BTreeMap::new(),
             debugger_programs: BTreeMap::new(),
             debugger_nested_frames: BTreeMap::new(),
@@ -696,6 +723,61 @@ impl<C> OutOfProcessJavaScriptPageExecutor<C> {
         self.native_debugger_execution_control = true;
     }
 
+    /// Selects the exact emitted-artifact route for classic BlueTS page
+    /// scripts. This is a construction-time owner policy, never a page or
+    /// debugger request; the ordinary direct route remains the default.
+    pub fn enable_emitted_blue_ts_classic(&mut self) {
+        self.emitted_blue_ts_classic = true;
+    }
+
+    /// Enables emitted classic scripts with a type-only console declaration.
+    /// An ordinary page script must still install the runtime value.
+    pub fn enable_emitted_blue_ts_classic_page_console_ambient(&mut self) {
+        self.emitted_blue_ts_classic = true;
+        self.emitted_blue_ts_classic_page_console_ambient = true;
+    }
+
+    /// Selects child-compiled emitted ESM graphs independently of classic
+    /// scripts. The exact generated JavaScript and maps stay child-owned.
+    pub fn enable_emitted_blue_ts_module(&mut self) {
+        self.emitted_blue_ts_module = true;
+    }
+
+    /// Enables emitted ESM with a type-only console declaration. An ordinary
+    /// page script must still provide the actual runtime console value.
+    pub fn enable_emitted_blue_ts_module_page_console_ambient(&mut self) {
+        self.emitted_blue_ts_module = true;
+        self.emitted_blue_ts_module_page_console_ambient = true;
+    }
+
+    /// Selects legacy decorator plus metadata emit for emitted classic
+    /// BlueTS scripts. Only the startup owner can call this method.
+    pub fn enable_emitted_blue_ts_legacy_metadata(&mut self) {
+        self.emitted_blue_ts_classic = true;
+        self.emitted_bluets_profile = PageHostBlueTsEmissionProfile::LegacyDecoratorsWithMetadata;
+    }
+
+    /// Selects legacy decorators without metadata for emitted classic
+    /// BlueTS scripts. This remains a construction-time owner policy.
+    pub fn enable_emitted_blue_ts_legacy_decorators(&mut self) {
+        self.emitted_blue_ts_classic = true;
+        self.emitted_bluets_profile = PageHostBlueTsEmissionProfile::LegacyDecorators;
+    }
+
+    /// Selects ES5 emission for classic BlueTS scripts. This is an
+    /// owner-only startup policy, never a page or debugger option.
+    pub fn enable_emitted_blue_ts_es5(&mut self) {
+        self.emitted_blue_ts_classic = true;
+        self.emitted_bluets_profile = PageHostBlueTsEmissionProfile::Es5;
+    }
+
+    /// Selects System-module wrapper emission for classic BlueTS scripts.
+    /// A page must supply its own System loader as ordinary JavaScript.
+    pub fn enable_emitted_blue_ts_system(&mut self) {
+        self.emitted_blue_ts_classic = true;
+        self.emitted_bluets_profile = PageHostBlueTsEmissionProfile::System;
+    }
+
     /// Wraps a caller-owned child connection and the only external-source
     /// authority it may use. The authorizer is intentionally installed only
     /// here and exposed only through immutable authorization calls.
@@ -707,11 +789,18 @@ impl<C> OutOfProcessJavaScriptPageExecutor<C> {
             child,
             external_source_authorizer: Some(Box::new(authorizer)),
             native_debugger_execution_control: false,
+            emitted_blue_ts_classic: false,
+            emitted_blue_ts_classic_page_console_ambient: false,
+            emitted_blue_ts_module: false,
+            emitted_blue_ts_module_page_console_ambient: false,
+            emitted_bluets_profile: PageHostBlueTsEmissionProfile::Standard,
             hold_pending_debugger_execution_once: false,
             reserved_debugger_hold_once: BTreeSet::new(),
             debugger_execution_deferrals: BTreeMap::new(),
             live_documents: BTreeMap::new(),
             realm_stats: BTreeMap::new(),
+            timer_wakes: BTreeMap::new(),
+            animation_frame_wakes: BTreeMap::new(),
             validation_usage: BTreeMap::new(),
             debugger_programs: BTreeMap::new(),
             debugger_nested_frames: BTreeMap::new(),
@@ -1171,6 +1260,53 @@ impl<C: PageHostClient> OutOfProcessJavaScriptPageExecutor<C> {
 }
 
 impl<C: PageHostClient> PageJavaScriptExecutor for OutOfProcessJavaScriptPageExecutor<C> {
+    fn drain_console(
+        &mut self,
+        tabs: &TabManager,
+        tab: TabId,
+    ) -> io::Result<blueice_ipc::console::ConsoleMessages> {
+        let identity = tabs
+            .get(tab)
+            .and_then(live_page_identity)
+            .filter(|identity| self.live_documents.get(&tab) == Some(identity))
+            .ok_or_else(|| io::Error::other("Page console document is unavailable"))?;
+        let reply = match self
+            .child
+            .drain_console(tab.as_u64(), identity.document_generation)
+        {
+            Ok(reply) => reply,
+            Err(error) if error.kind() == io::ErrorKind::Unsupported => return Err(error),
+            Err(_) => {
+                self.close_page(tab);
+                self.live_documents.insert(tab, identity);
+                return Err(io::Error::other("Page console transport failed"));
+            }
+        };
+        if let PageHostReply::ConsoleMessages {
+            messages,
+            scheduling_payload_bytes,
+        } = reply
+        {
+            if messages.tab_id == tab.as_u64()
+                && messages.document_generation == identity.document_generation
+                && messages.is_well_formed()
+            {
+                if let Some(stats) = self.realm_stats.get_mut(&tab) {
+                    let updated = PageHostRealmStats {
+                        scheduling_payload_bytes,
+                        ..stats.clone()
+                    };
+                    if updated.is_well_formed() {
+                        *stats = updated;
+                        return Ok(messages);
+                    }
+                }
+            }
+        }
+        self.close_page(tab);
+        self.live_documents.insert(tab, identity);
+        Err(io::Error::other("Page console reply is invalid"))
+    }
     fn synchronize_and_execute(&mut self, tabs: &TabManager) -> io::Result<()> {
         Self::synchronize_and_execute(self, tabs)
     }
@@ -1397,6 +1533,9 @@ impl<C: PageHostClient> PageJavaScriptExecutor for OutOfProcessJavaScriptPageExe
         let mut pump = || {
             pump_script_requests_during_child_wait(script_requests, tabs, target, &mut remaining)
         };
+        // Sample before the wait: transport latency must not postpone a due
+        // task. Early wake-ups are safe; the child owns the actual clock.
+        let started = Instant::now();
         match self.child.flush_drag_tasks_with_script_pump(
             target.tab_id,
             target.document_generation,
@@ -1405,8 +1544,17 @@ impl<C: PageHostClient> PageJavaScriptExecutor for OutOfProcessJavaScriptPageExe
             PageHostReply::DragTasksFlushed {
                 tab_id,
                 document_generation,
+                next_wake_in_ms,
+                animation_frame_pending,
+                scheduling_payload_bytes,
             } if tab_id == target.tab_id && document_generation == target.document_generation => {
-                Ok(())
+                self.update_scheduling_reply(
+                    TabId::from_u64(tab_id),
+                    started,
+                    next_wake_in_ms,
+                    animation_frame_pending,
+                    scheduling_payload_bytes,
+                )
             }
             _ => Err(io::Error::other("Page host drag task response invalid")),
         }
@@ -1427,6 +1575,22 @@ impl<C: PageHostClient> PageJavaScriptExecutor for OutOfProcessJavaScriptPageExe
             return Ok(());
         }
         self.flush_drag_tasks_serving_script(tabs, tab_id, script_requests)
+    }
+
+    fn next_task_wake(&self) -> Option<Instant> {
+        self.timer_wakes
+            .values()
+            .chain(self.animation_frame_wakes.values())
+            .copied()
+            .min()
+    }
+
+    fn run_render_opportunities_serving_script(
+        &mut self,
+        tabs: &mut TabManager,
+        script_requests: Option<&ScriptRequestReceiver>,
+    ) -> io::Result<()> {
+        self.render_opportunities(tabs, script_requests)
     }
 
     fn drain_reports_for_tab(&mut self, tab_id: TabId) -> Vec<JavaScriptPageExecutionReport> {
@@ -1471,6 +1635,7 @@ impl<C: PageHostClient> PageJavaScriptExecutor for OutOfProcessJavaScriptPageExe
     }
 }
 
+mod animation_frames;
 mod client;
 pub use client::PageHostClient;
 mod connection;

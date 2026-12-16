@@ -5,11 +5,55 @@
 use super::*;
 
 impl CoreLaunchOptions {
+    /// Grants one generated-token breakpoint capability to a debugger stream
+    /// only when that stream also requests it during the current handshake.
+    pub fn with_debugger_generated_breakpoint(mut self) -> Self {
+        self.debugger_generated_breakpoint = true;
+        self
+    }
+
+    /// Grants paused generated/original projection independently of binding.
+    pub fn with_debugger_generated_paused_location(mut self) -> Self {
+        self.debugger_generated_paused_location = true;
+        self
+    }
+
     /// Runs an installed extension package through core's authenticated
     /// extension host (with the private permission-control pipe).
     pub fn with_extension_manifest(mut self, manifest: PathBuf) -> Self {
         self.extension_manifest = Some(manifest);
         self
+    }
+
+    /// Starts core without running the pages' own scripts. By default a launched
+    /// core runs them, on a thread of their own so a long script turn does not
+    /// hold the session (`--web-scripts --async-scripts`).
+    pub fn without_page_scripts(mut self) -> Self {
+        self.without_page_scripts = true;
+        self
+    }
+
+    /// Keeps the pages' scripts in the core's own process (on a thread) rather than
+    /// in a process of their own. By default each page's scripts run in a separate
+    /// process, so a script that crashes, hangs or eats memory costs the page its
+    /// scripts and not the core.
+    pub fn without_script_process(mut self) -> Self {
+        self.without_script_process = true;
+        self
+    }
+
+    /// The core flags that decide whether and how pages' scripts run. A core
+    /// whose scripts are run by the supervised out-of-process page host does not
+    /// also get the in-process web layer: two executors would each run the same
+    /// page's timers and animation frames.
+    pub(crate) fn page_script_args(&self) -> &'static [&'static str] {
+        if self.without_page_scripts || self.supervise_out_of_process_bluejs {
+            &[]
+        } else if self.without_script_process {
+            &["--web-scripts", "--async-scripts"]
+        } else {
+            &["--web-scripts", "--async-scripts", "--script-process"]
+        }
     }
 
     /// Wires core to the assistant this launcher supervises.
@@ -32,6 +76,85 @@ impl CoreLaunchOptions {
     /// value through this API.
     pub fn supervise_out_of_process_bluejs(mut self) -> Self {
         self.supervise_out_of_process_bluejs = true;
+        self
+    }
+
+    /// Selects BlueTSC-emitted classic scripts in this supervised host.
+    /// The default stays on the direct bridge; page and debugger traffic
+    /// cannot change this startup policy.
+    pub fn supervise_out_of_process_bluejs_with_emitted_blue_ts_classic(mut self) -> Self {
+        self.supervise_out_of_process_bluejs = true;
+        self.emitted_blue_ts_classic = true;
+        self
+    }
+
+    /// Selects emitted classic scripts with separate type-only page console
+    /// input; the page must still install the runtime console itself.
+    pub fn supervise_out_of_process_bluejs_with_emitted_blue_ts_classic_page_console_ambient(
+        mut self,
+    ) -> Self {
+        self.supervise_out_of_process_bluejs = true;
+        self.emitted_blue_ts_classic = true;
+        self.emitted_blue_ts_classic_page_console_ambient = true;
+        self
+    }
+
+    /// Selects legacy decorator and metadata emission for emitted classic
+    /// scripts. This startup-only profile also enables emitted classic.
+    pub fn supervise_out_of_process_bluejs_with_emitted_blue_ts_classic_legacy_metadata(
+        mut self,
+    ) -> Self {
+        self.supervise_out_of_process_bluejs = true;
+        self.emitted_blue_ts_classic = true;
+        self.emitted_blue_ts_classic_legacy_metadata = true;
+        self
+    }
+
+    /// Selects legacy decorators without metadata for emitted classic
+    /// scripts; this startup-only profile also enables emitted classic.
+    pub fn supervise_out_of_process_bluejs_with_emitted_blue_ts_classic_legacy_decorators(
+        mut self,
+    ) -> Self {
+        self.supervise_out_of_process_bluejs = true;
+        self.emitted_blue_ts_classic = true;
+        self.emitted_blue_ts_classic_legacy_decorators = true;
+        self
+    }
+
+    /// Selects ES5 emission for emitted classic scripts. The emitted ESM
+    /// graph route continues to use its independent standard profile.
+    pub fn supervise_out_of_process_bluejs_with_emitted_blue_ts_classic_es5(mut self) -> Self {
+        self.supervise_out_of_process_bluejs = true;
+        self.emitted_blue_ts_classic = true;
+        self.emitted_blue_ts_classic_es5 = true;
+        self
+    }
+
+    /// Selects System wrapper emission for emitted classic scripts. The
+    /// page, not the host, supplies any System.register loader it needs.
+    pub fn supervise_out_of_process_bluejs_with_emitted_blue_ts_classic_system(mut self) -> Self {
+        self.supervise_out_of_process_bluejs = true;
+        self.emitted_blue_ts_classic = true;
+        self.emitted_blue_ts_classic_system = true;
+        self
+    }
+
+    /// Selects BlueTSC-emitted ESM graphs independently of classic scripts.
+    /// This is a launcher-owner startup choice, not a page/debugger grant.
+    pub fn supervise_out_of_process_bluejs_with_emitted_blue_ts_module(mut self) -> Self {
+        self.supervise_out_of_process_bluejs = true;
+        self.emitted_blue_ts_module = true;
+        self
+    }
+
+    /// Selects emitted ESM plus a separate type-only declaration for the
+    /// page's own console; neither source bytes nor runtime globals change.
+    pub fn supervise_out_of_process_bluejs_with_emitted_blue_ts_module_page_console_ambient(
+        mut self,
+    ) -> Self {
+        self.supervise_out_of_process_bluejs = true;
+        self.emitted_blue_ts_module = true;
+        self.emitted_blue_ts_module_page_console_ambient = true;
         self
     }
 
@@ -369,5 +492,40 @@ impl CoreLaunchOptions {
         self.debugger_static_metadata_symbol_inventory = true;
         self.debugger_static_scope_relation = true;
         self
+    }
+}
+
+#[cfg(test)]
+mod page_script_tests {
+    use super::*;
+
+    #[test]
+    fn a_launched_core_runs_pages_scripts_in_the_background_unless_told_not_to() {
+        assert_eq!(
+            CoreLaunchOptions::default().page_script_args(),
+            ["--web-scripts", "--async-scripts", "--script-process"]
+        );
+        assert_eq!(
+            CoreLaunchOptions::default()
+                .without_script_process()
+                .page_script_args(),
+            ["--web-scripts", "--async-scripts"]
+        );
+        assert!(CoreLaunchOptions::default()
+            .without_page_scripts()
+            .page_script_args()
+            .is_empty());
+    }
+
+    #[test]
+    fn asking_for_the_out_of_process_page_host_leaves_the_web_layer_off() {
+        assert!(CoreLaunchOptions::default()
+            .supervise_out_of_process_bluejs()
+            .page_script_args()
+            .is_empty());
+        assert!(CoreLaunchOptions::default()
+            .supervise_out_of_process_bluejs_with_page_dom()
+            .page_script_args()
+            .is_empty());
     }
 }

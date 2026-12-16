@@ -520,9 +520,6 @@ impl Vm {
         timeout: Option<Duration>,
         promise: ObjectId,
     ) -> Result<(), RuntimeError> {
-        // The host waiter remains responsible for settling this Promise even
-        // when JavaScript retains only its reactions. The token is opaque to
-        // the host thread and is released by the owning VM after completion.
         let root = self.heap.root(promise)?;
         let waiter = backing.register_waiter(byte_offset);
         let queue = Arc::clone(&self.test262_async_waits);
@@ -566,42 +563,66 @@ impl Vm {
     ) -> Result<bool, RuntimeError> {
         let events = self.test262_async_waits.take_all();
         let woke = !events.is_empty();
-        let outcome = (|| {
-            for event in &events {
-                match event {
-                    AsyncHostEvent::Wait {
-                        promise, result, ..
-                    } => {
-                        let value = match result {
-                            crate::heap::SharedWaitResult::Ok => "ok",
-                            crate::heap::SharedWaitResult::TimedOut => "timed-out",
-                        };
-                        self.settle_tracked_promise(
-                            *promise,
-                            PromiseStatus::Fulfilled(Value::String(value.into())),
-                        );
-                    }
-                    AsyncHostEvent::Timer { callback, .. } => {
-                        self.call_native(
-                            Value::Object(*callback),
-                            Value::Undefined,
-                            Vec::new(),
-                            false,
-                        )?;
+        let root_base = self.async_frame_roots.len();
+        let mut first_error = None;
+        for event in events {
+            // A fatal admission error stops callbacks, but every host event's
+            // persistent registration still needs releasing during cleanup.
+            if first_error
+                .as_ref()
+                .is_some_and(|error: &RuntimeError| !error.is_catchable())
+            {
+                let root = match event {
+                    AsyncHostEvent::Wait { root, .. } | AsyncHostEvent::Timer { root, .. } => root,
+                };
+                self.release_root(root);
+                continue;
+            }
+            match event {
+                AsyncHostEvent::Wait {
+                    promise,
+                    root,
+                    result,
+                } => {
+                    let value = match result {
+                        crate::heap::SharedWaitResult::Ok => "ok",
+                        crate::heap::SharedWaitResult::TimedOut => "timed-out",
+                    };
+                    self.settle_tracked_promise(
+                        promise,
+                        PromiseStatus::Fulfilled(Value::String(value.into())),
+                    );
+                    self.release_root(root);
+                }
+                AsyncHostEvent::Timer { callback, root } => {
+                    let result = self.call_native(
+                        Value::Object(callback),
+                        Value::Undefined,
+                        Vec::new(),
+                        false,
+                    );
+                    self.release_root(root);
+                    if let Err(error) = result {
+                        if first_error.is_none() {
+                            if let RuntimeError::Thrown(value) = &error {
+                                if let Err(error) =
+                                    self.extend_async_frame_roots(value.object_id().into_iter())
+                                {
+                                    first_error = Some(error);
+                                    continue;
+                                }
+                            }
+                            first_error = Some(error);
+                        }
                     }
                 }
             }
-            Ok(woke)
-        })();
-        // Keep every dequeued event rooted across earlier callbacks, and
-        // release the whole batch even if one callback or settlement fails.
-        for event in events {
-            let root = match event {
-                AsyncHostEvent::Wait { root, .. } | AsyncHostEvent::Timer { root, .. } => root,
-            };
-            self.heap.unroot(root)?;
         }
-        outcome
+        self.async_frame_roots.truncate(root_base);
+        if let Some(error) = first_error {
+            return Err(error);
+        }
+        Ok(woke)
     }
 
     /// Drive Test262's asynchronous host work until `$DONE` settles. A

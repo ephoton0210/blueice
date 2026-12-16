@@ -5,6 +5,7 @@
 use super::*;
 mod admission;
 mod debugger_control;
+mod diagnostic_profiles;
 mod dom_transport;
 mod error_paths;
 mod exception_sites;
@@ -16,6 +17,54 @@ mod nested_scheduler;
 mod resource_accounting;
 mod source_spans;
 mod static_scope_values;
+
+#[test]
+fn script_cleanup_runs_jobs_before_the_next_child_declaration_even_after_a_throw() {
+    for debugger in [false, true] {
+        for throws in [false, true] {
+            let mut host = BlueJsChildHost::default();
+            let first = format!(
+                "var checkpoint = 0; Promise.resolve().then(function () {{ checkpoint = 1; }}); {}",
+                if throws { "throw 'script';" } else { "" },
+            );
+            let mut document = document(
+                1,
+                vec![
+                    classic(0, &first),
+                    classic(
+                        1,
+                        "if (checkpoint !== 1) { throw 'missing script cleanup'; }",
+                    ),
+                ],
+            );
+            document.debugger_execution_control = debugger;
+            let PageHostReply::Synchronized { mut reports, .. } =
+                host.handle_request(PageHostRequest::SynchronizeDocument { document })
+            else {
+                panic!("document must synchronize");
+            };
+            if debugger {
+                assert!(reports.is_empty());
+                let PageHostReply::DebuggerExecutionAdvanced {
+                    reports: advanced, ..
+                } = host.handle_request(PageHostRequest::AdvanceDebuggerExecution {
+                    tab_id: 7,
+                    document_generation: 1,
+                })
+                else {
+                    panic!("debugger declarations must advance");
+                };
+                reports = advanced;
+            }
+            assert_eq!(reports.len(), 2);
+            assert_eq!(reports[1].outcome, PageHostScriptOutcome::Executed);
+            assert_eq!(
+                matches!(reports[0].outcome, PageHostScriptOutcome::Rejected { .. }),
+                throws
+            );
+        }
+    }
+}
 
 fn graph(entry: &str, modules: Vec<PageHostSource>) -> PageHostModuleGraph {
     PageHostModuleGraph {
@@ -49,6 +98,9 @@ fn document_with_snapshot(
             document_origin,
         },
         debugger_execution_control: false,
+        emitted_bluets_profile: PageHostBlueTsEmissionProfile::Standard,
+        emitted_module_page_console_ambient: false,
+        emitted_classic_page_console_ambient: false,
         scripts,
     }
 }
@@ -74,6 +126,16 @@ fn blue_ts_classic(ordinal: u32, source: &str) -> PageHostScript {
     PageHostScript {
         ordinal,
         language: PageHostScriptLanguage::BlueTs,
+        kind: PageHostScriptKind::Classic,
+        graph: graph(&id, vec![PageHostSource::new(id.clone(), source)]),
+    }
+}
+
+fn blue_ts_emitted_classic(ordinal: u32, source: &str) -> PageHostScript {
+    let id = format!("blueice://page/inline-{ordinal}.ts");
+    PageHostScript {
+        ordinal,
+        language: PageHostScriptLanguage::BlueTsEmitted,
         kind: PageHostScriptKind::Classic,
         graph: graph(&id, vec![PageHostSource::new(id.clone(), source)]),
     }

@@ -15,13 +15,19 @@ use blueice_bluets::ModuleSource;
 use std::fmt;
 
 mod abort;
+mod animation_frames;
+mod console;
 mod custom_events;
+mod errors;
 mod file_reader;
 mod iteration;
 mod node_events;
 mod object_urls;
+mod rejections;
 mod streams;
 mod tee;
+mod timers;
+mod window_aliases;
 
 /// The profile identity shared by the core binding catalog and the isolated
 /// page-host child.  A page request contains no profile selector.
@@ -94,6 +100,24 @@ pub const PAGE_HOST_DOM_TEE_PROFILE_V9: &str = "core-script-dom-stream-tee-v9";
 pub const PAGE_HOST_DOM_ITERATION_PROFILE_V10: &str = "core-script-dom-stream-iteration-v10";
 pub const PAGE_HOST_DOM_ITERATION_DECLARATION_MODULE_ID_V10: &str =
     "blueice:///profiles/core-script-dom-stream-iteration-v10/lib.blueice.d.ts";
+pub const PAGE_HOST_DOM_TIMERS_PROFILE_V11: &str = "core-script-dom-timers-v11";
+pub const PAGE_HOST_DOM_TIMERS_DECLARATION_MODULE_ID_V11: &str =
+    "blueice:///profiles/core-script-dom-timers-v11/lib.blueice.d.ts";
+pub const PAGE_HOST_DOM_ANIMATION_FRAME_PROFILE_V12: &str = "core-script-dom-animation-frame-v12";
+pub const PAGE_HOST_DOM_ANIMATION_FRAME_DECLARATION_MODULE_ID_V12: &str =
+    "blueice:///profiles/core-script-dom-animation-frame-v12/lib.blueice.d.ts";
+pub const PAGE_HOST_DOM_WINDOW_PROFILE_V13: &str = "core-script-dom-window-v13";
+pub const PAGE_HOST_DOM_CONSOLE_PROFILE_V14: &str = "core-script-dom-console-v14";
+pub const PAGE_HOST_DOM_CONSOLE_DECLARATION_MODULE_ID_V14: &str =
+    "blueice:///profiles/core-script-dom-console-v14/lib.blueice.d.ts";
+pub const PAGE_HOST_DOM_ERRORS_PROFILE_V15: &str = "core-script-dom-errors-v15";
+pub const PAGE_HOST_DOM_ERRORS_DECLARATION_MODULE_ID_V15: &str =
+    "blueice:///profiles/core-script-dom-errors-v15/lib.blueice.d.ts";
+pub const PAGE_HOST_DOM_REJECTIONS_PROFILE_V16: &str = "core-script-dom-rejections-v16";
+pub const PAGE_HOST_DOM_REJECTIONS_DECLARATION_MODULE_ID_V16: &str =
+    "blueice:///profiles/core-script-dom-rejections-v16/lib.blueice.d.ts";
+pub const PAGE_HOST_DOM_WINDOW_DECLARATION_MODULE_ID_V13: &str =
+    "blueice:///profiles/core-script-dom-window-v13/lib.blueice.d.ts";
 pub const PAGE_HOST_DOM_TEE_DECLARATION_MODULE_ID_V9: &str =
     "blueice:///profiles/core-script-dom-stream-tee-v9/lib.blueice.d.ts";
 
@@ -579,6 +603,48 @@ pub fn page_host_dom_iteration_runtime_bindings_v10() -> [PageHostRuntimeBinding
     })
 }
 
+pub fn page_host_dom_timers_runtime_bindings_v11() -> [PageHostRuntimeBindingV1; 45] {
+    timers::bindings().map(|binding| PageHostRuntimeBindingV1 {
+        stable_id: binding.stable_id,
+        runtime_binding_id: binding.runtime_binding_id,
+    })
+}
+
+pub fn page_host_dom_animation_frame_runtime_bindings_v12() -> [PageHostRuntimeBindingV1; 47] {
+    animation_frames::bindings().map(|binding| PageHostRuntimeBindingV1 {
+        stable_id: binding.stable_id,
+        runtime_binding_id: binding.runtime_binding_id,
+    })
+}
+
+pub fn page_host_dom_window_runtime_bindings_v13() -> [PageHostRuntimeBindingV1; 51] {
+    window_aliases::bindings().map(|binding| PageHostRuntimeBindingV1 {
+        stable_id: binding.stable_id,
+        runtime_binding_id: binding.runtime_binding_id,
+    })
+}
+
+pub fn page_host_dom_console_runtime_bindings_v14() -> [PageHostRuntimeBindingV1; 52] {
+    console::bindings().map(|binding| PageHostRuntimeBindingV1 {
+        stable_id: binding.stable_id,
+        runtime_binding_id: binding.runtime_binding_id,
+    })
+}
+
+pub fn page_host_dom_errors_runtime_bindings_v15() -> [PageHostRuntimeBindingV1; 58] {
+    errors::bindings().map(|binding| PageHostRuntimeBindingV1 {
+        stable_id: binding.stable_id,
+        runtime_binding_id: binding.runtime_binding_id,
+    })
+}
+
+pub fn page_host_dom_rejections_runtime_bindings_v16() -> [PageHostRuntimeBindingV1; 61] {
+    rejections::bindings().map(|binding| PageHostRuntimeBindingV1 {
+        stable_id: binding.stable_id,
+        runtime_binding_id: binding.runtime_binding_id,
+    })
+}
+
 /// A runtime callback identity supplied by a host that wants to compile
 /// BlueTS against the fixed profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -704,7 +770,65 @@ impl PageHostDocumentTypingsV1 {
         Self::generate_from(PAGE_HOST_DOM_ITERATION_PROFILE_V10, &iteration::bindings())
     }
 
+    pub fn generate_dom_timers() -> Self {
+        Self::generate_from(PAGE_HOST_DOM_TIMERS_PROFILE_V11, &timers::bindings())
+    }
+
+    pub fn generate_dom_animation_frame() -> Self {
+        Self::generate_from(
+            PAGE_HOST_DOM_ANIMATION_FRAME_PROFILE_V12,
+            &animation_frames::bindings(),
+        )
+    }
+
+    pub fn generate_dom_window() -> Self {
+        let bindings = window_aliases::bindings();
+        let members = window_aliases::member_declaration(&bindings[..47]);
+        Self::generate_from_with_tail(PAGE_HOST_DOM_WINDOW_PROFILE_V13, &bindings, &members)
+    }
+
+    pub fn generate_dom_console() -> Self {
+        let bindings = console::bindings();
+        let globals = bindings[..47]
+            .iter()
+            .chain(&bindings[51..])
+            .copied()
+            .collect::<Vec<_>>();
+        let members = window_aliases::member_declaration(&globals);
+        Self::generate_from_with_tail(PAGE_HOST_DOM_CONSOLE_PROFILE_V14, &bindings, &members)
+    }
+
+    pub fn generate_dom_errors() -> Self {
+        let bindings = errors::bindings();
+        let globals = bindings[..47]
+            .iter()
+            .chain(&bindings[51..])
+            .copied()
+            .collect::<Vec<_>>();
+        let members = window_aliases::member_declaration(&globals);
+        Self::generate_from_with_tail(PAGE_HOST_DOM_ERRORS_PROFILE_V15, &bindings, &members)
+    }
+
+    pub fn generate_dom_rejections() -> Self {
+        let bindings = rejections::bindings();
+        let globals = bindings[..47]
+            .iter()
+            .chain(&bindings[51..])
+            .copied()
+            .collect::<Vec<_>>();
+        let members = window_aliases::member_declaration(&globals);
+        Self::generate_from_with_tail(PAGE_HOST_DOM_REJECTIONS_PROFILE_V16, &bindings, &members)
+    }
+
     fn generate_from(profile: &'static str, bindings: &[PageHostDocumentBindingV1]) -> Self {
+        Self::generate_from_with_tail(profile, bindings, "")
+    }
+
+    fn generate_from_with_tail(
+        profile: &'static str,
+        bindings: &[PageHostDocumentBindingV1],
+        tail: &str,
+    ) -> Self {
         let mut declaration_source = DECLARATION_HEADER.to_string();
         let mut runtime_bindings = Vec::with_capacity(bindings.len());
         for binding in bindings {
@@ -716,6 +840,7 @@ impl PageHostDocumentTypingsV1 {
                 runtime_binding_id: binding.runtime_binding_id,
             });
         }
+        declaration_source.push_str(tail);
         let declaration_hash = stable_hash("blueice-page-host-declaration", &declaration_source);
         Self {
             profile,
@@ -910,6 +1035,72 @@ impl PageHostDocumentTypingsV1 {
         self.verified_module_for(
             Self::generate_dom_iteration(),
             PAGE_HOST_DOM_ITERATION_DECLARATION_MODULE_ID_V10,
+            installed_bindings,
+        )
+    }
+
+    pub fn verified_dom_timers_ambient_module(
+        &self,
+        installed_bindings: &[PageHostRuntimeBindingV1],
+    ) -> Result<ModuleSource, PageHostTypingsError> {
+        self.verified_module_for(
+            Self::generate_dom_timers(),
+            PAGE_HOST_DOM_TIMERS_DECLARATION_MODULE_ID_V11,
+            installed_bindings,
+        )
+    }
+
+    pub fn verified_dom_animation_frame_ambient_module(
+        &self,
+        installed_bindings: &[PageHostRuntimeBindingV1],
+    ) -> Result<ModuleSource, PageHostTypingsError> {
+        self.verified_module_for(
+            Self::generate_dom_animation_frame(),
+            PAGE_HOST_DOM_ANIMATION_FRAME_DECLARATION_MODULE_ID_V12,
+            installed_bindings,
+        )
+    }
+
+    pub fn verified_dom_window_ambient_module(
+        &self,
+        installed_bindings: &[PageHostRuntimeBindingV1],
+    ) -> Result<ModuleSource, PageHostTypingsError> {
+        self.verified_module_for(
+            Self::generate_dom_window(),
+            PAGE_HOST_DOM_WINDOW_DECLARATION_MODULE_ID_V13,
+            installed_bindings,
+        )
+    }
+
+    pub fn verified_dom_console_ambient_module(
+        &self,
+        installed_bindings: &[PageHostRuntimeBindingV1],
+    ) -> Result<ModuleSource, PageHostTypingsError> {
+        self.verified_module_for(
+            Self::generate_dom_console(),
+            PAGE_HOST_DOM_CONSOLE_DECLARATION_MODULE_ID_V14,
+            installed_bindings,
+        )
+    }
+
+    pub fn verified_dom_errors_ambient_module(
+        &self,
+        installed_bindings: &[PageHostRuntimeBindingV1],
+    ) -> Result<ModuleSource, PageHostTypingsError> {
+        self.verified_module_for(
+            Self::generate_dom_errors(),
+            PAGE_HOST_DOM_ERRORS_DECLARATION_MODULE_ID_V15,
+            installed_bindings,
+        )
+    }
+
+    pub fn verified_dom_rejections_ambient_module(
+        &self,
+        installed_bindings: &[PageHostRuntimeBindingV1],
+    ) -> Result<ModuleSource, PageHostTypingsError> {
+        self.verified_module_for(
+            Self::generate_dom_rejections(),
+            PAGE_HOST_DOM_REJECTIONS_DECLARATION_MODULE_ID_V16,
             installed_bindings,
         )
     }

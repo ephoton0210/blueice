@@ -58,6 +58,21 @@ struct NodeIdParams {
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
+struct ScrollParams {
+    /// Total CSS pixels to scroll; positive scrolls down, negative up.
+    delta_y: f64,
+    /// Pixels per wheel notch (default 20).
+    notch_px: Option<f64>,
+    /// Milliseconds between notches (default 16).
+    interval_ms: Option<u64>,
+    /// Node IDs whose positions to record at every step; omit to follow the
+    /// first eight visible named nodes.
+    track: Option<Vec<u64>>,
+    /// Which tab to scroll, or omit for the default tab.
+    tab_id: Option<u64>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
 struct TypeTextParams {
     /// A stable node ID from a prior `get_page_representation` call.
     node_id: u64,
@@ -278,7 +293,7 @@ impl CoreHandle {
         }
     }
 
-    fn connection(&self) -> io::Result<Arc<Mutex<CoreConnection<UnixStream>>>> {
+    fn connection(&self) -> io::Result<Arc<Mutex<CoreConnection<crate::DrainedStream>>>> {
         let mut process = self
             .process
             .lock()
@@ -307,7 +322,7 @@ use ecma402_tools::*;
 
 async fn blocking<T, F>(core: Arc<CoreHandle>, f: F) -> Result<T, ErrorData>
 where
-    F: FnOnce(&mut CoreConnection<UnixStream>) -> io::Result<T> + Send + 'static,
+    F: FnOnce(&mut CoreConnection<crate::DrainedStream>) -> io::Result<T> + Send + 'static,
     T: Send + 'static,
 {
     tokio::task::spawn_blocking(move || {
@@ -605,6 +620,16 @@ impl BlueIceMcpServer {
 }
 
 mod browser_tools;
+fn console_messages_to_result(messages: &blueice_ipc::console::ConsoleMessages) -> CallToolResult {
+    if !messages.is_well_formed() {
+        return CallToolResult::error(vec![Content::text("Invalid page console reply")]);
+    }
+    let text =
+        serde_json::to_string(messages).expect("console records contain only bounded plain data");
+    CallToolResult::success(vec![Content::text(crate::wrap_untrusted_page_content(
+        &text,
+    ))])
+}
 mod compiler_tools;
 mod download_tools;
 mod locale_tools;

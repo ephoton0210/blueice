@@ -146,12 +146,70 @@ impl BlueJsChildHost {
         }
         // Scheduling an existing realm's jobs does not install a capability.
         // All profiles retain their own globals and exact-document callbacks.
-        if self.runtime.flush_drag_tasks(tab_id).is_err() {
-            return host_failure();
-        }
+        let timer_epoch = document.timer_epoch;
+        let now_ms = || u64::try_from(timer_epoch.elapsed().as_millis()).unwrap_or(u64::MAX);
+        // Return to Core after one task and its checkpoint so rendering and
+        // frontend work can proceed before the next selected task.
+        let next_wake_in_ms = match self.runtime.run_task_turn(tab_id, now_ms(), 1) {
+            Ok(turn) => turn.next_wake_in_ms,
+            Err(_) => return host_failure(),
+        };
+        let scheduling_payload_bytes = match self.runtime.host_scheduling_usage(tab_id) {
+            Ok(usage) => u64::try_from(usage.payload_bytes).unwrap_or(u64::MAX),
+            Err(_) => return host_failure(),
+        };
         PageHostReply::DragTasksFlushed {
             tab_id,
             document_generation,
+            // Abort timeouts can exceed the private reply's timer range.
+            // Wake in bounded steps; the VM retains the actual deadline.
+            next_wake_in_ms: next_wake_in_ms.map(|delay| delay.min(i32::MAX as u64)),
+            scheduling_payload_bytes,
+            animation_frame_pending: self
+                .runtime
+                .animation_frame_pending(tab_id)
+                .unwrap_or(false),
+        }
+    }
+
+    /// The host supplies one document-clock sample for the whole callback
+    /// snapshot. Neither browser tasks nor due timers execute in this entry.
+    pub(super) fn run_animation_frame(
+        &mut self,
+        tab_id: u64,
+        document_generation: u64,
+    ) -> PageHostReply {
+        let Some(document) = self.documents.get(&tab_id) else {
+            return stale_document();
+        };
+        if document.generation != document_generation {
+            return stale_document();
+        }
+        let epoch = document.timer_epoch;
+        if self
+            .runtime
+            .run_animation_frame(tab_id, epoch.elapsed().as_secs_f64() * 1000.0)
+            .is_err()
+        {
+            return host_failure();
+        }
+        let now = u64::try_from(epoch.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let (Ok(due), Ok(animation_frame_pending)) = (
+            self.runtime.next_task_wake_in_ms(tab_id, now),
+            self.runtime.animation_frame_pending(tab_id),
+        ) else {
+            return host_failure();
+        };
+        let scheduling_payload_bytes = match self.runtime.host_scheduling_usage(tab_id) {
+            Ok(usage) => u64::try_from(usage.payload_bytes).unwrap_or(u64::MAX),
+            Err(_) => return host_failure(),
+        };
+        PageHostReply::AnimationFrameRendered {
+            tab_id,
+            document_generation,
+            next_wake_in_ms: due.map(|delay| delay.min(i32::MAX as u64)),
+            animation_frame_pending,
+            scheduling_payload_bytes,
         }
     }
 }

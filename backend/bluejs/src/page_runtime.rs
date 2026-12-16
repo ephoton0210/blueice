@@ -12,12 +12,13 @@
 //! invalidation.
 
 use crate::{
-    BlueJsAstNodeKind, BlueJsProgramDebugError, BlueJsProgramHandle, BlueJsProgramRegistry,
-    BlueJsProgramV1, BlueJsSafePoint, BlueJsSourceIdentity, Bytecode, HeapError, HeapStats,
-    HostFunction, HostObject, HostObjectFactory, HostObjectFamily, HostObjectKey, HostObjectMethod,
-    HostObjectPairMethod, RuntimeError, Value, Vm, VmConfig, VmDebuggerExecutionState,
-    VmDebuggerLinkedPauseTarget, VmDebuggerNestedExecutionState, VmDebuggerScopeEntry,
-    VmDebuggerStackSnapshot, VmDebuggerThrowSite, VmDebuggerValuePreview,
+    BlueJsAnimationFrameRun, BlueJsAstNodeKind, BlueJsProgramDebugError, BlueJsProgramHandle,
+    BlueJsProgramRegistry, BlueJsProgramV1, BlueJsSafePoint, BlueJsSourceIdentity, BlueJsTimerRun,
+    Bytecode, HeapError, HeapStats, HostFunction, HostObject, HostObjectFactory, HostObjectFamily,
+    HostObjectKey, HostObjectMethod, HostObjectPairMethod, RuntimeError, Value, Vm, VmConfig,
+    VmDebuggerExecutionState, VmDebuggerInspection, VmDebuggerLinkedPauseTarget,
+    VmDebuggerNestedExecutionState, VmDebuggerScopeEntry, VmDebuggerStackSnapshot,
+    VmDebuggerThrowSite, VmDebuggerValuePreview,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -49,7 +50,8 @@ impl BlueJsPageOrigin {
 /// Limits and VM policy for every realm owned by one page runtime.
 #[derive(Debug, Clone, Copy)]
 pub struct BlueJsPageRuntimeConfig {
-    /// VM limits copied into each newly created tab realm.
+    /// VM limits copied into each newly created tab realm. `heap.max_heap_bytes`
+    /// also bounds all managed storage in that document's ShadowRealms.
     pub vm: VmConfig,
     /// Maximum concurrently live tab realms.
     pub max_realms: usize,
@@ -78,8 +80,13 @@ pub struct BlueJsPageRealmStats {
     pub tab_id: u64,
     pub origin: BlueJsPageOrigin,
     pub program_count: usize,
+    /// Root bytecode plus immutable diagnostic maps admitted for its programs.
     pub bytecode_bytes: usize,
     pub heap: HeapStats,
+    /// Managed storage across this document's root VM and all ShadowRealms.
+    pub document_heap_bytes: usize,
+    /// Owned document scheduling state, including ShadowRealms.
+    pub scheduling: crate::HostSchedulingUsage,
 }
 
 /// Source-free state returned by the bounded native-debugger root-frame
@@ -212,6 +219,31 @@ pub struct BlueJsHostBindingRegistrar<'vm> {
 }
 
 impl BlueJsHostBindingRegistrar<'_> {
+    /// Installs an owner-selected Promise-returning operation. Only primitive
+    /// arguments and an opaque completion token reach the external service.
+    pub fn install_async_global_function(
+        &mut self,
+        name: &str,
+        length: u32,
+        source: crate::HostTaskSource,
+        function: impl crate::HostAsyncFunction,
+    ) -> Result<(), RuntimeError> {
+        self.vm
+            .install_host_async_function(name, length, source, function)
+    }
+
+    /// Installs a Promise-returning method with exact wrapper receiver checks.
+    pub fn install_async_host_object_method(
+        &mut self,
+        family: HostObjectFamily,
+        name: &str,
+        length: u32,
+        source: crate::HostTaskSource,
+        method: impl crate::HostAsyncObjectMethod,
+    ) -> Result<(), RuntimeError> {
+        self.vm
+            .install_host_async_object_method(family, name, length, source, method)
+    }
     pub fn install_global_family_object(
         &mut self,
         name: &str,
@@ -249,6 +281,48 @@ impl BlueJsHostBindingRegistrar<'_> {
         function: impl HostFunction,
     ) -> Result<(), RuntimeError> {
         self.vm.install_host_function(name, length, function)
+    }
+
+    /// Installs `setTimeout`, `setInterval`, `clearTimeout`,
+    /// `clearInterval` and `queueMicrotask`. Callbacks stay in the realm's
+    /// VM and run only when the host calls
+    /// [`BlueJsPageRuntime::run_due_timers`] with its own clock.
+    pub fn install_host_timers(&mut self) -> Result<(), RuntimeError> {
+        self.vm.install_host_timer_functions()
+    }
+
+    /// Installs frame scheduling globals without creating a task or clock.
+    /// The host must call the separate render entry with its frame timestamp.
+    pub fn install_host_animation_frames(&mut self) -> Result<(), RuntimeError> {
+        self.vm.install_host_animation_frame_functions()
+    }
+
+    /// Installs global-object aliases for this top-level page document.
+    /// The owner must not use this profile for nested browsing contexts.
+    pub fn install_window_aliases(&mut self) -> Result<(), RuntimeError> {
+        self.vm.install_window_aliases()
+    }
+
+    pub fn install_host_console(&mut self) -> Result<(), RuntimeError> {
+        self.vm.install_host_console()
+    }
+
+    pub fn install_host_error_reporting(&mut self) -> Result<(), RuntimeError> {
+        self.vm.install_host_error_reporting()
+    }
+
+    pub fn install_host_rejection_tracking(&mut self) -> Result<(), RuntimeError> {
+        self.vm.install_host_rejection_tracking()
+    }
+
+    /// Installs the same functions with a host-owned monotonic millisecond
+    /// clock. Scheduling samples it after argument conversion and interval
+    /// callbacks, so long-running scripts do not schedule against an old tick.
+    pub fn install_host_timers_with_clock(
+        &mut self,
+        clock: impl Fn() -> u64 + 'static,
+    ) -> Result<(), RuntimeError> {
+        self.vm.install_host_timer_functions_with_clock(clock)
     }
 
     /// Installs one opaque host object as a global in this realm.
@@ -421,7 +495,9 @@ impl BlueJsPageRuntime {
                 limit: self.config.max_realms,
             });
         }
-        let vm = Vm::new(self.config.vm).map_err(BlueJsPageRuntimeError::VmInitialization)?;
+        let mut vm = Vm::new(self.config.vm).map_err(BlueJsPageRuntimeError::VmInitialization)?;
+        vm.use_bounded_host_microtask_checkpoints()
+            .map_err(BlueJsPageRuntimeError::Runtime)?;
         self.realms.insert(
             tab_id,
             PageRealm {
@@ -450,7 +526,9 @@ impl BlueJsPageRuntime {
             return Err(BlueJsPageRuntimeError::UnknownRealm(tab_id));
         }
         // The configuration already created this tab's realm, so it is valid.
-        let vm = Vm::new(self.config.vm).expect("the realm's own VM configuration is valid");
+        let mut vm = Vm::new(self.config.vm).expect("the realm's own VM configuration is valid");
+        vm.use_bounded_host_microtask_checkpoints()
+            .expect("a fresh realm has no retained agent or scheduling payload");
         let previous = self
             .realms
             .insert(
@@ -501,6 +579,133 @@ impl BlueJsPageRuntime {
             .map_err(BlueJsPageRuntimeError::HostBinding)
     }
 
+    /// The earliest pending timer due time (host milliseconds) in one tab
+    /// realm, or `None` when empty or debugger-paused. Navigation discards every
+    /// timer along with the realm's VM.
+    pub fn next_timer_due(&self, tab_id: u64) -> Result<Option<u64>, BlueJsPageRuntimeError> {
+        self.realms
+            .get(&tab_id)
+            .map(|realm| realm.vm.next_host_timer_due())
+            .ok_or(BlueJsPageRuntimeError::UnknownRealm(tab_id))
+    }
+
+    /// Runs the timers of one tab realm that are due at `now_ms`, one task
+    /// each with a microtask checkpoint after it. The host supplies a
+    /// monotonic millisecond clock; see [`Vm::run_due_host_timers`].
+    pub fn run_due_timers(
+        &mut self,
+        tab_id: u64,
+        now_ms: u64,
+    ) -> Result<BlueJsTimerRun, BlueJsPageRuntimeError> {
+        let realm = self
+            .realms
+            .get_mut(&tab_id)
+            .ok_or(BlueJsPageRuntimeError::UnknownRealm(tab_id))?;
+        realm
+            .vm
+            .run_due_host_timers(now_ms)
+            .map_err(BlueJsPageRuntimeError::Runtime)
+    }
+
+    /// Runs at most `max_tasks` (capped at 64) across due timers and document
+    /// browser work, checkpointing each task. Render callbacks use their
+    /// separate entry. A zero wake means another task can run immediately.
+    pub fn run_task_turn(
+        &mut self,
+        tab_id: u64,
+        now_ms: u64,
+        max_tasks: usize,
+    ) -> Result<crate::BlueJsTaskTurn, BlueJsPageRuntimeError> {
+        self.realms
+            .get_mut(&tab_id)
+            .ok_or(BlueJsPageRuntimeError::UnknownRealm(tab_id))?
+            .vm
+            .run_host_task_turn(now_ms, max_tasks)
+            .map_err(BlueJsPageRuntimeError::Runtime)
+    }
+
+    /// Queues one exact-realm completion without running JavaScript. Returns
+    /// false for a stale, foreign, already queued or completed capability.
+    pub fn queue_host_promise_completion(
+        &mut self,
+        tab_id: u64,
+        token: crate::HostPromiseToken,
+        completion: crate::HostPromiseCompletion,
+    ) -> Result<bool, BlueJsPageRuntimeError> {
+        self.realms
+            .get_mut(&tab_id)
+            .ok_or(BlueJsPageRuntimeError::UnknownRealm(tab_id))?
+            .vm
+            .queue_host_promise_completion(token, completion)
+            .map_err(BlueJsPageRuntimeError::Runtime)
+    }
+
+    /// Earliest relative task wake, including immediately runnable browser
+    /// work and future abort deadlines. Paused documents have no runnable wake.
+    pub fn next_task_wake_in_ms(
+        &mut self,
+        tab_id: u64,
+        now_ms: u64,
+    ) -> Result<Option<u64>, BlueJsPageRuntimeError> {
+        self.realms
+            .get_mut(&tab_id)
+            .ok_or(BlueJsPageRuntimeError::UnknownRealm(tab_id))?
+            .vm
+            .next_host_task_wake(now_ms)
+            .map_err(BlueJsPageRuntimeError::Runtime)
+    }
+
+    /// Drains copied console records for this exact realm without running JS.
+    pub fn drain_console(
+        &mut self,
+        tab_id: u64,
+    ) -> Result<crate::HostConsoleBatch, BlueJsPageRuntimeError> {
+        self.realms
+            .get_mut(&tab_id)
+            .ok_or(BlueJsPageRuntimeError::UnknownRealm(tab_id))?
+            .vm
+            .drain_host_console()
+            .map_err(BlueJsPageRuntimeError::Runtime)
+    }
+
+    /// Document-owned scheduling counts and payloads, including the realm's
+    /// ShadowRealms. Resource-failed documents require replacement/close.
+    pub fn host_scheduling_usage(
+        &mut self,
+        tab_id: u64,
+    ) -> Result<crate::HostSchedulingUsage, BlueJsPageRuntimeError> {
+        self.realms
+            .get_mut(&tab_id)
+            .ok_or(BlueJsPageRuntimeError::UnknownRealm(tab_id))?
+            .vm
+            .host_scheduling_usage()
+            .map_err(BlueJsPageRuntimeError::Runtime)
+    }
+
+    /// Whether this realm has runnable frame callbacks. Paused debugger
+    /// continuations retain callbacks but suppress rendering wake-ups.
+    pub fn animation_frame_pending(&self, tab_id: u64) -> Result<bool, BlueJsPageRuntimeError> {
+        self.realms
+            .get(&tab_id)
+            .map(|realm| realm.vm.host_animation_frame_pending())
+            .ok_or(BlueJsPageRuntimeError::UnknownRealm(tab_id))
+    }
+
+    /// Runs one frame's callback snapshot and checkpoints before the host
+    /// performs layout/paint. Browser tasks and timers use separate entries.
+    pub fn run_animation_frame(
+        &mut self,
+        tab_id: u64,
+        timestamp_ms: f64,
+    ) -> Result<BlueJsAnimationFrameRun, BlueJsPageRuntimeError> {
+        self.realms
+            .get_mut(&tab_id)
+            .ok_or(BlueJsPageRuntimeError::UnknownRealm(tab_id))?
+            .vm
+            .run_host_animation_frame(timestamp_ms)
+            .map_err(BlueJsPageRuntimeError::Runtime)
+    }
+
     /// Compiles and retains one caller-authorized structured program. The
     /// source identity is carried unchanged into the generation registry, and
     /// an origin mismatch or resource admission failure executes nothing.
@@ -510,6 +715,17 @@ impl BlueJsPageRuntime {
         origin: &BlueJsPageOrigin,
         source: BlueJsSourceIdentity,
         program: &BlueJsProgramV1,
+    ) -> Result<BlueJsProgramHandle, BlueJsPageRuntimeError> {
+        self.install_program_internal(tab_id, origin, source, program, false)
+    }
+
+    fn install_program_internal(
+        &mut self,
+        tab_id: u64,
+        origin: &BlueJsPageOrigin,
+        source: BlueJsSourceIdentity,
+        program: &BlueJsProgramV1,
+        diagnostics: bool,
     ) -> Result<BlueJsProgramHandle, BlueJsPageRuntimeError> {
         let realm = self
             .realms
@@ -535,10 +751,12 @@ impl BlueJsPageRuntime {
                 ));
             }
         }
-        let handle = self
-            .registry
-            .install(source, program)
-            .map_err(BlueJsPageRuntimeError::ProgramRegistry)?;
+        let installed = if diagnostics {
+            self.registry.install_for_diagnostics(source, program)
+        } else {
+            self.registry.install(source, program)
+        };
+        let handle = installed.map_err(BlueJsPageRuntimeError::ProgramRegistry)?;
         let bytecode_bytes = self
             .registry
             .get(handle)
@@ -573,6 +791,56 @@ impl BlueJsPageRuntime {
         Ok(handle)
     }
 
+    /// Installs source metadata in the same admission transaction as its code.
+    /// The builder sees only the immutable generation-bound registry and runs
+    /// before JavaScript executes. Its error, a malformed map or an excessive
+    /// combined code/map charge discards the candidate program entirely.
+    pub fn install_program_with_diagnostics<E>(
+        &mut self,
+        tab_id: u64,
+        origin: &BlueJsPageOrigin,
+        source: BlueJsSourceIdentity,
+        program: &BlueJsProgramV1,
+        build_map: impl FnOnce(
+            &BlueJsProgramRegistry,
+            BlueJsProgramHandle,
+        ) -> Result<crate::diagnostics::DiagnosticSourceMap, E>,
+    ) -> Result<BlueJsProgramHandle, E>
+    where
+        E: From<BlueJsPageRuntimeError>,
+    {
+        let handle = self
+            .install_program_internal(tab_id, origin, source, program, true)
+            .map_err(E::from)?;
+        let result = (|| {
+            let map = build_map(&self.registry, handle)?;
+            let realm = self.realms.get(&tab_id).expect("new program owner");
+            let total = realm
+                .bytecode_bytes
+                .checked_add(map.payload_bytes())
+                .filter(|total| *total <= self.config.max_bytecode_bytes_per_realm)
+                .ok_or_else(|| {
+                    E::from(BlueJsPageRuntimeError::BytecodeLimit {
+                        tab_id,
+                        limit: self.config.max_bytecode_bytes_per_realm,
+                    })
+                })?;
+            self.registry
+                .bind_diagnostic_sources(handle, map)
+                .map_err(|error| E::from(BlueJsPageRuntimeError::DiagnosticSourceMap(error)))?;
+            self.realms
+                .get_mut(&tab_id)
+                .expect("new program owner")
+                .bytecode_bytes = total;
+            Ok(handle)
+        })();
+        if result.is_err() {
+            self.discard_program(tab_id, handle)
+                .expect("failed pre-execution candidate remains owned");
+        }
+        result
+    }
+
     /// Drops one installed program before it executes. The runtime verifies
     /// tab ownership, releases its root-bytecode charge, and invalidates the
     /// generation together so a failed higher-level attachment cannot leave an
@@ -595,7 +863,8 @@ impl BlueJsPageRuntime {
             .registry
             .get(handle)
             .expect("an owned handle is live in the registry");
-        let bytecode_bytes = compiled.bytecode().bytes().len();
+        let bytecode_bytes =
+            compiled.bytecode().bytes().len() + compiled.bytecode().diagnostic_source_map_bytes();
         let module_id = matches!(
             compiled.ast_nodes().first().map(|node| node.kind()),
             Some(BlueJsAstNodeKind::Module)
@@ -625,6 +894,10 @@ impl BlueJsPageRuntime {
     /// Executes one retained script or module in its owning tab realm. The
     /// program's structured root selects classic-script or module evaluation;
     /// a handle from another tab can never be executed here.
+    /// The embedding host must finish script cleanup with a bounded microtask
+    /// checkpoint, including when the program throws. Raw program execution
+    /// leaves classic-script jobs pending for debugger and event-loop owners;
+    /// module evaluation may advance top-level-await jobs within the same cap.
     pub fn execute_program(
         &mut self,
         tab_id: u64,
@@ -649,22 +922,17 @@ impl BlueJsPageRuntime {
                 .expect("a program has a root node");
             (root, compiled.bytecode().clone())
         };
-        let realm = self
-            .realms
-            .get_mut(&tab_id)
-            .expect("realm ownership was checked before the registry lookup");
-        // An installed program's root is a script or a module.
         if root == BlueJsAstNodeKind::Module {
-            realm
-                .vm
-                .execute_module(&bytecode)
-                .map_err(BlueJsPageRuntimeError::Runtime)
-        } else {
-            realm
-                .vm
-                .execute_script(&bytecode)
-                .map_err(BlueJsPageRuntimeError::Runtime)
+            // The graph evaluator owns top-level-await continuations; the
+            // synchronous bytecode entrypoint cannot suspend at `await`.
+            return self.execute_module_graph(tab_id, handle, [handle]);
         }
+        self.realms
+            .get_mut(&tab_id)
+            .expect("realm ownership was checked before the registry lookup")
+            .vm
+            .execute_script(&bytecode)
+            .map_err(BlueJsPageRuntimeError::Runtime)
     }
 
     /// Executes one exact classic page program until a verified instruction
@@ -755,9 +1023,65 @@ impl BlueJsPageRuntime {
         handle: BlueJsProgramHandle,
         safe_point: BlueJsSafePoint,
     ) -> Result<BlueJsPageDebuggerNestedExecutionState, BlueJsPageRuntimeError> {
+        self.execute_program_until_nested_debugger_pause_with_intermediate(
+            tab_id, handle, safe_point, None,
+        )
+    }
+
+    /// Starts a classic script whose selected child is called through one
+    /// separately installed, same-realm loader program. Both handles are
+    /// checked before executing the generated root. The ordinary classic
+    /// stack operation remains unavailable for this cross-program chain.
+    pub fn execute_program_until_foreign_intermediate_debugger_pause(
+        &mut self,
+        tab_id: u64,
+        handle: BlueJsProgramHandle,
+        loader: BlueJsProgramHandle,
+        safe_point: BlueJsSafePoint,
+    ) -> Result<BlueJsPageDebuggerNestedExecutionState, BlueJsPageRuntimeError> {
+        self.execute_program_until_nested_debugger_pause_with_intermediate(
+            tab_id,
+            handle,
+            safe_point,
+            Some(loader),
+        )
+    }
+
+    fn execute_program_until_nested_debugger_pause_with_intermediate(
+        &mut self,
+        tab_id: u64,
+        handle: BlueJsProgramHandle,
+        safe_point: BlueJsSafePoint,
+        foreign_loader: Option<BlueJsProgramHandle>,
+    ) -> Result<BlueJsPageDebuggerNestedExecutionState, BlueJsPageRuntimeError> {
         self.validate_safe_point(tab_id, handle, safe_point)?;
         if safe_point.code_unit.ordinal() == 0 {
             return Err(BlueJsPageRuntimeError::DebuggerNestedCodeUnitOnly);
+        }
+        if let Some(loader) = foreign_loader {
+            let realm = self
+                .realms
+                .get(&tab_id)
+                .expect("safe point validated the realm");
+            if !realm.programs.contains(&loader) {
+                return Err(BlueJsPageRuntimeError::ProgramNotOwnedByRealm {
+                    tab_id,
+                    handle: loader,
+                });
+            }
+            if loader == handle {
+                return Err(BlueJsPageRuntimeError::DebuggerNestedFrameUnavailable);
+            }
+            let installed_loader = self
+                .registry
+                .get(loader)
+                .expect("owned loader is live in the registry");
+            if !matches!(
+                installed_loader.ast_nodes().first().map(|node| node.kind()),
+                Some(BlueJsAstNodeKind::Script)
+            ) {
+                return Err(BlueJsPageRuntimeError::DebuggerRootScriptOnly);
+            }
         }
         let compiled = self
             .registry
@@ -771,11 +1095,22 @@ impl BlueJsPageRuntime {
         }
         let code = compiled.bytecode().clone();
         let realm = self.realms.get_mut(&tab_id).expect("validated live realm");
-        let state = realm.vm.execute_script_until_nested_debugger_pause(
-            &code,
-            safe_point.code_unit.ordinal(),
-            safe_point.bytecode_offset,
-        );
+        let state = if let Some(loader) = foreign_loader {
+            realm
+                .vm
+                .execute_script_until_foreign_intermediate_debugger_pause(
+                    &code,
+                    safe_point.code_unit.ordinal(),
+                    safe_point.bytecode_offset,
+                    loader.generation().as_u64(),
+                )
+        } else {
+            realm.vm.execute_script_until_nested_debugger_pause(
+                &code,
+                safe_point.code_unit.ordinal(),
+                safe_point.bytecode_offset,
+            )
+        };
         let state = state.map_err(BlueJsPageRuntimeError::Runtime)?;
         Ok(page_debugger_nested_execution_state(
             realm, tab_id, handle, state,
@@ -873,7 +1208,7 @@ impl BlueJsPageRuntime {
         frame: BlueJsPageDebuggerLinkedFrame,
         max_frames: u32,
         max_scope_entries: u32,
-    ) -> Result<VmDebuggerStackSnapshot, BlueJsPageRuntimeError> {
+    ) -> Result<VmDebuggerInspection<VmDebuggerStackSnapshot>, BlueJsPageRuntimeError> {
         let realm = self
             .realms
             .get(&tab_id)
@@ -900,6 +1235,46 @@ impl BlueJsPageRuntime {
         Ok(snapshot)
     }
 
+    /// Reads the exact child, foreign loader closure and emitted root in
+    /// child-first order. A live same-realm loader handle must match the VM's
+    /// actual intermediate generation; no frame is relabeled.
+    pub fn debugger_foreign_intermediate_stack_snapshot(
+        &self,
+        tab_id: u64,
+        frame: BlueJsPageDebuggerFrame,
+        loader: BlueJsProgramHandle,
+        max_frames: u32,
+        max_scope_entries: u32,
+    ) -> Result<VmDebuggerInspection<VmDebuggerStackSnapshot>, BlueJsPageRuntimeError> {
+        let realm = self
+            .realms
+            .get(&tab_id)
+            .ok_or(BlueJsPageRuntimeError::UnknownRealm(tab_id))?;
+        if frame.tab_id != tab_id
+            || realm.debugger_nested_frame != Some(frame)
+            || !realm.programs.contains(&frame.program)
+            || !realm.programs.contains(&loader)
+            || frame.program == loader
+        {
+            return Err(BlueJsPageRuntimeError::DebuggerNestedFrameUnavailable);
+        }
+        let snapshot = realm
+            .vm
+            .debugger_foreign_intermediate_stack_snapshot(
+                frame.invocation_serial,
+                loader.generation().as_u64(),
+                max_frames,
+                max_scope_entries,
+            )
+            .map_err(BlueJsPageRuntimeError::Runtime)?;
+        if snapshot.program_generation != frame.program.generation().as_u64()
+            || snapshot.frames[0].code_unit_ordinal != frame.code_unit_ordinal
+        {
+            return Err(BlueJsPageRuntimeError::DebuggerNestedFrameUnavailable);
+        }
+        Ok(snapshot)
+    }
+
     /// Copies one active entry-root binding while its dependency child is
     /// paused. Both page-owned programs and the complete retained stack must
     /// still match the caller's snapshot before the native VM reads the slot.
@@ -909,9 +1284,9 @@ impl BlueJsPageRuntime {
         frame: BlueJsPageDebuggerLinkedFrame,
         expected_stack: &VmDebuggerStackSnapshot,
         entry: VmDebuggerScopeEntry,
-    ) -> Result<VmDebuggerValuePreview, BlueJsPageRuntimeError> {
+    ) -> Result<VmDebuggerInspection<VmDebuggerValuePreview>, BlueJsPageRuntimeError> {
         let current = self.debugger_linked_stack_snapshot(tab_id, frame, 2, 256)?;
-        if &current != expected_stack {
+        if current.as_ref() != expected_stack {
             return Err(BlueJsPageRuntimeError::DebuggerNestedFrameUnavailable);
         }
         let realm = self
@@ -924,8 +1299,9 @@ impl BlueJsPageRuntime {
             .map_err(BlueJsPageRuntimeError::Runtime)
     }
 
-    /// Copies only the retained paused root, or the exact nested child and
-    /// its waiting root, in child-first order. The selected program must
+    /// Copies only the retained paused root, or the exact nested child,
+    /// optional intermediate classic caller and waiting root, in child-first
+    /// order. The selected program must
     /// still belong to this tab and match the VM's installed generation.
     pub fn debugger_stack_snapshot(
         &self,
@@ -934,7 +1310,7 @@ impl BlueJsPageRuntime {
         frame: Option<BlueJsPageDebuggerFrame>,
         max_frames: u32,
         max_scope_entries: u32,
-    ) -> Result<VmDebuggerStackSnapshot, BlueJsPageRuntimeError> {
+    ) -> Result<VmDebuggerInspection<VmDebuggerStackSnapshot>, BlueJsPageRuntimeError> {
         let realm = self
             .realms
             .get(&tab_id)
@@ -978,7 +1354,7 @@ impl BlueJsPageRuntime {
         program: BlueJsProgramHandle,
         frame: Option<BlueJsPageDebuggerFrame>,
         target: BlueJsPageDebuggerValueTarget,
-    ) -> Result<VmDebuggerValuePreview, BlueJsPageRuntimeError> {
+    ) -> Result<VmDebuggerInspection<VmDebuggerValuePreview>, BlueJsPageRuntimeError> {
         // Reuse the page ownership, generation and invocation checks before
         // the native VM checks the selected safe point and active slot.
         self.debugger_stack_snapshot(tab_id, program, frame, 2, 256)?;
@@ -1075,11 +1451,8 @@ impl BlueJsPageRuntime {
             .get_mut(&tab_id)
             .ok_or(BlueJsPageRuntimeError::UnknownRealm(tab_id))?
             .vm;
-        let default_prevented = vm
-            .dispatch_host_click(family, key)
-            .map_err(BlueJsPageRuntimeError::Runtime)?;
-        self.run_click_microtask_checkpoint(tab_id)?;
-        Ok(default_prevented)
+        vm.run_host_event_turn(|vm| vm.dispatch_host_click(family, key))
+            .map_err(BlueJsPageRuntimeError::Runtime)
     }
 
     pub fn dispatch_host_file_selection_event(
@@ -1093,9 +1466,8 @@ impl BlueJsPageRuntime {
             .get_mut(&tab_id)
             .ok_or(BlueJsPageRuntimeError::UnknownRealm(tab_id))?
             .vm
-            .dispatch_host_file_selection_event(family, path, kind)
-            .map_err(BlueJsPageRuntimeError::Runtime)?;
-        self.run_click_microtask_checkpoint(tab_id)
+            .run_host_event_turn(|vm| vm.dispatch_host_file_selection_event(family, path, kind))
+            .map_err(BlueJsPageRuntimeError::Runtime)
     }
 
     pub fn dispatch_host_drag_event(
@@ -1105,15 +1477,12 @@ impl BlueJsPageRuntime {
         path: &[HostObjectKey],
         event: &crate::HostDragEventData,
     ) -> Result<crate::HostDragEventOutcome, BlueJsPageRuntimeError> {
-        let result = self
-            .realms
+        self.realms
             .get_mut(&tab_id)
             .ok_or(BlueJsPageRuntimeError::UnknownRealm(tab_id))?
             .vm
-            .dispatch_host_drag_event(family, path, event)
-            .map_err(BlueJsPageRuntimeError::Runtime)?;
-        self.run_click_microtask_checkpoint(tab_id)?;
-        Ok(result)
+            .run_host_event_turn(|vm| vm.dispatch_host_drag_event(family, path, event))
+            .map_err(BlueJsPageRuntimeError::Runtime)
     }
 
     /// One browser turn, after document scripts or the enclosing native default
@@ -1129,6 +1498,20 @@ impl BlueJsPageRuntime {
             .map_err(BlueJsPageRuntimeError::Runtime)
     }
 
+    /// Performs bounded HTML script cleanup in one exact live realm. Hosts
+    /// call this after a script completes or throws, before starting the next
+    /// declaration. Page exceptions end only the offending job; the return
+    /// value counts them for the host's error sink. A resource failure stops
+    /// the checkpoint. A debugger-paused script must first resume.
+    pub fn run_microtask_checkpoint(&mut self, tab_id: u64) -> Result<u32, BlueJsPageRuntimeError> {
+        self.realms
+            .get_mut(&tab_id)
+            .ok_or(BlueJsPageRuntimeError::UnknownRealm(tab_id))?
+            .vm
+            .run_host_microtask_checkpoint()
+            .map_err(BlueJsPageRuntimeError::Runtime)
+    }
+
     /// Completes the same bounded checkpoint for a click in a realm with no
     /// event bindings. Pending jobs from its preceding script turn cannot be
     /// deferred past a core default action merely because it has no listener.
@@ -1136,12 +1519,11 @@ impl BlueJsPageRuntime {
         &mut self,
         tab_id: u64,
     ) -> Result<(), BlueJsPageRuntimeError> {
-        const MAX_CLICK_MICROTASK_JOBS: usize = 256;
         self.realms
             .get_mut(&tab_id)
             .ok_or(BlueJsPageRuntimeError::UnknownRealm(tab_id))?
             .vm
-            .run_promise_jobs_bounded(MAX_CLICK_MICROTASK_JOBS)
+            .run_host_microtask_checkpoint_bounded(Vm::MAX_HOST_EVENT_MICROTASK_JOBS)
             .map_err(BlueJsPageRuntimeError::Runtime)?;
         Ok(())
     }
@@ -1413,6 +1795,8 @@ impl BlueJsPageRuntime {
             program_count: realm.programs.len(),
             bytecode_bytes: realm.bytecode_bytes,
             heap: realm.vm.heap().stats(),
+            document_heap_bytes: realm.vm.heap().document_heap_bytes(),
+            scheduling: realm.vm.host_scheduling_snapshot(),
         })
     }
 
@@ -1570,6 +1954,7 @@ pub enum BlueJsPageRuntimeError {
     VmInitialization(HeapError),
     HostBinding(RuntimeError),
     ProgramRegistry(BlueJsProgramDebugError),
+    DiagnosticSourceMap(crate::diagnostics::DiagnosticSourceMapError),
     Runtime(RuntimeError),
 }
 
@@ -1637,6 +2022,9 @@ impl fmt::Display for BlueJsPageRuntimeError {
                 formatter,
                 "BlueJS program registry rejected page program: {error}"
             ),
+            Self::DiagnosticSourceMap(error) => {
+                write!(formatter, "page diagnostic metadata rejected: {error}")
+            }
             Self::Runtime(error) => write!(formatter, "BlueJS page program failed: {error}"),
         }
     }
@@ -1648,6 +2036,7 @@ impl std::error::Error for BlueJsPageRuntimeError {
             Self::VmInitialization(error) => Some(error),
             Self::HostBinding(error) => Some(error),
             Self::ProgramRegistry(error) => Some(error),
+            Self::DiagnosticSourceMap(error) => Some(error),
             Self::Runtime(error) => Some(error),
             _ => None,
         }

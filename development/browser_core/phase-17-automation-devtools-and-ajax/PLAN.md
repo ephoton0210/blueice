@@ -2,11 +2,17 @@
 
 [← Back to plan](../BROWSER_CORE_PLAN.md)
 
-**Status**: Slice 1 ("foundations and safe inspection") is done, all four items — see "Wiring design" below for the concrete detail on each. BlueIce still has no page debugger, Selenium/WebDriver server, full Playwright-compatible client surface, Postman-like API/SOAP client, `fetch`, `XMLHttpRequest`, or script-originated request path — that is Slices 2 through 4's own scope, not started.
-
-BlueIce has multi-tab/context IPC/MCP control, sealed compiler queries and a bounded owner-scoped BlueJS debugger endpoint with generation-fenced execution controls. Puppeteer still drives Chromium only in the differential-test harness. Complete native DevTools, Selenium/WebDriver/BiDi, Playwright/CDP adapters, API/SOAP workbench, `fetch`, `XMLHttpRequest` and the general page-originated request service remain open.
+**Status**: Slice 1 foundations and safe inspection are implemented. Later slices are in progress — BlueIce has multi-tab/context IPC/MCP control, sealed compiler queries and a bounded owner-scoped BlueJS debugger endpoint with generation-fenced execution controls. Puppeteer still drives Chromium only in the differential-test harness. Complete native DevTools, Selenium/WebDriver/BiDi, Playwright/CDP adapters, API/SOAP workbench, `fetch`, `XMLHttpRequest` and the general page-originated request service remain open.
 
 > **Sequencing note (2026-10-13):** the first vertical slice of `fetch`/XHR, the page event loop, the DOM read/write surface and cookies is scheduled by [Phase 27](../phase-27-browsable-web-mvp/PLAN.md). Items it lands are checked off here, in the owning phase.
+
+**2026-10-15 engine prerequisite (M1k):** The public page runtime now supports
+owner-installed asynchronous functions and branded methods, opaque Promise
+completion tokens, queued networking/UI service delivery, cancellation and
+bounded wait/payload ownership. This supplies the engine host-wait mechanism;
+request-service policy and private IPC, complete Fetch/XHR semantics and native
+Core UI source integration remain open. See
+[the host async contract](../phase-13-bluejs-engine/HOST_ASYNC_OPERATIONS.md).
 
 ## Objective
 

@@ -5,6 +5,64 @@
 use super::*;
 
 #[cfg_attr(test, test)]
+fn nested_module_pause_retains_same_generation_intermediate_caller() {
+    let entry = "pages/three-frame.mjs";
+    let mut registry = BlueJsProgramRegistry::default();
+    let handle = registry
+        .install_precompiled(
+            BlueJsSourceIdentity::new(entry, "sha256:three-frame").unwrap(),
+            module_code("globalThis.calls = 0; function inner(){ globalThis.calls++; return 42; } function middle(){ inner(); return 42; } export const answer = middle();"),
+        )
+        .unwrap();
+    let installed = registry.get(handle).unwrap().bytecode().clone();
+    let generation = installed.debugger_program_generation.unwrap();
+    let graph = HashMap::from([(entry.to_string(), installed)]);
+    let mut vm = Vm::default();
+    let VmDebuggerNestedExecutionState::Paused {
+        frame_serial,
+        code_unit_ordinal: 1,
+        bytecode_offset: 0,
+    } = vm
+        .execute_module_graph_until_nested_debugger_pause(entry, &graph, 1, 0)
+        .unwrap()
+    else {
+        panic!("the same-generation module caller chain must pause at inner")
+    };
+    let stack = vm
+        .debugger_stack_snapshot(Some(frame_serial), 3, 256)
+        .unwrap();
+    assert_eq!(stack.frames.len(), 3);
+    assert_eq!(
+        stack
+            .frames
+            .iter()
+            .map(|frame| frame.program_generation)
+            .collect::<Vec<_>>(),
+        vec![generation; 3]
+    );
+    assert_eq!(
+        vm.lookup_global_name("calls").unwrap(),
+        Some(Value::Number(0.0))
+    );
+    assert!(matches!(
+        vm.step_debugger_nested_instruction(frame_serial).unwrap(),
+        VmDebuggerNestedExecutionState::Paused { .. }
+    ));
+    assert!(matches!(
+        vm.resume_debugger_nested_execution(frame_serial).unwrap(),
+        VmDebuggerNestedExecutionState::FrameReturned { .. }
+    ));
+    assert_eq!(
+        vm.resume_debugger_module_execution().unwrap(),
+        VmDebuggerExecutionState::Completed
+    );
+    assert_eq!(
+        vm.lookup_global_name("calls").unwrap(),
+        Some(Value::Number(1.0))
+    );
+}
+
+#[cfg_attr(test, test)]
 fn nested_module_pause_retains_its_entry_graph_after_dependency_evaluation() {
     let entry = "pages/entry.mjs";
     let dependency = "pages/dep.mjs";
@@ -178,18 +236,21 @@ fn linked_module_nested_pause_preserves_each_frame_generation() {
         .iter()
         .find(|entry| {
             vm.debugger_linked_value_preview(1, &stack, **entry)
+                .map(|inspection| inspection.as_ref().clone())
                 == Ok(VmDebuggerValuePreview::NumberBits(9.0_f64.to_bits()))
         })
         .copied()
         .expect("the retained entry root must expose its initialized slot");
     assert!(stack.frames[1].scope_entries.iter().any(|entry| matches!(
-        vm.debugger_linked_value_preview(1, &stack, *entry),
+        vm.debugger_linked_value_preview(1, &stack, *entry)
+            .map(|inspection| inspection.as_ref().clone()),
         Err(RuntimeError::Unsupported(
             "debugger value exceeds the payload byte budget"
         ))
     )));
     assert!(vm
         .debugger_linked_value_preview(2, &stack, root_entry)
+        .map(|inspection| inspection.as_ref().clone())
         .is_err());
     assert!(vm
         .debugger_linked_value_preview(
@@ -200,16 +261,19 @@ fn linked_module_nested_pause_preserves_each_frame_generation() {
                 ..root_entry
             },
         )
+        .map(|inspection| inspection.as_ref().clone())
         .is_err());
-    let mut moved_stack = stack.clone();
+    let mut moved_stack = stack.as_ref().clone();
     moved_stack.frames[0].bytecode_offset += 1;
     assert!(vm
         .debugger_linked_value_preview(1, &moved_stack, root_entry)
+        .map(|inspection| inspection.as_ref().clone())
         .is_err());
-    let mut truncated_stack = stack.clone();
+    let mut truncated_stack = stack.as_ref().clone();
     truncated_stack.frames[1].scope_truncated = true;
     assert!(vm
         .debugger_linked_value_preview(1, &truncated_stack, root_entry)
+        .map(|inspection| inspection.as_ref().clone())
         .is_err());
     assert!(matches!(
         vm.resume_debugger_nested_execution(1),
@@ -217,6 +281,7 @@ fn linked_module_nested_pause_preserves_each_frame_generation() {
     ));
     assert!(vm
         .debugger_linked_value_preview(1, &stack, root_entry)
+        .map(|inspection| inspection.as_ref().clone())
         .is_err());
     assert_eq!(
         vm.resume_debugger_module_execution(),
@@ -352,7 +417,10 @@ fn unhandled_nested_module_throw_releases_both_debugger_frames() {
     assert!(vm.debugger_nested_continuation.is_none());
     let record = vm.linked_record(entry).unwrap();
     assert!(!record.suspended);
-    assert_eq!(record.error, Some(Value::Number(7.0)));
+    assert_eq!(
+        record.error.as_ref().map(|error| error.value.clone()),
+        Some(Value::Number(7.0))
+    );
     assert_eq!(
         vm.execute_script(&code("1 + 1")).unwrap(),
         Value::Number(2.0)
@@ -802,7 +870,7 @@ fn paused_module_rejects_concurrent_entry_points_and_recovers_after_throw() {
     assert!(record.evaluated);
     assert!(!record.evaluating && !record.suspended);
     assert_eq!(
-        record.error,
+        record.error.as_ref().map(|error| error.value.clone()),
         Some(match &thrown {
             RuntimeError::Thrown(value) => value.clone(),
             _ => unreachable!("checked thrown completion"),
@@ -955,11 +1023,13 @@ fn module_root_step_retains_the_frame_across_branches_until_completion() {
 fn paused_continuation_iterator_edges_are_roots_at_gc_safepoints() {
     let mut vm = Vm::default();
     let iterator_record = vm.heap.alloc_object(None).unwrap();
+    let code = SavedRootCode::copy(&Bytecode::empty(), &mut vm).unwrap();
     vm.debugger_continuation = Some(DebuggerContinuation {
-        code: Bytecode::empty(),
+        code,
         pc: 0,
-        iterators: vec![Value::Object(iterator_record)],
-        handlers: Vec::new(),
+        iterators: vec![Value::Object(iterator_record)].into(),
+        handlers: Vec::new().into(),
+        _storage: None,
     });
 
     vm.with_roots(|heap| {
@@ -1040,7 +1110,8 @@ fn resumed_module_root_exhaustion_restores_terminal_state_and_retains_replayable
         });
         let offset = module_entry_offset(&program);
         let modules = HashMap::from([(entry.to_string(), program)]);
-        let required = if throws { 2 } else { 4 };
+        // Cached module values now retain a persistent record root as well.
+        let required = if throws { 3 } else { 5 };
         for remaining in 0..=required {
             let mut vm = Vm::default();
             vm.execute_script(&code("globalThis.retained = {answer:42};"))

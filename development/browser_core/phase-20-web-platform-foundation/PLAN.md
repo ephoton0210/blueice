@@ -6,6 +6,52 @@
 
 > **Sequencing note (2026-10-13):** the first vertical slice of `fetch`/XHR, the page event loop, the DOM read/write surface and cookies is scheduled by [Phase 27](../phase-27-browsable-web-mvp/PLAN.md). Items it lands are checked off here, in the owning phase.
 
+**2026-10-14 scheduling increment:** The integrated branch's latest
+owner-selected File DOM artifact, `core-script-dom-timers-v11`, adds typed
+callable timers and `queueMicrotask` to its existing 40-entry stream/DOM
+inventory. Child realms own and root the callbacks; Core drives bounded turns
+on its session tick and validates relative wake-up replies against the live
+document. Real JavaScript and BlueTS counter pages verify distinct unsolicited
+frames with matching Representation generations/text, plus timer cancellation
+and replacement lifetime behavior. See the
+[M1b record](../phase-13-bluejs-engine/BROWSER_INTEGRATION_MILESTONES.md#milestone-record).
+M1c extends the latest artifact to `core-script-dom-animation-frame-v12`
+(47 entries) and supplies a separate private v58 render entry, Core-owned
+software cadence, callback snapshots and pre-paint microtask cleanup. Typed and
+ordinary counter fixtures verify frame updates and direct rAF self-rearming.
+M1d adds document-owned scheduling admission (1,024 jobs, 1,024 waiting
+reactions/requests and 8 MiB retained payload), shared with ShadowRealms.
+M1e's private v59 stats and task/render replies charge that payload to the
+initiating Core tab, refresh it after callbacks and release it on lifecycle
+changes or realm revocation. M1f restores collectible Promise records and
+awaited for-await cleanup on the integrated Test262 line, with explicit roots
+for live async/host work and bounded page polling acceptance. M1g routes page
+FinalizationRegistry cleanup through the host browser turn, preserves
+unregister until delivery and shares document task admission with
+ShadowRealms. Task-source ordering and broader host-buffer/aggregate resource
+accounting remain open. M1h adds callback cleanup during native DOM dispatch,
+sharing its job budget and preserving fuel/frame roots while script-driven
+dispatch waits for the enclosing JavaScript. Acceptance is tracked in the
+[integration record](../phase-13-bluejs-engine/BROWSER_INTEGRATION_MILESTONES.md#milestone-record).
+
+M1i adds a bounded document timer/browser task entry and returns to Core after
+one selected task and checkpoint. Task/frame wake replies cover ready browser
+work and future abort deadlines. This offers rendering between ready tasks;
+general logical source ordering and network/UI policy remain open before Fetch.
+
+M1j assigns existing cleanup, file-reading, timer/abort and drag callback work
+to logical document sources. The shared monotonic clock and enqueue order cover
+same-document realms. Networking and child-queued UI work must join this source
+model through real typed ingress; see
+[the policy](../phase-13-bluejs-engine/HOST_TASK_SOURCES.md).
+
+M1k supplies the engine Promise/task hooks for asynchronous host services:
+owner-installed operations and branded methods, opaque completion capabilities,
+queued source delivery, cancellation and bounded VM-owned waits/payloads.
+Actual request-service policy, IPC, Fetch/XHR semantics and Core UI source
+integration remain open; see
+[the contract](../phase-13-bluejs-engine/HOST_ASYNC_OPERATIONS.md).
+
 ## Objective
 
 Make BlueIce capable of running ordinary interactive websites on one coherent web-platform model before adding specialised graphics, background execution or browser chrome. The compatibility baseline is the relevant [HTML Standard](https://html.spec.whatwg.org/multipage/), DOM, URL, Encoding, Fetch and related W3C/WHATWG specifications, delivered through explicit feature profiles and conformance tests rather than a claim that every API happens to work.

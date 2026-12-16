@@ -2,9 +2,95 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use super::super::argument_list_storage::ArgumentValues;
+use super::super::native_value_storage::NativeValue;
+use super::super::realm_call_storage::RealmCallRoots;
+use super::super::transport_buffer_storage::TransportVector;
 use super::*;
 
+#[cfg(any(test, coverage))]
+#[path = "../../../tests/fixtures/array_callback_storage.rs"]
+mod callback_storage_tests;
+
+#[cfg(any(test, coverage))]
+#[path = "../../../tests/fixtures/array_flatten_storage.rs"]
+mod flatten_storage_tests;
+
+#[cfg(any(test, coverage))]
+#[path = "../../../tests/fixtures/array_copy_storage.rs"]
+mod copy_storage_tests;
+
+#[derive(Clone, Copy)]
+struct ArrayFlattenFrame {
+    source: ObjectId,
+    len: u64,
+    index: u64,
+    depth: f64,
+}
+
+#[derive(Clone, Copy)]
+enum ArrayCallbackMethod {
+    ForEach,
+    Filter,
+    Map,
+    Every,
+    Some,
+    Find { reverse: bool, return_index: bool },
+}
+
 impl Vm {
+    fn array_flatten_frames(
+        &self,
+        source: ObjectId,
+        len: u64,
+        depth: f64,
+    ) -> Result<TransportVector<ArrayFlattenFrame>, RuntimeError> {
+        let owner = self.argument_list_owner()?;
+        TransportVector::capture(
+            std::iter::once(ArrayFlattenFrame {
+                source,
+                len,
+                index: 0,
+                depth,
+            }),
+            owner.as_ref(),
+        )
+    }
+
+    fn array_callback_arguments(
+        &self,
+        value: NativeValue,
+        index: u64,
+        object: ObjectId,
+    ) -> Result<TransportVector<Value>, RuntimeError> {
+        value.validate_owner()?;
+        let owner = self.argument_list_owner()?.or(value.owner_view()?);
+        let mut arguments = TransportVector::with_capacity(3, owner.as_ref())?;
+        arguments.push_owned(value)?;
+        arguments.push_owned(NativeValue::adopt(
+            Value::Number(index as f64),
+            owner.as_ref(),
+        )?)?;
+        arguments.push_owned(NativeValue::adopt(Value::Object(object), owner.as_ref())?)?;
+        Ok(arguments)
+    }
+
+    fn array_callback(
+        &mut self,
+        callback: &Value,
+        this_arg: &Value,
+        value: NativeValue,
+        index: u64,
+        object: ObjectId,
+    ) -> Result<NativeValue, RuntimeError> {
+        let arguments = self.array_callback_arguments(value, index, object)?;
+        let owner = arguments.owner_view()?;
+        let value = arguments.with_arguments(self, |vm, arguments| {
+            arguments.call_native_borrowed(vm, callback, this_arg)
+        })?;
+        NativeValue::adopt(value, owner.as_ref())
+    }
+
     /// ECMAScript `IsArray`, including the transparent Proxy recursion.
     pub(in super::super) fn is_array(&self, value: &Value) -> Result<bool, RuntimeError> {
         let Value::Object(mut object) = value else {
@@ -255,27 +341,7 @@ impl Vm {
         receiver: &Value,
         depth: &Value,
     ) -> Result<Value, RuntimeError> {
-        let object = self.coerce_object(receiver)?;
-        let base = self.stack.len();
-        self.stack.push(Value::Object(object));
-        self.stack.push(depth.clone());
-        let result = (|| {
-            let length = self.get_property(&Value::Object(object), &"length".into())?;
-            let length = self.coerce_length(&length)? as u64;
-            let depth = if *depth == Value::Undefined {
-                1.0
-            } else {
-                let number = self.coerce_number(depth)?;
-                let integer = if number.is_nan() { 0.0 } else { number.trunc() };
-                integer.max(0.0)
-            };
-            let target = self.array_species_create(object, 0)?;
-            self.stack.push(Value::Object(target));
-            self.array_flatten_into(target, object, length, depth, None)?;
-            Ok(Value::Object(target))
-        })();
-        self.stack.truncate(base);
-        result
+        self.array_flatten_method(receiver, depth, None)
     }
 
     /// `Array.prototype.flatMap`: the mapper's result is flattened one level.
@@ -285,33 +351,79 @@ impl Vm {
         mapper: &Value,
         this_arg: &Value,
     ) -> Result<Value, RuntimeError> {
-        let object = self.coerce_object(receiver)?;
-        let base = self.stack.len();
-        self.stack.push(Value::Object(object));
-        self.stack.push(mapper.clone());
-        self.stack.push(this_arg.clone());
-        let result = (|| {
-            let length = self.get_property(&Value::Object(object), &"length".into())?;
-            let length = self.coerce_length(&length)? as u64;
-            if !self.is_callable(mapper)? {
-                return Err(RuntimeError::TypeError(
-                    "Array.prototype.flatMap callback must be callable".into(),
-                ));
+        self.array_flatten_method(receiver, &Value::Number(1.0), Some((mapper, this_arg)))
+    }
+
+    fn array_flatten_method(
+        &mut self,
+        receiver: &Value,
+        depth: &Value,
+        mapper: Option<(&Value, &Value)>,
+    ) -> Result<Value, RuntimeError> {
+        let owner = self.argument_list_owner()?;
+        let roots = RealmCallRoots::new(
+            2 + usize::from(depth.object_id().is_some())
+                + mapper.map_or(0, |(mapper, receiver)| {
+                    usize::from(mapper.object_id().is_some())
+                        + usize::from(receiver.object_id().is_some())
+                }),
+            owner.as_ref(),
+        )?;
+        if let Some(receiver) = receiver.object_id() {
+            roots.push(&self.heap, receiver)?;
+        }
+        if let Some(depth) = depth.object_id() {
+            roots.push(&self.heap, depth)?;
+        }
+        if let Some((mapper, this_arg)) = mapper {
+            if let Some(mapper) = mapper.object_id() {
+                roots.push(&self.heap, mapper)?;
             }
-            let target = self.array_species_create(object, 0)?;
-            self.stack.push(Value::Object(target));
-            self.array_flatten_into(target, object, length, 1.0, Some((mapper, this_arg)))?;
+            if let Some(receiver) = this_arg.object_id() {
+                roots.push(&self.heap, receiver)?;
+            }
+        }
+        let result = self.with_realm_call_roots(roots.clone(), |vm| {
+            let object = vm.coerce_object(receiver)?;
+            if receiver.object_id().is_none() {
+                roots.push(&vm.heap, object)?;
+            }
+            let length = vm.get_property(&Value::Object(object), &"length".into())?;
+            let length = NativeValue::adopt(length, owner.as_ref())?;
+            let count = length.with_value(vm, |vm, value| vm.coerce_length(value))? as u64;
+            drop(length);
+            let depth = if let Some((mapper, _)) = mapper {
+                if !vm.is_callable(mapper)? {
+                    return Err(RuntimeError::TypeError(
+                        "Array.prototype.flatMap callback must be callable".into(),
+                    ));
+                }
+                1.0
+            } else if *depth == Value::Undefined {
+                1.0
+            } else {
+                let number = vm.coerce_number(depth)?;
+                let integer = if number.is_nan() { 0.0 } else { number.trunc() };
+                integer.max(0.0)
+            };
+            // A neutral Vm can perform the coercion under a document loan.
+            // Validate that same document before creating the species result.
+            if let Some(owner) = &owner {
+                owner.reserve_peer(0)?;
+            }
+            let target = vm.array_species_create(object, 0)?;
+            roots.push(&vm.heap, target)?;
+            vm.array_flatten_into(target, object, count, depth, mapper)?;
             Ok(Value::Object(target))
-        })();
-        self.stack.truncate(base);
+        });
+        if let Some(owner) = owner {
+            owner.reserve_peer(0)?;
+        }
         result
     }
 
-    /// `FlattenIntoArray`, run with an explicit frame list instead of Rust
-    /// recursion so that deeply nested (or cyclic) input is bounded by
-    /// `MAX_FLATTEN_NESTING` and reports a RangeError. Only the outermost
-    /// frame applies `mapper`, exactly as the recursive calls in the
-    /// specification omit it. Every frame's source stays on the VM stack.
+    /// Explicit paid frames replace Rust recursion. Only the outermost frame
+    /// applies the mapper; active source IDs have a parallel scoped root list.
     fn array_flatten_into(
         &mut self,
         target: ObjectId,
@@ -321,83 +433,91 @@ impl Vm {
         mapper: Option<(&Value, &Value)>,
     ) -> Result<(), RuntimeError> {
         const MAX_FLATTEN_NESTING: usize = 10_000;
-        struct Frame {
-            source: ObjectId,
-            len: u64,
-            index: u64,
-            depth: f64,
+        let owner = self.argument_list_owner()?;
+        let root_base = 1 + mapper.map_or(0, |(mapper, receiver)| {
+            usize::from(mapper.object_id().is_some()) + usize::from(receiver.object_id().is_some())
+        });
+        let roots = RealmCallRoots::new(root_base + 1, owner.as_ref())?;
+        roots.push(&self.heap, target)?;
+        if let Some((mapper, this_arg)) = mapper {
+            if let Some(mapper) = mapper.object_id() {
+                roots.push(&self.heap, mapper)?;
+            }
+            if let Some(receiver) = this_arg.object_id() {
+                roots.push(&self.heap, receiver)?;
+            }
         }
-        let base = self.stack.len();
-        self.stack.push(Value::Object(source));
-        let mut frames = vec![Frame {
-            source,
-            len: source_len,
-            index: 0,
-            depth,
-        }];
-        let mut target_index: u64 = 0;
-        let result = (|| {
-            while let Some(frame) = frames.last_mut() {
+        roots.push(&self.heap, source)?;
+        let result = self.with_realm_call_roots(roots.clone(), |vm| {
+            let mut frames = vm.array_flatten_frames(source, source_len, depth)?;
+            let mut target_index: u64 = 0;
+            loop {
+                frames.validate_owner()?;
+                let Some(frame) = frames.last_mut() else {
+                    break;
+                };
                 if frame.index >= frame.len {
-                    frames.pop();
-                    self.stack.pop();
+                    frames.truncate(frames.len() - 1);
+                    roots.truncate(root_base + frames.len());
                     continue;
                 }
-                self.charge_step()?;
+                vm.charge_step()?;
                 let (source, index, depth) = (frame.source, frame.index, frame.depth);
                 frame.index += 1;
                 let key: PropertyName = index.to_string().into();
-                if !self.has_property(source, &key)? {
+                let present = vm.has_property(source, &key)?;
+                frames.validate_owner()?;
+                if !present {
                     continue;
                 }
-                let step_base = self.stack.len();
-                let mut element = self.get_property(&Value::Object(source), &key)?;
-                self.stack.push(element.clone());
+                let element = vm.get_property(&Value::Object(source), &key)?;
+                let mut element = NativeValue::adopt(element, owner.as_ref())?;
                 if frames.len() == 1 {
                     if let Some((mapper, this_arg)) = mapper {
-                        element = self.call_native(
-                            mapper.clone(),
-                            this_arg.clone(),
-                            vec![element, Value::Number(index as f64), Value::Object(source)],
-                            false,
-                        )?;
-                        self.stack.push(element.clone());
+                        element = vm.array_callback(mapper, this_arg, element, index, source)?;
                     }
                 }
-                if depth > 0.0 && self.is_array(&element)? {
-                    let length = self.get_property(&element, &"length".into())?;
-                    let length = self.coerce_length(&length)? as u64;
-                    let inner = element
-                        .object_id()
-                        .expect("IsArray is only true for objects");
-                    if frames.len() >= MAX_FLATTEN_NESTING {
-                        return Err(RuntimeError::RangeError(
-                            "Array flattening is nested too deeply".into(),
-                        ));
-                    }
-                    self.stack.truncate(step_base);
-                    self.stack.push(Value::Object(inner));
-                    frames.push(Frame {
-                        source: inner,
-                        len: length,
-                        index: 0,
-                        depth: depth - 1.0,
-                    });
+                if depth > 0.0 && vm.is_array(element.value())? {
+                    element.with_owned(vm, |vm, element| {
+                        let length = vm.get_property(element.value(), &"length".into())?;
+                        let length = NativeValue::adopt(length, owner.as_ref())?;
+                        let count =
+                            length.with_value(vm, |vm, value| vm.coerce_length(value))? as u64;
+                        drop(length);
+                        let inner = element
+                            .value()
+                            .object_id()
+                            .expect("IsArray is only true for objects");
+                        if frames.len() >= MAX_FLATTEN_NESTING {
+                            return Err(RuntimeError::RangeError(
+                                "Array flattening is nested too deeply".into(),
+                            ));
+                        }
+                        // No guest call or safepoint separates frame admission
+                        // and publishing its source edge. Failure unwinds both.
+                        frames.push(ArrayFlattenFrame {
+                            source: inner,
+                            len: count,
+                            index: 0,
+                            depth: depth - 1.0,
+                        })?;
+                        roots.push_admitted(&vm.heap, inner)?;
+                        Ok(())
+                    })?;
                 } else {
-                    // FlattenIntoArray's `targetIndex >= 2^53 - 1` TypeError is
-                    // not reachable: the target holds every element in the heap.
-                    self.array_create_data_property_or_throw(
+                    vm.array_create_data_property_or_throw_owned(
                         target,
                         target_index.to_string().into(),
                         element,
                     )?;
                     target_index += 1;
-                    self.stack.truncate(step_base);
                 }
             }
             Ok(())
-        })();
-        self.stack.truncate(base);
+        });
+        if let Some(owner) = owner {
+            owner.reserve_peer(0)?;
+        }
         result
     }
 
@@ -406,35 +526,62 @@ impl Vm {
         receiver: &Value,
         separator: &Value,
     ) -> Result<Value, RuntimeError> {
-        let object = self.coerce_object(receiver)?;
-        self.stack.push(Value::Object(object));
-        let length = self.get_property(&Value::Object(object), &"length".into())?;
-        let length = self.coerce_length(&length)? as u64;
-        let separator = if *separator == Value::Undefined {
-            ",".into()
-        } else {
-            self.coerce_string(separator)?
-        };
-        if self.joining.contains(&object) {
-            return Ok(Value::String(JsString::default()));
-        }
-        self.joining.push(object);
-        let result = (|| {
-            let mut result = JsString::default();
-            for index in 0..length {
-                self.charge_step()?;
-                if index > 0 {
-                    native::append(&mut result, &separator, self.config.max_string_bytes)?;
-                }
-                let value = self.get_property(&Value::Object(object), &index.to_string().into())?;
-                if !matches!(value, Value::Null | Value::Undefined) {
-                    let value = self.coerce_string(&value)?;
-                    native::append(&mut result, &value, self.config.max_string_bytes)?;
-                }
+        let owner = self.argument_list_owner()?;
+        let roots = RealmCallRoots::new(2, owner.as_ref())?;
+        [receiver, separator]
+            .into_iter()
+            .filter_map(Value::object_id)
+            .try_for_each(|id| roots.push(&self.heap, id))?;
+        let result = self.with_realm_call_roots(roots.clone(), |vm| {
+            let object = vm.coerce_object(receiver)?;
+            if receiver.object_id().is_none() {
+                roots.push(&vm.heap, object)?;
             }
-            Ok(Value::String(result))
-        })();
-        self.joining.pop();
+            let length = vm.get_property(&Value::Object(object), &"length".into())?;
+            let length = NativeValue::adopt(length, owner.as_ref())?;
+            let count = length.with_value(vm, |vm, value| vm.coerce_length(value))? as u64;
+            drop(length);
+            let separator = if *separator == Value::Undefined {
+                ",".into()
+            } else {
+                vm.coerce_string(separator)?
+            };
+            let separator = NativeValue::adopt(Value::String(separator), owner.as_ref())?;
+            if vm.joining.contains(&object) {
+                return Ok(Value::String(JsString::default()));
+            }
+            vm.begin_array_join(object)?;
+            let result = (|| {
+                let mut result = TransportVector::<u16>::with_capacity(0, owner.as_ref())?;
+                for index in 0..count {
+                    vm.charge_step()?;
+                    if index > 0 {
+                        let Value::String(separator) = separator.value() else {
+                            unreachable!("the join separator was converted to a String")
+                        };
+                        result.append_string(separator, vm.config.max_string_bytes)?;
+                    }
+                    let value =
+                        vm.get_property(&Value::Object(object), &index.to_string().into())?;
+                    let value = NativeValue::adopt(value, owner.as_ref())?;
+                    if !matches!(value.value(), Value::Null | Value::Undefined) {
+                        let text = value.with_value(vm, |vm, value| vm.coerce_string(value))?;
+                        drop(value);
+                        let text = NativeValue::adopt(Value::String(text), owner.as_ref())?;
+                        let Value::String(text) = text.value() else {
+                            unreachable!("the join element was converted to a String")
+                        };
+                        result.append_string(text, vm.config.max_string_bytes)?;
+                    }
+                }
+                result.into_string()
+            })();
+            vm.end_array_join(object);
+            result
+        });
+        if let Some(owner) = owner {
+            owner.reserve_peer(0)?;
+        }
         result
     }
 
@@ -443,27 +590,36 @@ impl Vm {
         receiver: &Value,
         args: &[Value],
     ) -> Result<Value, RuntimeError> {
-        // §23.1.3.2 starts by boxing the receiver, then creates its result
-        // through ArraySpeciesCreate. A primitive receiver therefore becomes
-        // one non-spread element, while an Array Proxy can still select its
-        // species and spread through the normal internal-method boundary.
-        let original = self.coerce_object(receiver)?;
-        let base = self.stack.len();
-        self.stack.push(Value::Object(original));
-        self.stack.extend(args.iter().cloned());
-        let result = (|| {
-            let target = self.array_species_create(original, 0)?;
-            self.stack.push(Value::Object(target));
+        let owner = self.argument_list_owner()?;
+        let roots = RealmCallRoots::new(
+            2 + args.iter().filter_map(Value::object_id).count(),
+            owner.as_ref(),
+        )?;
+        if let Some(receiver) = receiver.object_id() {
+            roots.push(&self.heap, receiver)?;
+        }
+        args.iter()
+            .filter_map(Value::object_id)
+            .try_for_each(|id| roots.push(&self.heap, id))?;
+        let result = self.with_realm_call_roots(roots.clone(), |vm| {
+            let original = vm.coerce_object(receiver)?;
+            if receiver.object_id().is_none() {
+                roots.push(&vm.heap, original)?;
+            }
+            let target = vm.array_species_create(original, 0)?;
+            roots.push(&vm.heap, target)?;
+            let original = Value::Object(original);
             let mut index = 0_u64;
-            for value in std::iter::once(Value::Object(original)).chain(args.iter().cloned()) {
-                self.stack.push(value.clone());
-                let spreadable = self.array_is_concat_spreadable(&value)?;
-                // A spread element adds its length, any other one adds one.
+            // All object inputs are already pinned. Borrow primitive inputs
+            // until the leaf consumer admits its one required copy.
+            for value in std::iter::once(&original).chain(args.iter()) {
+                let spreadable = vm.array_is_concat_spreadable(value)?;
                 let length = if spreadable {
-                    let source = value.object_id().expect("only objects are spreadable");
-                    self.stack.push(Value::Object(source));
-                    let length = self.get_property(&Value::Object(source), &"length".into())?;
-                    self.coerce_length(&length)? as u64
+                    let length = vm.get_property(value, &"length".into())?;
+                    let length = NativeValue::adopt(length, owner.as_ref())?;
+                    let count = length.with_value(vm, |vm, value| vm.coerce_length(value))? as u64;
+                    drop(length);
+                    count
                 } else {
                     1
                 };
@@ -478,50 +634,54 @@ impl Vm {
                 if spreadable {
                     let source = value.object_id().expect("only objects are spreadable");
                     for source_index in 0..length {
-                        self.charge_step()?;
+                        vm.charge_step()?;
                         let key: PropertyName = source_index.to_string().into();
-                        if self.has_property(source, &key)? {
-                            let element = self.get_property(&Value::Object(source), &key)?;
-                            self.stack.push(element.clone());
-                            self.array_create_data_property_or_throw(
+                        let present = vm.has_property(source, &key)?;
+                        if let Some(owner) = &owner {
+                            owner.reserve_peer(0)?;
+                        }
+                        if present {
+                            let element = vm.get_property(value, &key)?;
+                            let element = NativeValue::adopt(element, owner.as_ref())?;
+                            vm.array_create_data_property_or_throw_owned(
                                 target,
                                 index.to_string().into(),
                                 element,
                             )?;
-                            self.stack.pop();
                         }
                         index += 1;
                     }
-                    self.stack.pop();
                 } else {
-                    self.array_create_data_property_or_throw(
+                    let value = NativeValue::copied(value, owner.as_ref())?;
+                    vm.array_create_data_property_or_throw_owned(
                         target,
                         index.to_string().into(),
                         value,
                     )?;
                     index += 1;
                 }
-                self.stack.pop();
             }
-            self.array_set_or_throw(target, "length".into(), &Value::Number(index as f64))?;
+            vm.array_set_or_throw(target, "length".into(), &Value::Number(index as f64))?;
             Ok(Value::Object(target))
-        })();
-        self.stack.truncate(base);
+        });
+        if let Some(owner) = owner {
+            owner.reserve_peer(0)?;
+        }
         result
     }
 
-    /// ECMAScript `IsConcatSpreadable`. The well-known-symbol lookup is
-    /// observable before `IsArray`; a false marker keeps even an Array (or an
-    /// Array Proxy) as a single element, while a true marker spreads an
-    /// arbitrary array-like object.
+    /// The marker getter runs before IsArray. Retain its scalar result and
+    /// original owner before inspecting it or entering a length getter.
     fn array_is_concat_spreadable(&mut self, value: &Value) -> Result<bool, RuntimeError> {
+        let owner = self.argument_list_owner()?;
         let Value::Object(_) = value else {
             return Ok(false);
         };
         let marker =
             self.get_property(value, &JsSymbol::well_known("isConcatSpreadable").into())?;
-        if marker != Value::Undefined {
-            return self.to_boolean(&marker);
+        let marker = NativeValue::adopt(marker, owner.as_ref())?;
+        if *marker.value() != Value::Undefined {
+            return self.to_boolean(marker.value());
         }
         self.is_array(value)
     }
@@ -532,33 +692,7 @@ impl Vm {
         callback: &Value,
         this_arg: &Value,
     ) -> Result<Value, RuntimeError> {
-        let object = self.coerce_object(receiver)?;
-        let base = self.stack.len();
-        self.stack.push(Value::Object(object));
-        let result = (|| {
-            let length = self.array_like_length(object)?;
-            if !self.is_callable(callback)? {
-                return Err(RuntimeError::TypeError(
-                    "Array.prototype.forEach callback must be callable".into(),
-                ));
-            }
-            let mut scan = self
-                .index_scan(object, length)
-                .expect("the receiver is live");
-            let mut from = 0;
-            while let Some((index, value)) = self.array_next_present(&mut scan, object, from)? {
-                self.call_native(
-                    callback.clone(),
-                    this_arg.clone(),
-                    vec![value, Value::Number(index as f64), Value::Object(object)],
-                    false,
-                )?;
-                from = index + 1;
-            }
-            Ok(Value::Undefined)
-        })();
-        self.stack.truncate(base);
-        result
+        self.array_callback_method(receiver, callback, this_arg, ArrayCallbackMethod::ForEach)
     }
 
     pub(in super::super) fn array_filter(
@@ -567,55 +701,7 @@ impl Vm {
         callback: &Value,
         this_arg: &Value,
     ) -> Result<Value, RuntimeError> {
-        let object = self.coerce_object(receiver)?;
-        let base = self.stack.len();
-        self.stack.push(Value::Object(object));
-        let result = (|| {
-            let length = self.array_like_length(object)?;
-            if !self.is_callable(callback)? {
-                return Err(RuntimeError::TypeError(
-                    "Array.prototype.filter callback must be callable".into(),
-                ));
-            }
-            let target = self.array_species_create(object, 0)?;
-            self.stack.push(Value::Object(target));
-            let mut scan = self
-                .index_scan(object, length)
-                .expect("the receiver is live");
-            let mut from = 0;
-            let mut target_index = 0usize;
-            while let Some((index, value)) = self.array_next_present(&mut scan, object, from)? {
-                // The callback may delete the element from the receiver.
-                let step_base = self.stack.len();
-                self.stack.push(value.clone());
-                let selected = self.call_native(
-                    callback.clone(),
-                    this_arg.clone(),
-                    vec![
-                        value.clone(),
-                        Value::Number(index as f64),
-                        Value::Object(object),
-                    ],
-                    false,
-                )?;
-                if self
-                    .to_boolean(&selected)
-                    .expect("the callback result is live")
-                {
-                    self.array_create_data_property_or_throw(
-                        target,
-                        target_index.to_string().into(),
-                        value,
-                    )?;
-                    target_index += 1;
-                }
-                self.stack.truncate(step_base);
-                from = index + 1;
-            }
-            Ok(Value::Object(target))
-        })();
-        self.stack.truncate(base);
-        result
+        self.array_callback_method(receiver, callback, this_arg, ArrayCallbackMethod::Filter)
     }
 
     pub(in super::super) fn array_map(
@@ -624,79 +710,7 @@ impl Vm {
         callback: &Value,
         this_arg: &Value,
     ) -> Result<Value, RuntimeError> {
-        let object = self.coerce_object(receiver)?;
-        let base = self.stack.len();
-        self.stack.push(Value::Object(object));
-        let result = (|| {
-            let length = self.array_like_length(object)?;
-            if !self.is_callable(callback)? {
-                return Err(RuntimeError::TypeError(
-                    "Array.prototype.map callback must be callable".into(),
-                ));
-            }
-            let target = self.array_species_create(object, length as usize)?;
-            self.stack.push(Value::Object(target));
-            let mut scan = self
-                .index_scan(object, length)
-                .expect("the receiver is live");
-            let mut from = 0;
-            while let Some((index, value)) = self.array_next_present(&mut scan, object, from)? {
-                let mapped = self.call_native(
-                    callback.clone(),
-                    this_arg.clone(),
-                    vec![value, Value::Number(index as f64), Value::Object(object)],
-                    false,
-                )?;
-                self.array_create_data_property_or_throw(target, index.to_string().into(), mapped)?;
-                from = index + 1;
-            }
-            Ok(Value::Object(target))
-        })();
-        self.stack.truncate(base);
-        result
-    }
-
-    fn array_predicate(
-        &mut self,
-        receiver: &Value,
-        callback: &Value,
-        this_arg: &Value,
-        some: bool,
-    ) -> Result<Value, RuntimeError> {
-        let object = self.coerce_object(receiver)?;
-        let base = self.stack.len();
-        self.stack.push(Value::Object(object));
-        let result = (|| {
-            let length = self.array_like_length(object)?;
-            if !self.is_callable(callback)? {
-                return Err(RuntimeError::TypeError(
-                    "Array predicate callback must be callable".into(),
-                ));
-            }
-            let mut scan = self
-                .index_scan(object, length)
-                .expect("the receiver is live");
-            let mut from = 0;
-            while let Some((index, value)) = self.array_next_present(&mut scan, object, from)? {
-                let selected = self.call_native(
-                    callback.clone(),
-                    this_arg.clone(),
-                    vec![value, Value::Number(index as f64), Value::Object(object)],
-                    false,
-                )?;
-                if self
-                    .to_boolean(&selected)
-                    .expect("the callback result is live")
-                    == some
-                {
-                    return Ok(Value::Bool(some));
-                }
-                from = index + 1;
-            }
-            Ok(Value::Bool(!some))
-        })();
-        self.stack.truncate(base);
-        result
+        self.array_callback_method(receiver, callback, this_arg, ArrayCallbackMethod::Map)
     }
 
     pub(in super::super) fn array_every(
@@ -705,7 +719,7 @@ impl Vm {
         callback: &Value,
         this_arg: &Value,
     ) -> Result<Value, RuntimeError> {
-        self.array_predicate(receiver, callback, this_arg, false)
+        self.array_callback_method(receiver, callback, this_arg, ArrayCallbackMethod::Every)
     }
 
     pub(in super::super) fn array_some(
@@ -714,7 +728,7 @@ impl Vm {
         callback: &Value,
         this_arg: &Value,
     ) -> Result<Value, RuntimeError> {
-        self.array_predicate(receiver, callback, this_arg, true)
+        self.array_callback_method(receiver, callback, this_arg, ArrayCallbackMethod::Some)
     }
 
     pub(in super::super) fn array_find(
@@ -725,55 +739,188 @@ impl Vm {
         reverse: bool,
         return_index: bool,
     ) -> Result<Value, RuntimeError> {
-        let object = self.coerce_object(receiver)?;
-        self.stack.push(Value::Object(object));
-        let result = (|| {
-            let length = self.get_property(&Value::Object(object), &"length".into())?;
-            let length = self.coerce_length(&length)? as u64;
-            if !self.is_callable(callback)? {
-                return Err(RuntimeError::TypeError(
-                    "Array.prototype.find callback must be callable".into(),
-                ));
+        self.array_callback_method(
+            receiver,
+            callback,
+            this_arg,
+            ArrayCallbackMethod::Find {
+                reverse,
+                return_index,
+            },
+        )
+    }
+
+    fn array_callback_method(
+        &mut self,
+        receiver: &Value,
+        callback: &Value,
+        this_arg: &Value,
+        method: ArrayCallbackMethod,
+    ) -> Result<Value, RuntimeError> {
+        let owner = self.argument_list_owner()?;
+        let target_needed = matches!(
+            method,
+            ArrayCallbackMethod::Map | ArrayCallbackMethod::Filter
+        );
+        // Length conversion and species getters can run guest code before the
+        // first callback. Pin all borrowed object inputs before either step.
+        let roots = RealmCallRoots::new(
+            1 + usize::from(callback.object_id().is_some())
+                + usize::from(this_arg.object_id().is_some())
+                + usize::from(target_needed),
+            owner.as_ref(),
+        )?;
+        if let Some(object) = receiver.object_id() {
+            roots.push(&self.heap, object)?;
+        }
+        if let Some(callback) = callback.object_id() {
+            roots.push(&self.heap, callback)?;
+        }
+        if let Some(receiver) = this_arg.object_id() {
+            roots.push(&self.heap, receiver)?;
+        }
+        let result = self.with_realm_call_roots(roots.clone(), |vm| {
+            let object = vm.coerce_object(receiver)?;
+            if receiver.object_id().is_none() {
+                roots.push(&vm.heap, object)?;
             }
-            let indices: Box<dyn Iterator<Item = u64>> = if reverse {
-                Box::new((0..length).rev())
-            } else {
-                Box::new(0..length)
-            };
-            // Unlike map/every/some, find visits holes and passes undefined
-            // to the predicate. This is why it must use [[Get]] directly.
-            for index in indices {
-                self.charge_step()?;
-                let value = self.get_property(&Value::Object(object), &index.to_string().into())?;
-                let selected = self.call_native(
-                    callback.clone(),
-                    this_arg.clone(),
-                    vec![
-                        value.clone(),
-                        Value::Number(index as f64),
-                        Value::Object(object),
-                    ],
-                    false,
-                )?;
-                if self
-                    .to_boolean(&selected)
-                    .expect("the callback result is live")
-                {
-                    return Ok(if return_index {
-                        Value::Number(index as f64)
+            let length = vm.get_property(&Value::Object(object), &"length".into())?;
+            let length = NativeValue::adopt(length, owner.as_ref())?;
+            let count = length.with_value(vm, |vm, value| vm.coerce_length(value))? as u64;
+            drop(length);
+            if !vm.is_callable(callback)? {
+                let message = match method {
+                    ArrayCallbackMethod::ForEach => {
+                        "Array.prototype.forEach callback must be callable"
+                    }
+                    ArrayCallbackMethod::Filter => {
+                        "Array.prototype.filter callback must be callable"
+                    }
+                    ArrayCallbackMethod::Map => "Array.prototype.map callback must be callable",
+                    ArrayCallbackMethod::Every | ArrayCallbackMethod::Some => {
+                        "Array predicate callback must be callable"
+                    }
+                    ArrayCallbackMethod::Find { .. } => {
+                        "Array.prototype.find callback must be callable"
+                    }
+                };
+                return Err(RuntimeError::TypeError(message.into()));
+            }
+            let result_value = |value| NativeValue::adopt(value, owner.as_ref());
+            if let ArrayCallbackMethod::Find {
+                reverse,
+                return_index,
+            } = method
+            {
+                // Find visits holes through Get. Direction arithmetic needs no
+                // boxed iterator or extra unowned native control allocation.
+                for step in 0..count {
+                    let index = if reverse { count - 1 - step } else { step };
+                    vm.charge_step()?;
+                    let value =
+                        vm.get_property(&Value::Object(object), &index.to_string().into())?;
+                    let value = NativeValue::adopt(value, owner.as_ref())?;
+                    if return_index {
+                        let selected =
+                            vm.array_callback(callback, this_arg, value, index, object)?;
+                        if vm.to_boolean(selected.value())? {
+                            return result_value(Value::Number(index as f64));
+                        }
                     } else {
-                        value
-                    });
+                        let (selected, value) = value.with_owned(vm, |vm, value| {
+                            // Find returns the original Get result. Its copy
+                            // enters the predicate under a separate paid lease.
+                            let argument = NativeValue::copied(value.value(), owner.as_ref())?;
+                            let selected =
+                                vm.array_callback(callback, this_arg, argument, index, object)?;
+                            Ok((vm.to_boolean(selected.value())?, value))
+                        })?;
+                        if selected {
+                            return Ok(value);
+                        }
+                    }
                 }
+                return result_value(if return_index {
+                    Value::Number(-1.0)
+                } else {
+                    Value::Undefined
+                });
             }
-            Ok(if return_index {
-                Value::Number(-1.0)
+            let target = if target_needed {
+                let length = if matches!(method, ArrayCallbackMethod::Map) {
+                    count as usize
+                } else {
+                    0
+                };
+                let target = vm.array_species_create(object, length)?;
+                roots.push(&vm.heap, target)?;
+                Some(target)
             } else {
-                Value::Undefined
+                None
+            };
+            let mut scan = vm.index_scan(object, count)?;
+            let mut from = 0;
+            let mut target_index = 0usize;
+            while let Some((index, value)) = vm.array_next_present(&mut scan, object, from)? {
+                let value = NativeValue::adopt(value, owner.as_ref())?;
+                match method {
+                    ArrayCallbackMethod::ForEach => {
+                        vm.array_callback(callback, this_arg, value, index, object)?;
+                    }
+                    ArrayCallbackMethod::Every | ArrayCallbackMethod::Some => {
+                        let some = matches!(method, ArrayCallbackMethod::Some);
+                        let selected =
+                            vm.array_callback(callback, this_arg, value, index, object)?;
+                        if vm.to_boolean(selected.value())? == some {
+                            return result_value(Value::Bool(some));
+                        }
+                    }
+                    ArrayCallbackMethod::Map => {
+                        let mapped = vm.array_callback(callback, this_arg, value, index, object)?;
+                        vm.array_create_data_property_or_throw_owned(
+                            target.unwrap(),
+                            index.to_string().into(),
+                            mapped,
+                        )?;
+                    }
+                    ArrayCallbackMethod::Filter => {
+                        let selected = value.with_owned(vm, |vm, value| {
+                            let argument = NativeValue::copied(value.value(), owner.as_ref())?;
+                            let selected =
+                                vm.array_callback(callback, this_arg, argument, index, object)?;
+                            let keep = vm.to_boolean(selected.value())?;
+                            drop(selected);
+                            if keep {
+                                vm.array_create_data_property_or_throw_owned(
+                                    target.unwrap(),
+                                    target_index.to_string().into(),
+                                    value,
+                                )?;
+                            }
+                            Ok(keep)
+                        })?;
+                        if selected {
+                            target_index += 1;
+                        }
+                    }
+                    ArrayCallbackMethod::Find { .. } => unreachable!(),
+                }
+                from = index + 1;
+            }
+            result_value(match method {
+                ArrayCallbackMethod::ForEach => Value::Undefined,
+                ArrayCallbackMethod::Every => Value::Bool(true),
+                ArrayCallbackMethod::Some => Value::Bool(false),
+                ArrayCallbackMethod::Filter | ArrayCallbackMethod::Map => {
+                    Value::Object(target.unwrap())
+                }
+                ArrayCallbackMethod::Find { .. } => unreachable!(),
             })
-        })();
-        self.stack.pop();
-        result
+        });
+        if let Some(owner) = owner {
+            owner.reserve_peer(0)?;
+        }
+        result.map(NativeValue::into_value)
     }
 
     pub(in super::super) fn array_reduce(
@@ -781,54 +928,7 @@ impl Vm {
         receiver: &Value,
         args: &[Value],
     ) -> Result<Value, RuntimeError> {
-        let callback = native::argument(args, 0);
-        let object = self.coerce_object(receiver)?;
-        let base = self.stack.len();
-        self.stack.push(Value::Object(object));
-        let result = (|| {
-            let length = self.array_like_length(object)?;
-            if !self.is_callable(callback)? {
-                return Err(RuntimeError::TypeError(
-                    "Array.prototype.reduce callback must be callable".into(),
-                ));
-            }
-            let mut scan = self
-                .index_scan(object, length)
-                .expect("the receiver is live");
-            let mut from = 0;
-            // The accumulator lives in a stack slot: a getter or callback may
-            // collect while it is between calls.
-            let accumulator = self.stack.len();
-            if args.len() > 1 {
-                self.stack.push(args[1].clone());
-            } else {
-                let Some((index, value)) = self.array_next_present(&mut scan, object, 0)? else {
-                    return Err(RuntimeError::TypeError(
-                        "reduce of empty array with no initial value".into(),
-                    ));
-                };
-                self.stack.push(value);
-                from = index + 1;
-            }
-            while let Some((index, value)) = self.array_next_present(&mut scan, object, from)? {
-                let next = self.call_native(
-                    callback.clone(),
-                    Value::Undefined,
-                    vec![
-                        self.stack[accumulator].clone(),
-                        value,
-                        Value::Number(index as f64),
-                        Value::Object(object),
-                    ],
-                    false,
-                )?;
-                self.stack[accumulator] = next;
-                from = index + 1;
-            }
-            Ok(self.stack[accumulator].clone())
-        })();
-        self.stack.truncate(base);
-        result
+        self.array_reduce_direction(receiver, args, false)
     }
 
     pub(in super::super) fn array_reduce_right(
@@ -836,54 +936,94 @@ impl Vm {
         receiver: &Value,
         args: &[Value],
     ) -> Result<Value, RuntimeError> {
+        self.array_reduce_direction(receiver, args, true)
+    }
+
+    fn array_reduce_direction(
+        &mut self,
+        receiver: &Value,
+        args: &[Value],
+        reverse: bool,
+    ) -> Result<Value, RuntimeError> {
         let callback = native::argument(args, 0);
-        let object = self.coerce_object(receiver)?;
-        let base = self.stack.len();
-        self.stack.push(Value::Object(object));
-        let result = (|| {
-            let length = self.array_like_length(object)?;
-            if !self.is_callable(callback)? {
+        let owner = self.argument_list_owner()?;
+        let roots = RealmCallRoots::new(3, owner.as_ref())?;
+        if let Some(callback) = callback.object_id() {
+            roots.push(&self.heap, callback)?;
+        }
+        if let Some(initial) = args.get(1).and_then(Value::object_id) {
+            roots.push(&self.heap, initial)?;
+        }
+        let result = self.with_realm_call_roots(roots.clone(), |vm| {
+            let object = vm.coerce_object(receiver)?;
+            roots.push(&vm.heap, object)?;
+            let length = vm.array_like_length(object)?;
+            if !vm.is_callable(callback)? {
                 return Err(RuntimeError::TypeError(
-                    "Array.prototype.reduceRight callback must be callable".into(),
+                    if reverse {
+                        "Array.prototype.reduceRight callback must be callable"
+                    } else {
+                        "Array.prototype.reduce callback must be callable"
+                    }
+                    .into(),
                 ));
             }
-            let mut scan = self
-                .index_scan(object, length)
-                .expect("the receiver is live");
-            let mut end = length;
-            let accumulator = self.stack.len();
-            if args.len() > 1 {
-                self.stack.push(args[1].clone());
+            let mut scan = vm.index_scan(object, length)?;
+            let mut boundary = if reverse { length } else { 0 };
+            let mut accumulator = if let Some(initial) = args.get(1) {
+                NativeValue::copied(initial, owner.as_ref())?
             } else {
-                let Some((index, value)) =
-                    self.array_previous_present(&mut scan, object, length)?
-                else {
+                let first = if reverse {
+                    vm.array_previous_present(&mut scan, object, boundary)?
+                } else {
+                    vm.array_next_present(&mut scan, object, boundary)?
+                };
+                let Some((index, value)) = first else {
                     return Err(RuntimeError::TypeError(
-                        "reduceRight of empty array with no initial value".into(),
+                        if reverse {
+                            "reduceRight of empty array with no initial value"
+                        } else {
+                            "reduce of empty array with no initial value"
+                        }
+                        .into(),
                     ));
                 };
-                self.stack.push(value);
-                end = index;
+                boundary = if reverse { index } else { index + 1 };
+                NativeValue::adopt(value, owner.as_ref())?
+            };
+            while if reverse {
+                boundary > 0
+            } else {
+                boundary < length
+            } {
+                // A getter can collect before the accumulator moves into the
+                // callback arguments. Root only its object ID through both.
+                let (next_boundary, next) = accumulator.with_owned(vm, |vm, accumulator| {
+                    let next = if reverse {
+                        vm.array_previous_present(&mut scan, object, boundary)?
+                    } else {
+                        vm.array_next_present(&mut scan, object, boundary)?
+                    };
+                    let Some((index, value)) = next else {
+                        return Ok((None, accumulator));
+                    };
+                    let value = NativeValue::adopt(value, owner.as_ref())?;
+                    let next =
+                        vm.call_reducer(callback, accumulator, value, index as f64, object)?;
+                    Ok((Some(if reverse { index } else { index + 1 }), next))
+                })?;
+                accumulator = next;
+                match next_boundary {
+                    Some(next) => boundary = next,
+                    None => break,
+                }
             }
-            while let Some((index, value)) = self.array_previous_present(&mut scan, object, end)? {
-                let next = self.call_native(
-                    callback.clone(),
-                    Value::Undefined,
-                    vec![
-                        self.stack[accumulator].clone(),
-                        value,
-                        Value::Number(index as f64),
-                        Value::Object(object),
-                    ],
-                    false,
-                )?;
-                self.stack[accumulator] = next;
-                end = index;
-            }
-            Ok(self.stack[accumulator].clone())
-        })();
-        self.stack.truncate(base);
-        result
+            Ok(accumulator)
+        });
+        if let Some(owner) = owner {
+            owner.reserve_peer(0)?;
+        }
+        result.map(NativeValue::into_value)
     }
 
     pub(in super::super) fn array_start_index(
@@ -918,14 +1058,10 @@ impl Vm {
                 return Ok(Value::Bool(false));
             }
             let start = self.array_start_index(from_index, length as i64)? as u64;
-            let mut scan = self
-                .index_scan(object, length)
-                .expect("the receiver is live");
+            let mut scan = self.index_scan(object, length)?;
             let mut from = start;
             loop {
-                let next = self
-                    .scan_next(&mut scan, object, from)
-                    .expect("the receiver is live");
+                let next = self.scan_next(&mut scan, object, from)?;
                 // Indices the scan skips are absent everywhere on the chain,
                 // and `Get` reads an absent index as `undefined`.
                 if *search == Value::Undefined && next.map_or(from < length, |next| next > from) {
@@ -961,9 +1097,7 @@ impl Vm {
                 return Ok(Value::Number(-1.0));
             }
             let start = self.array_start_index(from_index, length as i64)? as u64;
-            let mut scan = self
-                .index_scan(object, length)
-                .expect("the receiver is live");
+            let mut scan = self.index_scan(object, length)?;
             let mut from = start;
             while let Some((index, value)) = self.array_next_present(&mut scan, object, from)? {
                 if value == *search {
@@ -1163,49 +1297,55 @@ impl Vm {
                 let length = self.get_property(&Value::Object(object), &"length".into())?;
                 self.coerce_length(&length)? as u64
             };
-            let mut output = JsString::default();
-            for index in 0..length {
-                self.charge_step()?;
-                if index != 0 {
-                    native::append(&mut output, &",".into(), self.config.max_string_bytes)?;
+            let result = (|| {
+                let mut output = JsString::default();
+                for index in 0..length {
+                    self.charge_step()?;
+                    if index != 0 {
+                        native::append(&mut output, &",".into(), self.config.max_string_bytes)?;
+                    }
+                    let value = if let Some(values) = &foreign_typed_values {
+                        values[index as usize].clone()
+                    } else {
+                        self.get_property(&Value::Object(object), &index.to_string().into())?
+                    };
+                    if matches!(value, Value::Null | Value::Undefined) {
+                        continue;
+                    }
+                    self.stack.push(value.clone());
+                    let method = self.get_property(&value, &"toLocaleString".into())?;
+                    self.stack.push(method.clone());
+                    if !self
+                        .is_callable(&method)
+                        .expect("Get returned a live local value or an imported facade")
+                    {
+                        return Err(RuntimeError::TypeError(
+                            "Array element toLocaleString is not callable".into(),
+                        ));
+                    }
+                    // ECMA-262 forwards both optional arguments, including their
+                    // `undefined` defaults, to every non-null array element.
+                    // Supplying the pair explicitly is observable to user-defined
+                    // `toLocaleString` methods through `arguments.length`.
+                    let string = self.call_native(
+                        method,
+                        value,
+                        vec![
+                            native::argument(args, 0).clone(),
+                            native::argument(args, 1).clone(),
+                        ],
+                        false,
+                    )?;
+                    let string = self.coerce_string(&string)?;
+                    native::append(&mut output, &string, self.config.max_string_bytes)?;
+                    self.stack.truncate(base + 1);
                 }
-                let value = if let Some(values) = &foreign_typed_values {
-                    values[index as usize].clone()
-                } else {
-                    self.get_property(&Value::Object(object), &index.to_string().into())?
-                };
-                if matches!(value, Value::Null | Value::Undefined) {
-                    continue;
-                }
-                self.stack.push(value.clone());
-                let method = self.get_property(&value, &"toLocaleString".into())?;
-                self.stack.push(method.clone());
-                if !self
-                    .is_callable(&method)
-                    .expect("Get returned a live local value or an imported facade")
-                {
-                    return Err(RuntimeError::TypeError(
-                        "Array element toLocaleString is not callable".into(),
-                    ));
-                }
-                // ECMA-262 forwards both optional arguments, including their
-                // `undefined` defaults, to every non-null array element.
-                // Supplying the pair explicitly is observable to user-defined
-                // `toLocaleString` methods through `arguments.length`.
-                let string = self.call_native(
-                    method,
-                    value,
-                    vec![
-                        native::argument(args, 0).clone(),
-                        native::argument(args, 1).clone(),
-                    ],
-                    false,
-                )?;
-                let string = self.coerce_string(&string)?;
-                native::append(&mut output, &string, self.config.max_string_bytes)?;
-                self.stack.truncate(base + 1);
+                Ok(Value::String(output))
+            })();
+            if let Some(values) = &foreign_typed_values {
+                values.validate_owner()?;
             }
-            Ok(Value::String(output))
+            result
         })();
         self.stack.truncate(base);
         result
@@ -1250,9 +1390,7 @@ impl Vm {
             if index < 0 {
                 return Ok(Value::Number(-1.0));
             }
-            let mut scan = self
-                .index_scan(object, length as u64)
-                .expect("the receiver is live");
+            let mut scan = self.index_scan(object, length as u64)?;
             let mut end = index as u64 + 1;
             while let Some((index, value)) = self.array_previous_present(&mut scan, object, end)? {
                 if value == *search {
@@ -1275,129 +1413,102 @@ impl Vm {
         receiver: &Value,
         compare: &Value,
     ) -> Result<Value, RuntimeError> {
-        if *compare != Value::Undefined && !self.is_callable(compare)? {
-            return Err(RuntimeError::TypeError(
-                "Array sort comparator must be callable".into(),
-            ));
-        }
-        let object = self.coerce_object(receiver)?;
-        let base = self.stack.len();
-        self.stack.push(Value::Object(object));
-        let result = (|| {
-            let length = self.get_property(&Value::Object(object), &"length".into())?;
-            let length = self.coerce_length(&length)? as usize;
-            let mut values = Vec::new();
-            let mut undefined = 0usize;
-            for index in 0..length {
-                self.charge_step()?;
-                let key: PropertyName = index.to_string().into();
-                if self.has_property(object, &key)? {
-                    let value = self.get_property(&Value::Object(object), &key)?;
-                    if value == Value::Undefined {
-                        undefined += 1;
-                    } else {
-                        // The comparator may empty or replace the receiver's
-                        // elements, so the collected values must stay
-                        // reachable from the VM stack, not just this Vec.
-                        self.stack.push(value.clone());
-                        values.push(value);
+        let owner = self.argument_list_owner()?;
+        let inputs = RealmCallRoots::new(2, owner.as_ref())?;
+        [receiver, compare]
+            .into_iter()
+            .filter_map(Value::object_id)
+            .try_for_each(|id| inputs.push(&self.heap, id))?;
+        let result = self.with_realm_call_roots(inputs.clone(), |vm| {
+            if *compare != Value::Undefined && !vm.is_callable(compare)? {
+                return Err(RuntimeError::TypeError(
+                    "Array sort comparator must be callable".into(),
+                ));
+            }
+            let object = vm.coerce_object(receiver)?;
+            if receiver.object_id().is_none() {
+                inputs.push(&vm.heap, object)?;
+            }
+            let length = vm.get_property(&Value::Object(object), &"length".into())?;
+            let length = NativeValue::adopt(length, owner.as_ref())?;
+            let count = length.with_value(vm, |vm, value| vm.coerce_length(value))? as usize;
+            drop(length);
+            let collected = RealmCallRoots::new(0, owner.as_ref())?;
+            vm.with_realm_call_roots(collected.clone(), |vm| {
+                let mut values = vm.array_sort_input()?;
+                let mut undefined = 0usize;
+                for index in 0..count {
+                    vm.charge_step()?;
+                    let key = Self::array_sort_key(index, owner.as_ref())?;
+                    let present = vm.has_property(object, &key.name)?;
+                    if let Some(owner) = &owner {
+                        owner.reserve_peer(0)?;
+                    }
+                    if present {
+                        let value = vm.get_property(&Value::Object(object), &key.name)?;
+                        if let Some(owner) = &owner {
+                            owner.reserve_peer(0)?;
+                        }
+                        if value == Value::Undefined {
+                            undefined += 1;
+                        } else {
+                            if let Some(object) = value.object_id() {
+                                collected.push_admitted(&vm.heap, object)?;
+                            }
+                            vm.push_array_sort_input(&mut values, value)?;
+                        }
                     }
                 }
-            }
-            let values = self.array_sort_values(values, compare)?;
-            let mut index = 0usize;
-            // Set(obj, key, value, true): a failed write throws whatever the
-            // strictness of the caller, and an unchanged value is still written.
-            for value in values {
-                self.array_set_or_throw(object, index.to_string().into(), &value)?;
-                index += 1;
-            }
-            for _ in 0..undefined {
-                self.array_set_or_throw(object, index.to_string().into(), &Value::Undefined)?;
-                index += 1;
-            }
-            while index < length {
-                self.object_delete(object, &index.to_string().into())?;
-                index += 1;
-            }
-            Ok(Value::Object(object))
-        })();
-        self.stack.truncate(base);
+                let values = vm.array_sort_values(values, compare)?;
+                // Rebuild in reverse write order so each completed consumer
+                // can retire its own edge without retaining discarded values.
+                collected.truncate(0);
+                let mut remaining = 0usize;
+                for object in values.iter().rev().filter_map(Value::object_id) {
+                    collected.push(&vm.heap, object)?;
+                    remaining += 1;
+                }
+                let mut values = values.into_owned_iter()?;
+                let mut index = 0usize;
+                while let Some(value) = values.next_owned()? {
+                    let object_value = value.value().object_id().is_some();
+                    let key = Self::array_sort_key(index, owner.as_ref())?;
+                    value.with_value(vm, |vm, value| {
+                        vm.array_set_or_throw(object, key.name, value)
+                    })?;
+                    if let Some(owner) = &owner {
+                        owner.reserve_peer(0)?;
+                    }
+                    if object_value {
+                        remaining -= 1;
+                        collected.truncate(remaining);
+                    }
+                    index += 1;
+                }
+                drop(values);
+                for _ in 0..undefined {
+                    let key = Self::array_sort_key(index, owner.as_ref())?;
+                    vm.array_set_or_throw(object, key.name, &Value::Undefined)?;
+                    if let Some(owner) = &owner {
+                        owner.reserve_peer(0)?;
+                    }
+                    index += 1;
+                }
+                while index < count {
+                    let key = Self::array_sort_key(index, owner.as_ref())?;
+                    vm.object_delete(object, &key.name)?;
+                    if let Some(owner) = &owner {
+                        owner.reserve_peer(0)?;
+                    }
+                    index += 1;
+                }
+                Ok(Value::Object(object))
+            })
+        });
+        if let Some(owner) = owner {
+            owner.reserve_peer(0)?;
+        }
         result
-    }
-
-    /// Stable bottom-up merge sort of already-collected values with the
-    /// user (or default string) comparator. Merge sorting bounds observable
-    /// comparator calls to O(n log n); the 513- and 2048-element
-    /// stable-array-sort conformance cases exercise this exact path. The
-    /// result is a permutation of the input, so a caller that keeps the input
-    /// values reachable keeps every result value reachable too.
-    pub(super) fn array_sort_values(
-        &mut self,
-        mut values: Vec<Value>,
-        compare: &Value,
-    ) -> Result<Vec<Value>, RuntimeError> {
-        let mut scratch = values.to_vec();
-        let mut width = 1usize;
-        while width < values.len() {
-            let mut start = 0usize;
-            while start < values.len() {
-                let middle = start.saturating_add(width).min(values.len());
-                let end = middle.saturating_add(width).min(values.len());
-                let (mut left, mut right, mut target) = (start, middle, start);
-                while left < middle && right < end {
-                    if self.array_sort_order(compare, &values[right], &values[left])?
-                        == std::cmp::Ordering::Less
-                    {
-                        scratch[target] = values[right].clone();
-                        right += 1;
-                    } else {
-                        scratch[target] = values[left].clone();
-                        left += 1;
-                    }
-                    target += 1;
-                }
-                while left < middle {
-                    scratch[target] = values[left].clone();
-                    target += 1;
-                    left += 1;
-                }
-                while right < end {
-                    scratch[target] = values[right].clone();
-                    target += 1;
-                    right += 1;
-                }
-                values[start..end].clone_from_slice(&scratch[start..end]);
-                start = end;
-            }
-            width = width.saturating_mul(2);
-        }
-        Ok(values)
-    }
-
-    fn array_sort_order(
-        &mut self,
-        compare: &Value,
-        left: &Value,
-        right: &Value,
-    ) -> Result<std::cmp::Ordering, RuntimeError> {
-        if *compare == Value::Undefined {
-            return Ok(self.coerce_string(left)?.cmp(&self.coerce_string(right)?));
-        }
-        let value = self.call_native(
-            compare.clone(),
-            Value::Undefined,
-            vec![left.clone(), right.clone()],
-            false,
-        )?;
-        let value = self.coerce_number(&value)?;
-        Ok(if value.is_nan() || value == 0.0 {
-            std::cmp::Ordering::Equal
-        } else if value < 0.0 {
-            std::cmp::Ordering::Less
-        } else {
-            std::cmp::Ordering::Greater
-        })
     }
 
     fn array_species_create(
@@ -1414,43 +1525,57 @@ impl Vm {
         if !self.is_array(&Value::Object(original))? {
             return ordinary_array(self);
         }
-        let original = Value::Object(original);
-        let constructor = self.get_property(&original, &"constructor".into())?;
-        if constructor == Value::Undefined {
-            return ordinary_array(self);
-        }
-        if let Some(constructor) = constructor.object_id() {
-            if self.test262_foreign_intrinsic_constructor(constructor, "Array")? {
-                return ordinary_array(self);
+        let owner = self.argument_list_owner()?;
+        let constructor = self.get_property(&Value::Object(original), &"constructor".into())?;
+        let constructor = NativeValue::adopt(constructor, owner.as_ref())?;
+        constructor.with_value(self, |vm, constructor| {
+            if *constructor == Value::Undefined {
+                return ordinary_array(vm);
             }
+            if let Some(constructor) = constructor.object_id() {
+                if vm.test262_foreign_intrinsic_constructor(constructor, "Array")? {
+                    return ordinary_array(vm);
+                }
+            }
+            if constructor.object_id().is_none() {
+                return Err(RuntimeError::TypeError(
+                    "Array constructor must be an object".into(),
+                ));
+            }
+            let species = vm.get_property(constructor, &JsSymbol::well_known("species").into())?;
+            let species = NativeValue::adopt(species, owner.as_ref())?;
+            species.with_value(vm, |vm, species| {
+                if matches!(species, Value::Undefined | Value::Null) {
+                    return ordinary_array(vm);
+                }
+                if !vm.is_constructor(species)? {
+                    return Err(RuntimeError::TypeError(
+                        "Array species must be a constructor".into(),
+                    ));
+                }
+                let arguments =
+                    ArgumentValues::single(vm, Value::Number(length as f64), owner.as_ref())?;
+                Ok(arguments
+                    .call(vm, species.clone(), Value::Undefined, true, species.clone())?
+                    .object_id()
+                    .expect("Construct returns an object"))
+            })
+        })
+    }
+
+    pub(super) fn array_create_data_property_or_throw_owned(
+        &mut self,
+        object: ObjectId,
+        key: PropertyName,
+        value: NativeValue,
+    ) -> Result<(), RuntimeError> {
+        if value.into_property_definition(key).define(self, object)? {
+            Ok(())
+        } else {
+            Err(RuntimeError::TypeError(
+                "cannot create Array property".into(),
+            ))
         }
-        if !matches!(constructor, Value::Object(_)) {
-            return Err(RuntimeError::TypeError(
-                "Array constructor must be an object".into(),
-            ));
-        }
-        let species = self.get_property(&constructor, &JsSymbol::well_known("species").into())?;
-        if matches!(species, Value::Undefined | Value::Null) {
-            return ordinary_array(self);
-        }
-        if !self
-            .is_constructor(&species)
-            .expect("Get returned a live local value or an imported facade")
-        {
-            return Err(RuntimeError::TypeError(
-                "Array species must be a constructor".into(),
-            ));
-        }
-        Ok(self
-            .call_with_target(
-                species.clone(),
-                Value::Undefined,
-                vec![Value::Number(length as f64)],
-                true,
-                species,
-            )?
-            .object_id()
-            .expect("Construct returns an object"))
     }
 
     pub(super) fn array_set_or_throw(
@@ -1508,38 +1633,66 @@ impl Vm {
         receiver: &Value,
         args: &[Value],
     ) -> Result<Value, RuntimeError> {
-        let object = self.coerce_object(receiver)?;
-        self.stack.push(Value::Object(object));
-        let result = (|| {
-            let length = self.get_property(&Value::Object(object), &"length".into())?;
-            let length = self.coerce_length(&length)? as i64;
-            let start = self.array_start_index(native::argument(args, 0), length)?;
+        let owner = self.argument_list_owner()?;
+        let roots = RealmCallRoots::new(
+            2 + args.iter().take(2).filter_map(Value::object_id).count(),
+            owner.as_ref(),
+        )?;
+        if let Some(receiver) = receiver.object_id() {
+            roots.push(&self.heap, receiver)?;
+        }
+        args.iter()
+            .take(2)
+            .filter_map(Value::object_id)
+            .try_for_each(|id| roots.push(&self.heap, id))?;
+        let result = self.with_realm_call_roots(roots.clone(), |vm| {
+            let object = vm.coerce_object(receiver)?;
+            if receiver.object_id().is_none() {
+                roots.push(&vm.heap, object)?;
+            }
+            let length = vm.get_property(&Value::Object(object), &"length".into())?;
+            let length = NativeValue::adopt(length, owner.as_ref())?;
+            let count = length.with_value(vm, |vm, value| vm.coerce_length(value))? as i64;
+            drop(length);
+            let start = vm.array_start_index(native::argument(args, 0), count)?;
+            if let Some(owner) = &owner {
+                owner.reserve_peer(0)?;
+            }
             let end = if args.get(1).is_some_and(|value| *value != Value::Undefined) {
-                self.array_start_index(native::argument(args, 1), length)?
+                let end = vm.array_start_index(native::argument(args, 1), count)?;
+                if let Some(owner) = &owner {
+                    owner.reserve_peer(0)?;
+                }
+                end
             } else {
-                length
+                count
             };
-            // count = max(final - k, 0): an end before the start yields an
-            // empty result, never a wrapped-around length.
             let count = end.saturating_sub(start).max(0) as usize;
-            let target = self.array_species_create(object, count)?;
-            self.stack.push(Value::Object(target));
+            let target = vm.array_species_create(object, count)?;
+            roots.push(&vm.heap, target)?;
             for (result_index, index) in (start..end.max(start)).enumerate() {
-                self.charge_step()?;
+                vm.charge_step()?;
                 let key: PropertyName = (index as u64).to_string().into();
-                if self.has_property(object, &key)? {
-                    let value = self.get_property(&Value::Object(object), &key)?;
-                    self.array_create_data_property_or_throw(
+                let present = vm.has_property(object, &key)?;
+                if let Some(owner) = &owner {
+                    owner.reserve_peer(0)?;
+                }
+                if present {
+                    let value = vm.get_property(&Value::Object(object), &key)?;
+                    let value = NativeValue::adopt(value, owner.as_ref())?;
+                    vm.array_create_data_property_or_throw_owned(
                         target,
                         result_index.to_string().into(),
                         value,
                     )?;
                 }
             }
-            self.array_set_or_throw(target, "length".into(), &Value::Number(count as f64))?;
+            vm.array_set_or_throw(target, "length".into(), &Value::Number(count as f64))?;
             Ok(Value::Object(target))
-        })();
-        self.stack.pop();
+        });
+        if let Some(owner) = owner {
+            owner.reserve_peer(0)?;
+        }
         result
     }
 

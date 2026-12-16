@@ -35,9 +35,99 @@ The first event type is `click`. The initial callback receives an event with
 `type`, `target`, `currentTarget`, and `preventDefault()`. The latter prevents
 the click's default link navigation. The event cannot request a network
 operation. Other Phase 2 DOM properties, selectors, capture/bubble phases,
-`stopPropagation()`, `input`/`change`/`submit` events, timers, and general
+`stopPropagation()`, `input`/`change`/`submit` events, and general
 `lib.dom.d.ts` remain later implementation slices. A missing operation stays
 absent at both the TypeScript and JavaScript boundaries.
+
+**2026-10-14 timer increment:** The owner-selected File DOM timer artifact
+uses `core-script-dom-timers-v11` (45 inventory entries), preserving all older
+artifacts. It adds `setTimeout`, `setInterval`, `clearTimeout`, `clearInterval`
+and `queueMicrotask`. Callbacks and arguments stay rooted in the exact child
+realm; navigation/close discard them. Each realm admits at most 1,024 timers
+and 32 extra arguments per timer, and each turn invokes at most 64 callbacks.
+The host supplies a monotonic clock; the VM supplies the next runnable due time.
+Core validates the child's relative delay and schedules callbacks before the
+same tick's dirty frame publication. See the
+[M1b acceptance record](BROWSER_INTEGRATION_MILESTONES.md#milestone-record).
+String timer handlers, animation frames and complete task/byte accounting
+remain outside this profile. Timing conversion and nesting follow the
+[HTML timer algorithm](https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#timers)
+and [Web IDL signed long conversion](https://webidl.spec.whatwg.org/#es-long).
+
+**2026-10-14 frame increment:** The File DOM frame artifact is
+`core-script-dom-animation-frame-v12` (47 entries), adding
+`requestAnimationFrame` and `cancelAnimationFrame` to the unchanged v11
+inventory. Frame callbacks have their own 64-entry rooted map and render
+entry. Core uses a 16.667 ms software cadence and the private protocol's
+runnable-frame flag; task polling preserves the deadline. The child snapshots
+handles and one document-clock timestamp, checkpoints each callback and the
+render exit, then Core publishes dirty pixels before another frontend read.
+New registrations wait for another frame, cancellation can affect the current
+snapshot, and replacement/close/paused debugger handling follows realm lifetime.
+
+**2026-10-14 resource increment:** M1d bounds document scheduling ownership,
+including ShadowRealms. M1e's private v59 realm stats and task/frame replies
+carry only aggregate scheduling bytes, which Core charges to the exact live
+tab/document and refreshes after each successful turn. Replacement, close and
+invalid-reply revocation release the charge. This changes no installed globals
+or declaration inventory; the v12 artifact and older profiles stay exact.
+**2026-10-15 Promise/GC follow-up:** M1f traces Promise records through live
+owners and collects dead native
+scheduling payload under pressure at successful host checkpoints, so repeated
+page timers can release their charge without navigation. Awaited for-await
+cleanup retains pending stream cancellation across collection.
+M1g gives FinalizationRegistry cleanup its own document-owned task source and
+shares the 64-entry pending browser-task bound with ShadowRealms. Cells stay
+in the managed heap until delivery, and active native holdings enter the
+scheduling ledger. This adds a public pending-task counter without changing
+the installed profile or private wire fields.
+BlueTS's separate standard-library identity advances to v3 for edition-selected
+WeakRef/FinalizationRegistry types; this does not change the generated v12
+host declaration artifact or its 47 installed entries.
+M1h adds callback cleanup within native click, selection, drag and asynchronous
+EventTarget dispatch: microtasks finish before the next listener while the
+event's current target, phase and passive state remain active. Script-driven
+dispatch defers cleanup until its calling JavaScript returns. The native
+dispatch shares one 256-job cap, preserves instruction fuel and roots its
+displaced execution frame during import/module jobs. Resource failure stops
+delivery before default action. See the
+[M1h record](BROWSER_INTEGRATION_MILESTONES.md#milestone-record) for verification.
+M1i adds a common timer/browser task entry. Ordinary child polls select one
+task and complete its checkpoint before Core can publish dirty pixels or
+service frontend work. The separate render entry remains. Ready browser work
+and future abort deadlines now participate in the existing relative wake
+reply; large deadlines use bounded wake chunks without changing v59 fields or
+the generated v12 declarations. Full logical source ordering remains open.
+M1j replaces storage-group arbitration with logical cleanup, file-reading,
+timer and drag-callback sources. Callback timers and abort timeouts share
+deadline/registration order and the document clock. Cross-source selection
+rotates, while real networking/UI source ingress remains open; see
+[the task-source policy](HOST_TASK_SOURCES.md).
+M1k adds owner-installed Promise-returning operations and branded async methods.
+Service completions carry opaque tokens and primitive/private-key data, then
+settle inside the document task scheduler. Native UI callbacks retain their
+cleanup ordering before another selected network task; request-service IPC and
+Core UI source integration remain open. See
+[the host async contract](HOST_ASYNC_OPERATIONS.md).
+**2026-10-15 global increment:** M1l advances the active File DOM artifact to
+`core-script-dom-window-v13` (51 entries). `window`, `self`, `top` and `parent`
+initially return the same top-level realm global. Window host-member types
+are generated from the existing declaration signatures; v12 and older
+artifacts retain their bytes. Real Core/child JavaScript and checked BlueTS
+fixtures pin every section C global and exercise aliased DOM/timer access.
+This adds no private wire fields, nested browsing contexts or persistent
+WindowProxy. See [the global contract](WINDOW_GLOBALS.md).
+**2026-10-15 console increment:** M1m adds a 52nd
+inventory entry in `core-script-dom-console-v14`, preserving older artifacts.
+The owner installs the 19-method namespace and generated `BlueIceConsole` and
+`window.console` types. Private v60 drains bounded copied records for an exact
+document and refreshes Core's native-payload ledger; MCP publishes them inside
+the untrusted-page boundary. Public profile, real MCP, related Rust and full Test262
+acceptance are recorded in the [milestone record](BROWSER_INTEGRATION_MILESTONES.md#milestone-record).
+See [the console contract](HOST_CONSOLE.md).
+See the [M1c record](BROWSER_INTEGRATION_MILESTONES.md#milestone-record) and the
+[HTML animation-frame algorithm](https://html.spec.whatwg.org/multipage/imagebitmap-and-animations.html#animation-frames).
+The distinct entry follows [the two-entry-point decision](../research/js-bytecode-eventloop.md).
 
 ## Ownership and identity
 

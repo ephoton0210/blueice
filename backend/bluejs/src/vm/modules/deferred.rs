@@ -9,6 +9,16 @@
 
 use super::*;
 
+#[cfg(any(test, coverage))]
+#[path = "../../../tests/fixtures/import_source_admission.rs"]
+mod source_admission_tests;
+
+/// A host resolution failure (a specifier that escapes its root, a NUL byte)
+/// as opposed to a heap-limit refusal that happens to travel in the same error.
+fn is_specifier_resolution_failure(error: &RuntimeError) -> bool {
+    matches!(error, RuntimeError::ModuleResolution(message) if !message.contains("heap limit exceeded"))
+}
+
 impl Vm {
     /// Source-phase dynamic import has the same promise and argument
     /// boundary as ordinary import(), but asks the host for a Module Source
@@ -23,18 +33,20 @@ impl Vm {
         module_type: ModuleType,
     ) -> Result<(), RuntimeError> {
         let result = (|| {
+            self.synchronize_scheduling_usage()?;
             if module_type != ModuleType::JavaScript {
                 return Err(RuntimeError::SyntaxError(
                     "a synthetic module has no source-phase representation".into(),
                 ));
             }
-            let referrer = self
-                .active_module_name
-                .clone()
-                .unwrap_or_else(|| "<script>".to_string());
-            let entry = Self::resolve_module_request(&referrer, specifier)?;
+            let entry = ModuleName::resolve(
+                self.active_module_name.as_deref().unwrap_or("<script>"),
+                specifier,
+                ModuleType::JavaScript,
+                self.host_scheduling.as_ref(),
+            )?;
             let modules = self.module_registry.clone();
-            if modules.contains_key(&entry) {
+            if modules.contains_key(entry.as_str()) {
                 return Err(RuntimeError::SyntaxError(
                     "a Source Text Module has no source-phase representation".into(),
                 ));
@@ -42,15 +54,21 @@ impl Vm {
             let source = self.module_source_object(&entry, &modules)?;
             Ok(Value::Object(source))
         })();
-        match result {
-            Ok(value) => self.resolve_promise(promise, value)?,
-            Err(error) => {
-                let error = self.error_value(error)?;
-                self.settle_promise(promise, PromiseStatus::Rejected(error))
-                    .expect("the dynamic-import job retains its registered native promise; rejection cannot allocate");
+        let result = match result {
+            Ok(value) => self.resolve_promise(promise, value),
+            // An unresolvable specifier rejects the promise, exactly as it does
+            // for `import()`; only resource refusals stay hard errors.
+            Err(error) if !error.is_catchable() && !is_specifier_resolution_failure(&error) => {
+                Err(error)
             }
-        }
-        Ok(())
+            Err(error) => self
+                .error_value(error)
+                .and_then(|error| self.settle_promise(promise, PromiseStatus::Rejected(error))),
+        };
+        self.reconcile_scheduling_ownership();
+        // Shared native resolvers latch refusal to preserve their infallible
+        // contract. This fallible source entry must report that abort now.
+        result.and_then(|()| self.check_scheduling_failure())
     }
 
     /// ContinueDynamicImport for the `defer` phase: load and link `entry`'s
@@ -62,27 +80,30 @@ impl Vm {
         entry: &str,
     ) -> Result<DynamicImportResult, RuntimeError> {
         let modules = self.module_registry.clone();
-        self.execute_module_graph_inner(entry, &modules, false, true, ImportPhase::Defer)?;
+        let mut frontier = ModuleNames::default();
+        self.execute_module_graph_with_frontier(
+            entry,
+            &modules,
+            false,
+            true,
+            ImportPhase::Defer,
+            &mut frontier,
+        )?;
         let namespace = self
             .last_module_namespace
             .expect("successful deferred graph execution publishes its namespace before returning");
-        let running: Vec<String> = self
-            .last_deferred_dependencies
-            .iter()
-            .filter(|dependency| {
-                self.linked_record(dependency)
-                    // Evaluation remains active while suspended, and both
-                    // flags are cleared together when a dependency settles.
-                    .is_some_and(|record| record.evaluating)
-            })
-            .cloned()
-            .collect();
-        if running.is_empty() {
+        frontier.retain(|dependency| {
+            self.linked_record(dependency)
+                // Evaluation remains active while suspended, and both
+                // flags are cleared together when a dependency settles.
+                .is_some_and(|record| record.evaluating)
+        });
+        if frontier.is_empty() {
             return Ok(DynamicImportResult::Fulfilled(Value::Object(namespace)));
         }
         Ok(DynamicImportResult::WaitingDeferred {
             namespace,
-            modules: running,
+            modules: frontier,
         })
     }
 
@@ -91,36 +112,18 @@ impl Vm {
     /// deferred ones) has. A cycle member that already finished can still
     /// belong to a cycle whose asynchronous root is suspended, and anything
     /// that must wait for that root has to see it.
+    #[cfg(any(test, coverage))]
     pub(super) fn scc_evaluated(
         module: &str,
         modules: &HashMap<String, Bytecode>,
         linked: &HashMap<String, LinkedModule>,
+        scope: Option<&SchedulingScope>,
     ) -> Result<bool, RuntimeError> {
-        if !linked.get(module).is_none_or(|record| record.evaluated) {
-            return Ok(false);
-        }
-        // `linked` is a HashMap. Its order cannot affect cycle discovery:
-        // although this predicate only returns a boolean today, retaining a
-        // canonical traversal makes a future diagnostic here reproducible.
-        let mut candidates: Vec<_> = linked.keys().collect();
-        candidates.sort_unstable();
-        for other in candidates {
-            let record = linked
-                .get(other)
-                .expect("module key was collected from this map");
-            if other != module
-                && !record.evaluated
-                && Self::module_reaches(module, other, modules, &mut HashSet::new())?
-                && Self::module_reaches(other, module, modules, &mut HashSet::new())?
-            {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        ModuleQueries::new(modules, scope)?.scc_evaluated(module, linked)
     }
 
     /// Whether a module's own top-level code awaits (its [[HasTLA]] slot).
-    pub(super) fn module_has_tla(code: &Bytecode) -> bool {
+    pub(in super::super) fn module_has_tla(code: &Bytecode) -> bool {
         code.instructions()
             .any(|instruction| instruction.opcode == Opcode::Await)
     }
@@ -132,27 +135,9 @@ impl Vm {
     pub(super) fn check_requested_modules_loaded(
         entry: &str,
         modules: &HashMap<String, Bytecode>,
+        scope: Option<&SchedulingScope>,
     ) -> Result<(), RuntimeError> {
-        let mut seen = HashSet::new();
-        let mut pending = vec![entry.to_string()];
-        while let Some(name) = pending.pop() {
-            if !seen.insert(name.clone()) {
-                continue;
-            }
-            let code = modules.get(&name).ok_or_else(|| {
-                RuntimeError::ModuleResolution(format!(
-                    "module {name} was not supplied by the host"
-                ))
-            })?;
-            for request in &code.module_requests {
-                pending.push(Self::resolve_module_target(
-                    &name,
-                    &request.module_request,
-                    request.module_type,
-                )?);
-            }
-        }
-        Ok(())
+        ModuleQueries::new(modules, scope)?.check_loaded(entry)
     }
 
     /// GatherAsynchronousTransitiveDependencies (import-defer proposal): the
@@ -160,72 +145,33 @@ impl Vm {
     /// top-level `await`. The walk follows every request, of every phase, and
     /// stops at the first asynchronous module of each branch; a module that is
     /// running (synchronously) or already evaluated contributes nothing.
+    #[cfg(any(test, coverage))]
     pub(super) fn gather_async_dependencies(
         module: &str,
         modules: &HashMap<String, Bytecode>,
         linked: &HashMap<String, LinkedModule>,
-        seen: &mut HashSet<String>,
     ) -> Result<Vec<String>, RuntimeError> {
-        let mut result = Vec::new();
-        if !seen.insert(module.to_string()) {
-            return Ok(result);
-        }
-        let (Some(record), Some(code)) = (linked.get(module), modules.get(module)) else {
-            return Ok(result);
-        };
-        // `evaluating` stays set while a module waits on an asynchronous
-        // dependency (spec: evaluating-async), which is not the same as being
-        // on the synchronous DFS stack.
-        if (record.evaluating && !record.suspended) || Self::scc_evaluated(module, modules, linked)?
-        {
-            return Ok(result);
-        }
-        if Self::module_has_tla(code) {
-            result.push(module.to_string());
-            return Ok(result);
-        }
-        for request in &code.module_requests {
-            let target =
-                Self::resolve_module_target(module, &request.module_request, request.module_type)?;
-            // One shared visited set spans every recursive request. A TLA
-            // frontier member is emitted only on its first visit, so another
-            // result-vector membership check cannot remove any duplicates.
-            result.extend(Self::gather_async_dependencies(
-                &target, modules, linked, seen,
-            )?);
-        }
-        Ok(result)
+        Self::gather_async_dependency_names(module, modules, linked, None)
+            .map(ModuleNames::into_unleased)
     }
 
-    /// ReadyForSyncExecution (import-defer proposal): whether `module` and
-    /// everything it requests could evaluate to completion without waiting,
-    /// i.e. none of it is running, suspended or contains a top-level `await`.
+    pub(super) fn gather_async_dependency_names(
+        module: &str,
+        modules: &HashMap<String, Bytecode>,
+        linked: &HashMap<String, LinkedModule>,
+        scope: Option<&SchedulingScope>,
+    ) -> Result<ModuleNames, RuntimeError> {
+        ModuleQueries::new(modules, scope)?.frontier(module, linked)
+    }
+
+    /// Readiness uses the same admitted explicit traversal as frontier analysis.
     pub(super) fn ready_for_sync_execution(
         module: &str,
         modules: &HashMap<String, Bytecode>,
         linked: &HashMap<String, LinkedModule>,
-        seen: &mut HashSet<String>,
+        scope: Option<&SchedulingScope>,
     ) -> Result<bool, RuntimeError> {
-        if !seen.insert(module.to_string()) {
-            return Ok(true);
-        }
-        let (Some(record), Some(code)) = (linked.get(module), modules.get(module)) else {
-            return Ok(true);
-        };
-        if Self::scc_evaluated(module, modules, linked)? {
-            return Ok(true);
-        }
-        if record.evaluating || Self::module_has_tla(code) {
-            return Ok(false);
-        }
-        for request in &code.module_requests {
-            let target =
-                Self::resolve_module_target(module, &request.module_request, request.module_type)?;
-            if !Self::ready_for_sync_execution(&target, modules, linked, seen)? {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        ModuleQueries::new(modules, scope)?.ready(module, linked)
     }
 
     /// Runs `operation` with the module records of the realm's graph, wherever
@@ -233,7 +179,7 @@ impl Vm {
     /// the installed graph between executions.
     pub(super) fn with_module_records<T>(
         &mut self,
-        operation: impl FnOnce(&mut Self, &mut HashMap<String, LinkedModule>) -> T,
+        operation: impl FnOnce(&mut Self, &mut ModuleRecords) -> T,
     ) -> Result<T, RuntimeError> {
         if let Some(mut linked) = self.evaluating_linked.take() {
             let result = operation(self, &mut linked);
@@ -261,13 +207,13 @@ impl Vm {
                 .and_then(|record| record.evaluated.then(|| record.error.clone()))
         })?;
         match settled {
-            Some(Some(error)) => return Err(RuntimeError::Thrown(error)),
+            Some(Some(error)) => return Err(self.propagate_module_error(error)),
             Some(None) => return Ok(()),
             None => {}
         }
         let modules = self.module_registry.clone();
-        let ready = self.with_module_records(|_, linked| {
-            Self::ready_for_sync_execution(module, &modules, linked, &mut HashSet::new())
+        let ready = self.with_module_records(|vm, linked| {
+            Self::ready_for_sync_execution(module, &modules, linked, vm.host_scheduling.as_ref())
         }).expect("the preceding records lookup retained the graph; cloning its registry cannot run JS")?;
         if !ready {
             return Err(RuntimeError::TypeError(
@@ -280,7 +226,13 @@ impl Vm {
         // keep rooted) everything the observing code has on the interpreter,
         // exactly as a Promise job that enters a module does.
         let execution = self.suspend_module_execution();
-        let roots = self.root_suspended_module_execution(&execution);
+        let roots = match self.root_suspended_module_execution(&execution) {
+            Ok(roots) => roots,
+            Err(error) => {
+                self.restore_module_execution(execution);
+                return Err(error);
+            }
+        };
         let call_depth = std::mem::replace(&mut self.call_depth, 0);
         let result = self
             .with_module_records(|vm, linked| vm.evaluate_module_record(module, &modules, linked))
@@ -334,21 +286,9 @@ impl Vm {
         module: &str,
         modules: &HashMap<String, Bytecode>,
         linked: &HashMap<String, LinkedModule>,
-    ) -> Result<Option<Value>, RuntimeError> {
-        let mut candidates: Vec<_> = linked
-            .iter()
-            .filter(|(name, record)| name.as_str() != module && record.error.is_some())
-            .map(|(name, _)| name.as_str())
-            .collect();
-        candidates.sort_unstable();
-        for candidate in candidates {
-            if Self::module_reaches(module, candidate, modules, &mut HashSet::new())?
-                && Self::module_reaches(candidate, module, modules, &mut HashSet::new())?
-            {
-                return Ok(linked[candidate].error.clone());
-            }
-        }
-        Ok(None)
+        scope: Option<&SchedulingScope>,
+    ) -> Result<Option<ModuleEvaluationError>, RuntimeError> {
+        ModuleQueries::new(modules, scope)?.cycle_error(module, linked)
     }
 
     /// Materializes the host identity supplied for a source-phase import.
@@ -373,21 +313,27 @@ impl Vm {
                 "host did not provide a source-phase representation for {module}"
             )));
         }
-        let prototype = self.host_module_source_prototype()?;
-        // A freshly made prototype is reachable from nothing until the (rooted)
-        // source object below points at it; keep it on the operand stack
-        // while that source is allocated.
-        self.stack.push(Value::Object(prototype));
-        let source = self.with_roots(|heap| heap.alloc_object(Some(prototype)));
-        self.stack.pop();
-        let source = source?;
-        let root = self.heap.root(source)?;
-        // A retained source object owns the prototype's first heap edge.
-        // Cold allocation/root failures must not publish a dangling cache.
-        self.host_module_source_prototype = Some(prototype);
-        self.module_source_cache.insert(module.to_string(), source);
-        self.module_source_roots.insert(module.to_string(), root);
-        Ok(source)
+        self.synchronize_scheduling_usage()?;
+        let prepared = module_identity_cache::PreparedIdentity::prepare(
+            self,
+            module,
+            module_identity_cache::IdentityKind::Source,
+        )?;
+        let saved_capacity = self.preserve_promise_table_capacity;
+        self.preserve_promise_table_capacity = true;
+        let result = (|| {
+            let prototype = self.host_module_source_prototype()?;
+            // Heap allocation protects its prototype argument. Native trace
+            // preparation performs no managed collection before that call.
+            let source = self.with_roots(|heap| heap.alloc_object(Some(prototype)))?;
+            let root = self.heap.root(source)?;
+            self.host_module_source_prototype = Some(prototype);
+            prepared.publish(self, source, root);
+            Ok(source)
+        })();
+        self.preserve_promise_table_capacity = saved_capacity;
+        self.reconcile_scheduling_ownership();
+        result
     }
 
     /// The [[Prototype]] of every Module Source object this host creates.

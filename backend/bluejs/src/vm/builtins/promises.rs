@@ -263,7 +263,7 @@ impl Vm {
                 if let Err(RuntimeError::Thrown(value)) = &outcome {
                     self.stack.push(value.clone());
                 }
-                let _ = self.iterator_close(&record);
+                self.iterator_close_preserving_throw(&record);
                 self.stack.truncate(error_base);
             }
             outcome
@@ -479,7 +479,7 @@ impl Vm {
             let prototype = self.constructor_prototype(default)?;
             let weak_ref =
                 self.with_roots(|heap| heap.alloc_weak_ref(target.clone(), Some(prototype)))?;
-            self.keep_weak_target(&target);
+            self.keep_weak_target(&target)?;
             Ok(Value::Object(weak_ref))
         })();
         self.stack.truncate(base);
@@ -499,7 +499,7 @@ impl Vm {
             RuntimeError::TypeError("WeakRef deref requires a WeakRef receiver".into())
         })?;
         if let Some(target) = &target {
-            self.keep_weak_target(target);
+            self.keep_weak_target(target)?;
         }
         Ok(target.unwrap_or(Value::Undefined))
     }
@@ -798,7 +798,7 @@ impl Vm {
                 if let Err(RuntimeError::Thrown(value)) = &outcome {
                     self.stack.push(value.clone());
                 }
-                let _ = self.iterator_close(&record);
+                self.iterator_close_preserving_throw(&record);
                 self.stack.truncate(error_base);
             }
             outcome
@@ -810,21 +810,17 @@ impl Vm {
     fn can_hold_weakly(&self, key: &Value) -> bool {
         match key {
             Value::Object(_) => true,
-            Value::Symbol(symbol) => !self
-                .symbol_registry
-                .borrow()
-                .values()
-                .any(|registered| registered == symbol),
+            Value::Symbol(symbol) => !self.symbol_registry.borrow().is_registered(symbol),
             _ => false,
         }
     }
 
-    fn keep_weak_target(&mut self, target: &Value) {
+    fn keep_weak_target(&mut self, target: &Value) -> Result<(), RuntimeError> {
         if let Some(target) = target.object_id() {
-            if !self.kept_weak_objects.contains(&target) {
-                self.kept_weak_objects.push(target);
-            }
+            self.kept_weak_objects
+                .keep(target, self.host_scheduling.as_ref())?;
         }
+        Ok(())
     }
 
     pub(in super::super) fn weak_collection_method(
@@ -955,6 +951,9 @@ impl Vm {
     }
 
     pub fn run_promise_jobs(&mut self) -> Result<(), RuntimeError> {
+        if self.bounded_host_microtask_checkpoints {
+            return self.run_host_microtask_checkpoint().map(|_| ());
+        }
         self.ensure_no_debugger_continuation()?;
         while !self.promise_jobs.is_empty() {
             // Each queued Promise reaction has its own execution context and
@@ -989,9 +988,72 @@ impl Vm {
     /// in the same checkpoint, so callers that need an await boundary can
     /// advance the queue one observable turn at a time.
     pub(in super::super) fn run_next_promise_job(&mut self) -> Result<bool, RuntimeError> {
-        let Some(job) = self.promise_jobs.pop_front() else {
+        self.check_scheduling_failure()?;
+        if self.promise_jobs.is_empty() {
+            return Ok(false);
+        }
+        let queue_owner = self.promise_job_owner(None)?;
+        let queued = self.promise_jobs.data.front().expect("pending job");
+        let owner = match queued.owner() {
+            Ok(owner) => owner.or(queue_owner),
+            Err(RuntimeError::SchedulingLimit | RuntimeError::Heap(_)) => {
+                // A canceled foreign producer loses its own work. The queue's
+                // original backing owner was validated above and stays live.
+                drop(self.promise_jobs.pop_front());
+                if self.promise_jobs.is_empty() {
+                    self.promise_jobs.shrink_to_fit();
+                }
+                self.reconcile_scheduling_ownership();
+                return Ok(true);
+            }
+            Err(error) => return Err(error),
+        };
+        let mut references = 0;
+        self.visit_promise_job_references(&queued.job, &mut |_| references += 1);
+        let roots = realm_call_storage::RealmCallRoots::new(references, owner.as_ref())?;
+        let mut rooting = Ok(());
+        self.visit_promise_job_references(&queued.job, &mut |id| {
+            if rooting.is_ok() {
+                rooting = roots.push(&self.heap, id);
+            }
+        });
+        rooting?;
+        let result = self.with_realm_call_roots(roots, Vm::run_next_promise_job_owned);
+        if let Some(owner) = owner {
+            owner.reserve_peer(0)?;
+        }
+        result
+    }
+
+    fn run_next_promise_job_owned(&mut self) -> Result<bool, RuntimeError> {
+        let active_root_base = self.async_frame_roots.len();
+        let Some(queued) = self.promise_jobs.pop_front() else {
             return Ok(false);
         };
+        if self.promise_jobs.is_empty() {
+            self.promise_jobs.shrink_to_fit();
+        }
+        if let Err(error) = self.synchronize_scheduling_usage() {
+            self.async_frame_roots.truncate(active_root_base);
+            drop(queued);
+            self.reconcile_scheduling_ownership();
+            return Err(error);
+        }
+        let origin_bytes = queued
+            .job
+            .rejection_origin()
+            .map_or(0, ThrowOrigin::payload_bytes);
+        let owner = self.argument_list_owner()?;
+        let mut origin_storage = owner
+            .as_ref()
+            .map(|owner| owner.reserve_peer(origin_bytes))
+            .transpose()?;
+        let origin = queued.job.rejection_origin().cloned().unwrap_or_default();
+        if let Some(storage) = &mut origin_storage {
+            storage.resize(origin.payload_bytes())?;
+        }
+        let promise_job_storage::QueuedPromiseJob { job, storage } = queued;
+        let job_payload = self.adopt_job_payload(storage, job.scheduling_payload_bytes());
         // Promise jobs always execute in a new ECMAScript execution context.
         // A preceding top-level-await continuation can leave the ambient
         // interpreter with no fuel, but that must not turn the next queued
@@ -1001,235 +1063,252 @@ impl Vm {
         // heap edge in the active job visible to allocation safepoints until
         // it has either settled its target or scheduled its successor.
         let root_base = self.stack.len();
-        match &job {
+        // A dynamic import can reset the ordinary stack during module
+        // evaluation. Keep active job ownership in the separate frame roots.
+        // Its execution roots were prepared while the queue still owned it.
+        let ambient_frame = self.active_diagnostic_frame.take();
+        let mut ambient_frame_charge =
+            self.charge_diagnostic_payload(ambient_frame.as_ref().map_or(
+                0,
+                crate::diagnostics::ActiveDiagnosticFrame::owned_payload_bytes,
+            ));
+        let ambient_origin = self.take_pending_throw_origin();
+        let ambient_bytes = ambient_origin.payload_bytes();
+        self.active_scheduling_bytes = self.active_scheduling_bytes.saturating_add(ambient_bytes);
+        let epoch = self.throw_epoch;
+        let execute = |vm: &mut Vm| vm.execute_promise_job(job, job_payload);
+        let result = self.with_leased_rejection_origin(Some(origin), origin_storage, execute);
+        let failure_origin = result
+            .as_ref()
+            .is_err_and(|error| error.is_catchable())
+            .then(|| self.caught_rejection_origin(epoch));
+        self.active_diagnostic_frame = ambient_frame;
+        ambient_frame_charge.set_bytes(0);
+        self.restore_pending_throw_origin(ambient_origin);
+        self.active_scheduling_bytes = self.active_scheduling_bytes.saturating_sub(ambient_bytes);
+        if let Some(failure_origin) = failure_origin {
+            self.publish_rejection_origin(failure_origin);
+        }
+        self.stack.truncate(root_base);
+        self.async_frame_roots.truncate(active_root_base);
+        let synchronized = self.synchronize_scheduling_usage();
+        if synchronized.is_err() {
+            self.reconcile_scheduling_ownership();
+        }
+        synchronized?;
+        result?;
+        Ok(true)
+    }
+    fn execute_promise_job(
+        &mut self,
+        job: PromiseJob,
+        job_payload: execution_payload::ExecutionPayloadCharge,
+    ) -> Result<(), RuntimeError> {
+        match job {
             PromiseJob::Reaction {
                 target,
                 handler,
                 value,
+                fulfilled,
                 ..
             } => {
-                match target {
-                    ReactionTarget::Native(promise) => self.stack.push(Value::Object(*promise)),
-                    ReactionTarget::Capability(capability) => self.stack.extend([
-                        capability.promise.clone(),
-                        capability.resolve.clone(),
-                        capability.reject.clone(),
-                    ]),
+                // NewPromiseReactionJob: a missing handler passes the
+                // settlement through; either way the outcome is delivered
+                // through the reaction's resolve/reject.
+                let epoch = self.throw_epoch;
+                let callable = self
+                    .is_callable(&handler)
+                    .expect("the queued reaction retains its validated handler");
+                let _target_payload =
+                    self.charge_execution_payload(host_scheduling::capability_bytes(&target));
+                drop(job_payload);
+                let outcome = if callable {
+                    self.call_native(handler, Value::Undefined, vec![value], false)
+                } else {
+                    drop(handler);
+                    if fulfilled {
+                        Ok(value)
+                    } else {
+                        Err(RuntimeError::Thrown(value))
+                    }
+                };
+                let outcome_payload = self.charge_execution_payload(match &outcome {
+                    Ok(value) => host_scheduling::value_payload_bytes(value),
+                    Err(error) => host_scheduling::runtime_error_payload_bytes(error),
+                });
+                let origin = if !callable {
+                    self.current_rejection_origin()
+                } else if self.throw_epoch != epoch {
+                    self.caught_rejection_origin(epoch)
+                } else {
+                    ThrowOrigin::default()
+                };
+                match (target, outcome) {
+                    (ReactionTarget::Native(promise), Ok(value)) => {
+                        drop(outcome_payload);
+                        self.resolve_promise(promise, value)?
+                    }
+                    (ReactionTarget::Native(promise), Err(error)) => {
+                        let storage = outcome_payload.into_native(
+                            self,
+                            host_scheduling::runtime_error_payload_bytes(&error),
+                        )?;
+                        let error = self.error_value_with_input(error, storage)?;
+                        error.with_owned_context(self, |vm, error| {
+                            vm.with_rejection_origin(Some(origin), |vm| {
+                                let (value, storage) = error.into_retained_parts();
+                                vm.settle_promise_with_input_charge(
+                                    promise,
+                                    PromiseStatus::Rejected(value),
+                                    storage,
+                                )
+                            })
+                        })?;
+                    }
+                    (ReactionTarget::Capability(capability), Ok(value)) => {
+                        self.stack.extend(value.object_id().map(Value::Object));
+                        drop(outcome_payload);
+                        self.call_native(capability.resolve, Value::Undefined, vec![value], false)?;
+                    }
+                    (ReactionTarget::Capability(capability), Err(error)) => {
+                        let storage = outcome_payload.into_native(
+                            self,
+                            host_scheduling::runtime_error_payload_bytes(&error),
+                        )?;
+                        let error = self.error_value_with_input(error, storage)?;
+                        error.with_owned_context(self, |vm, error| {
+                            let arguments =
+                                argument_list_storage::ArgumentValues::single_retained(vm, error)?;
+                            vm.with_rejection_origin(Some(origin), |vm| {
+                                arguments.call_native(
+                                    vm,
+                                    capability.reject,
+                                    Value::Undefined,
+                                    false,
+                                )
+                            })
+                        })?;
+                    }
                 }
-                self.stack.push(handler.clone());
-                self.stack.push(value.clone());
-            }
-            PromiseJob::FinalizationCleanup { callback, holdings } => {
-                self.stack.push(callback.clone());
-                self.stack.push(holdings.clone());
             }
             PromiseJob::Thenable {
                 target,
                 thenable,
                 then,
             } => {
-                self.stack.push(Value::Object(*target));
-                self.stack.push(thenable.clone());
-                self.stack.push(then.clone());
+                drop(job_payload);
+                // NewPromiseResolveThenableJob: a fresh resolving pair
+                // (with its own [[AlreadyResolved]]) is handed to `then`;
+                // if that throws, the pair's reject function decides
+                // whether the rejection still counts.
+                let base = self.stack.len();
+                let outcome: Result<(), RuntimeError> = (|| {
+                    let (resolve, reject) = self.promise_resolving_functions(target)?;
+                    self.stack.extend([resolve.clone(), reject.clone()]);
+                    let epoch = self.throw_epoch;
+                    if let Err(error) =
+                        self.call_native(then, thenable, vec![resolve, reject.clone()], false)
+                    {
+                        let origin = self.caught_rejection_origin(epoch);
+                        let error = self.error_value(error)?;
+                        self.stack.extend(error.object_id().map(Value::Object));
+                        self.with_rejection_origin(Some(origin), |vm| {
+                            vm.call_native(reject, Value::Undefined, vec![error], false)
+                        })?;
+                    }
+                    Ok(())
+                })();
+                self.stack.truncate(base);
+                outcome?;
             }
-            PromiseJob::DynamicImport { target, .. } => {
-                self.stack.push(Value::Object(*target));
+            PromiseJob::DynamicImport {
+                target,
+                referrer,
+                specifier,
+                module_type,
+                phase,
+            } => {
+                // Module loading borrows both strings across execution.
+                let _job_payload = job_payload;
+                let epoch = self.throw_epoch;
+                let result = self.dynamic_import_job(&referrer, &specifier, module_type, phase);
+                match result {
+                    Ok(DynamicImportResult::Fulfilled(namespace)) => {
+                        // ContinueDynamicImport calls the capability's
+                        // Resolve function, including an exported `then`.
+                        self.resolve_promise(target, namespace)
+                                .expect("dynamic import produced a retained namespace: completed export cells are initialized, and a deferred namespace omits then; callable exports execute in later fallible jobs")
+                    }
+                    Ok(DynamicImportResult::WaitingDeferred { namespace, modules }) => {
+                        self.enqueue_deferred_import_waiter(
+                            target,
+                            namespace,
+                            modules.into_unleased(),
+                        )?;
+                    }
+                    Ok(DynamicImportResult::Waiting(module)) => {
+                        self.enqueue_module_import_waiter(module.into_unleased(), target)?;
+                    }
+                    Err(error) => {
+                        let origin = self.caught_rejection_origin(epoch);
+                        let error = self.error_value(error)?;
+                        self.reject_promise_with_origin(target, error, origin)?;
+                    }
+                }
             }
-            PromiseJob::ModuleAwait { value, .. } => {
-                self.stack.push(value.clone());
+            PromiseJob::ModuleAwait {
+                continuation,
+                value,
+                fulfilled,
+                ..
+            } => {
+                drop(job_payload);
+                self.resume_module_await(continuation, value, fulfilled)?;
             }
             PromiseJob::AsyncAwait {
                 continuation,
                 value,
+                fulfilled,
                 ..
             } => {
-                self.stack.push(value.clone());
-                if let Some(state) = self.async_continuations.get(continuation) {
-                    self.stack.push(Value::Object(state.target));
-                    self.stack.extend(state.generator.map(Value::Object));
-                }
+                drop(job_payload);
+                self.resume_async_await(continuation, value, fulfilled)?;
             }
             PromiseJob::AsyncGeneratorYield {
                 generator,
                 target,
                 result,
                 value,
+                fulfilled,
                 ..
             } => {
-                self.stack.push(Value::Object(*generator));
-                self.stack.push(Value::Object(*target));
-                self.stack.push(Value::Object(*result));
-                self.stack.push(value.clone());
+                drop(job_payload);
+                self.finish_async_generator_yield(generator, target, result, value, fulfilled)?;
             }
             PromiseJob::AsyncGeneratorDelegate {
                 generator,
                 target,
+                kind,
                 value,
+                fulfilled,
                 ..
             } => {
-                self.stack.push(Value::Object(*generator));
-                self.stack.push(Value::Object(*target));
-                self.stack.push(value.clone());
+                drop(job_payload);
+                self.finish_async_generator_delegate(generator, target, kind, value, fulfilled)?;
+            }
+            PromiseJob::FinalizationCleanup { callback, holdings } => {
+                drop(job_payload);
+                // Cleanup callbacks are host jobs, not Promise reactions. A
+                // throwing callback is reported through this embedding's job
+                // runner but cannot resurrect or re-register the consumed
+                // cell.
+                self.call_native(callback, Value::Undefined, vec![holdings], false)?;
+            }
+            PromiseJob::HostMicrotask { callback } => {
+                drop(job_payload);
+                self.call_native(callback, Value::Undefined, Vec::new(), false)?;
             }
         }
-        // Module/async execution can temporarily replace the operand stack.
-        // Scoped roots preserve the popped job across that displacement
-        // without drawing from the persistent root ID counter.
-        let references = self.stack[root_base..]
-            .iter()
-            .filter_map(Value::object_id)
-            .collect();
-        self.heap.push_scoped_roots(references, Vec::new());
-        let result: Result<(), RuntimeError> = (|| {
-            match job {
-                PromiseJob::Reaction {
-                    target,
-                    handler,
-                    value,
-                    fulfilled,
-                } => {
-                    // NewPromiseReactionJob: a missing handler passes the
-                    // settlement through; either way the outcome is delivered
-                    // through the reaction's resolve/reject.
-                    let outcome = if self
-                        .is_callable(&handler)
-                        .expect("the queued reaction retains its validated handler")
-                    {
-                        self.call_native(handler, Value::Undefined, vec![value], false)
-                    } else if fulfilled {
-                        Ok(value)
-                    } else {
-                        Err(RuntimeError::Thrown(value))
-                    };
-                    match (target, outcome) {
-                        (ReactionTarget::Native(promise), Ok(value)) => {
-                            self.resolve_promise(promise, value)?
-                        }
-                        (ReactionTarget::Native(promise), Err(error)) => {
-                            let error = self.error_value(error)?;
-                            self.settle_tracked_promise(promise, PromiseStatus::Rejected(error));
-                        }
-                        (ReactionTarget::Capability(capability), Ok(value)) => {
-                            self.stack.push(value.clone());
-                            self.call_native(
-                                capability.resolve,
-                                Value::Undefined,
-                                vec![value],
-                                false,
-                            )?;
-                        }
-                        (ReactionTarget::Capability(capability), Err(error)) => {
-                            let error = self.error_value(error)?;
-                            self.stack.push(error.clone());
-                            self.call_native(
-                                capability.reject,
-                                Value::Undefined,
-                                vec![error],
-                                false,
-                            )?;
-                        }
-                    }
-                }
-                PromiseJob::Thenable {
-                    target,
-                    thenable,
-                    then,
-                } => {
-                    // NewPromiseResolveThenableJob: a fresh resolving pair
-                    // (with its own [[AlreadyResolved]]) is handed to `then`;
-                    // if that throws, the pair's reject function decides
-                    // whether the rejection still counts.
-                    let base = self.stack.len();
-                    let outcome: Result<(), RuntimeError> = (|| {
-                        let (resolve, reject) = self.promise_resolving_functions(target)?;
-                        self.stack.extend([resolve.clone(), reject.clone()]);
-                        if let Err(error) =
-                            self.call_native(then, thenable, vec![resolve, reject.clone()], false)
-                        {
-                            let error = self.error_value(error)?;
-                            self.stack.push(error.clone());
-                            self.call_native(reject, Value::Undefined, vec![error], false)?;
-                        }
-                        Ok(())
-                    })();
-                    self.stack.truncate(base);
-                    outcome?;
-                }
-                PromiseJob::DynamicImport {
-                    target,
-                    referrer,
-                    specifier,
-                    module_type,
-                    phase,
-                } => {
-                    let result = self.dynamic_import_job(&referrer, &specifier, module_type, phase);
-                    match result {
-                        Ok(DynamicImportResult::Fulfilled(namespace)) => {
-                            // ContinueDynamicImport calls the capability's
-                            // Resolve function, including an exported `then`.
-                            self.resolve_promise(target, namespace)
-                                .expect("dynamic import produced a retained namespace: completed export cells are initialized, and a deferred namespace omits then; callable exports execute in later fallible jobs")
-                        }
-                        Ok(DynamicImportResult::WaitingDeferred { namespace, modules }) => {
-                            self.deferred_import_waiters.push(DeferredImportWaiter {
-                                promise: target,
-                                namespace,
-                                pending: modules.into_iter().collect(),
-                            });
-                        }
-                        Ok(DynamicImportResult::Waiting(module)) => {
-                            self.module_import_waiters
-                                .entry(module)
-                                .or_default()
-                                .push(target);
-                        }
-                        Err(error) => {
-                            let error = self.error_value(error)?;
-                            self.settle_tracked_promise(target, PromiseStatus::Rejected(error));
-                        }
-                    }
-                }
-                PromiseJob::ModuleAwait {
-                    continuation,
-                    value,
-                    fulfilled,
-                } => self.resume_module_await(continuation, value, fulfilled)?,
-                PromiseJob::AsyncAwait {
-                    continuation,
-                    value,
-                    fulfilled,
-                } => self.resume_async_await(continuation, value, fulfilled)?,
-                PromiseJob::AsyncGeneratorYield {
-                    generator,
-                    target,
-                    result,
-                    value,
-                    fulfilled,
-                } => {
-                    self.finish_async_generator_yield(generator, target, result, value, fulfilled)?
-                }
-                PromiseJob::AsyncGeneratorDelegate {
-                    generator,
-                    target,
-                    kind,
-                    value,
-                    fulfilled,
-                } => {
-                    self.finish_async_generator_delegate(generator, target, kind, value, fulfilled)?
-                }
-                PromiseJob::FinalizationCleanup { callback, holdings } => {
-                    // Cleanup callbacks are host jobs, not Promise reactions. A
-                    // throwing callback is reported through this embedding's job
-                    // runner but cannot resurrect or re-register the consumed
-                    // cell.
-                    self.call_native(callback, Value::Undefined, vec![holdings], false)?;
-                }
-            }
-            Ok(())
-        })();
-        self.stack.truncate(root_base);
-        self.heap.pop_scoped_roots();
-        result?;
-        Ok(true)
+        Ok(())
     }
 }

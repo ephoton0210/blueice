@@ -218,14 +218,13 @@ opcodes! {
     AddDisposableResource: 5, 0;
     // `await using`-capable disposal: drains this block's disposable-resource
     // stack (the same runtime state `DisposeResources` drains) into a plain
-    // JS value `[hasError, pendingError, entries]` where `entries` is a real
     // Array of `[receiver, method, hasArgument, argument, isAsync,
     // syncFallback]` records, one per resource in declaration order. The
-    // compiler then compiles an
-    // ordinary (synthesized) `while`/`try`/`catch` loop over that value using
+    // compiler then compiles an ordinary `while`/`try`/`catch` loop using
     // its normal statement/expression compiling -- `Await` included -- so a
     // dispose call that needs awaiting uses the same suspend/resume path as
-    // any other `await`. See `Compiler::compile_async_dispose_finally`.
+    // any other `await`. Caught errors update the enclosing native completion
+    // through UpdateDisposalCompletion. See Compiler::compile_async_dispose_finally.
     // Operand: same "am I an abrupt or normal entry" handler index as
     // `DisposeResources`.
     DrainAsyncDisposables: 5, 0;
@@ -363,9 +362,12 @@ opcodes! {
     // Drop a retained Reference beneath the assignment's expression value.
     // The operand gives the number of stack values encoding that Reference.
     DiscardReference: 5, 0;
-    // Await an unfinished for-await iterator's return. The operand skips
-    // Await/Pop when completion or a failed next requires no close call.
-    AsyncIteratorClose: 5, 0;
+    // A for-await finalizer preserves its record beneath return()'s result.
+    AsyncIteratorClose: 1, 0;
+    AsyncIteratorCloseFinish: 1, 0;
+    // Catch a disposal failure into the operand's enclosing finalizer,
+    // folding SuppressedError natively while retaining the caught origin.
+    UpdateDisposalCompletion: 5, 0;
 }
 
 /// The operand encoding shared by `DecorateElement` and `ReplaceClassElement`:
@@ -535,6 +537,15 @@ pub(crate) struct AbruptJump {
     pub target: u32,
 }
 
+/// One identifier expression's exact instruction, recorded by the
+/// compiler while lowering the owning source-order statement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct IdentifierOffset {
+    pub statement_index: usize,
+    pub name: String,
+    pub bytecode_offset: u32,
+}
+
 /// Read-only compiled code plus its constant pool and binding/scope
 /// metadata. Can execute repeatedly in the same or independent VMs;
 /// runtime object handles are never stored in its constant pool.
@@ -549,22 +560,42 @@ pub struct Bytecode {
     /// meaningful only inside this generation: a closure left on the realm
     /// global by an earlier program must not match a newer program's target.
     pub(crate) debugger_program_generation: Option<u64>,
+    /// Immutable owner-certified positions shared by all code units of one
+    /// installed generation. Closures retain their own source association.
+    pub(crate) diagnostic_source_map: Option<std::rc::Rc<crate::diagnostics::DiagnosticSourceMap>>,
+    pub(crate) diagnostic_ast_owners: Vec<crate::diagnostics::DiagnosticInstructionOwner>,
+    pub(crate) diagnostic_source_node_count: usize,
+    /// What each call instruction calls, as the source spells it (`a.b.c`), by the offset of
+    /// the instruction, in offset order. Only read to word the error for a callee that is
+    /// not a function.
+    pub(crate) call_names: Vec<(u32, String)>,
     /// Compiler-recorded instruction starts for the root program's source
     /// order statements. `None` means the statement emits no root-code-unit
     /// instruction and therefore has no executable safe point.
     pub(crate) root_statement_offsets: Vec<Option<u32>>,
+    /// Exact code-unit instruction starts emitted while evaluating an
+    /// identifier expression inside a root statement. These records are
+    /// compiler provenance, not inferred from neighboring instructions.
+    pub(crate) identifier_offsets: Vec<IdentifierOffset>,
     /// Exact emitted instruction ranges for root statements, in source order.
     /// The compiler records both ends; consumers must not infer ownership by
     /// searching for a nearby statement start.
     pub(crate) root_statement_ranges: Vec<Option<(u32, u32)>>,
     /// Direct child closure created by each root function declaration.
     pub(crate) root_function_child_indices: Vec<Option<u32>>,
+    /// The direct child closures (`start..end` indices into the child code
+    /// units) that compiling a root statement other than a function
+    /// declaration created, such as the constructor and methods of a class.
+    /// A statement that created none has no range.
+    pub(crate) root_statement_child_ranges: Vec<Option<(u32, u32)>>,
     /// Compiler-resolved root-scope lexical slot for each supported direct
     /// single-identifier declaration, in root statement order. A nested,
     /// erased, or compound statement has no declaration-slot evidence.
     pub(crate) root_declaration_binding_slots: Vec<Option<u32>>,
     pub(crate) constants: Vec<Value>,
-    pub(crate) bindings: Vec<Binding>,
+    /// Shared: a call hands its frame this same table instead of copying every binding
+    /// and its name, and nothing changes it in place.
+    pub(crate) bindings: std::sync::Arc<Vec<Binding>>,
     pub(crate) scopes: Vec<Vec<u32>>,
     /// Names declared by top-level function declarations. Global declaration
     /// instantiation treats these differently from `var` declarations.
@@ -595,7 +626,7 @@ pub struct Bytecode {
     /// calls get an environment of their own, outside the parameters, for the
     /// `var`s such an eval declares (see `Vm::call_closure`).
     pub(crate) parameter_eval_scope: bool,
-    pub(crate) functions: Vec<std::rc::Rc<Bytecode>>,
+    pub(crate) functions: Vec<crate::vm::SharedBytecode>,
     pub(crate) captures: Vec<u32>,
     /// The immutable name environment binding of a named function expression.
     /// It is initialized to the closure object when that closure is called.
@@ -665,23 +696,38 @@ pub struct Bytecode {
     /// object handles are never stored in its constant pool" above -- a
     /// synthetic module's Bytecode is synthesized fresh per-`Vm` by
     /// `vm/modules.rs::ensure_synthetic_module` from host-supplied resource
-    /// data, never shared across independent VMs, so a live heap value tied
-    /// to this realm is safe to carry here (never in `constants`).
-    pub(crate) synthetic_default_export: Option<Value>,
+    /// data. Immutable derived storage shares one document owner across
+    /// Bytecode snapshots; object values remain realm-local and are filtered
+    /// before a ShadowRealm inherits the compiled registry.
+    pub(crate) synthetic_default_export: Option<crate::vm::SyntheticModuleValue>,
+    // Drop SourceText and child code before releasing shared source leases.
+    pub(crate) runtime_sources: crate::vm::RuntimeCodeSources,
 }
 
 impl Bytecode {
+    /// The binding table for editing while code is being built; the table is unshared then,
+    /// so this never copies it.
+    pub(crate) fn bindings_mut(&mut self) -> &mut Vec<Binding> {
+        std::sync::Arc::make_mut(&mut self.bindings)
+    }
+
     pub(crate) fn empty() -> Self {
         Self {
             code: Vec::new(),
             debugger_code_unit_ordinal: None,
             debugger_program_generation: None,
+            diagnostic_source_map: None,
+            diagnostic_ast_owners: Vec::new(),
+            diagnostic_source_node_count: 0,
+            call_names: Vec::new(),
             root_statement_offsets: Vec::new(),
+            identifier_offsets: Vec::new(),
             root_statement_ranges: Vec::new(),
             root_function_child_indices: Vec::new(),
+            root_statement_child_ranges: Vec::new(),
             root_declaration_binding_slots: Vec::new(),
             constants: Vec::new(),
-            bindings: Vec::new(),
+            bindings: Default::default(),
             scopes: Vec::new(),
             global_function_names: Vec::new(),
             dynamic_eval_slots: Vec::new(),
@@ -721,6 +767,7 @@ impl Bytecode {
             module_exports: Vec::new(),
             module_requests: Vec::new(),
             synthetic_default_export: None,
+            runtime_sources: crate::vm::RuntimeCodeSources::default(),
         }
     }
 
@@ -745,6 +792,15 @@ impl Bytecode {
     /// Direct child closure index for each root function declaration.
     pub fn root_function_child_indices(&self) -> &[Option<u32>] {
         &self.root_function_child_indices
+    }
+
+    /// The direct child closures each root statement other than a function
+    /// declaration created, as `start..end` indices into
+    /// [`Bytecode::child_code_units`]: a class declaration owns its constructor
+    /// and methods. The compiler records both ends; consumers must not infer
+    /// ownership from source order.
+    pub fn root_statement_child_ranges(&self) -> &[Option<(u32, u32)>] {
+        &self.root_statement_child_ranges
     }
 
     /// Exact root-scope binding for each root statement's supported single
@@ -788,7 +844,7 @@ impl Bytecode {
     /// this tree deterministically rather than deriving an identity from a
     /// byte offset or a heap object address.
     pub fn child_code_units(&self) -> impl Iterator<Item = &Bytecode> {
-        self.functions.iter().map(std::rc::Rc::as_ref)
+        self.functions.iter().map(AsRef::as_ref)
     }
 
     pub(crate) fn instruction(&self, offset: usize) -> Option<Instruction> {

@@ -4,6 +4,192 @@
 
 use super::*;
 
+#[test]
+fn realm_heap_stats_include_live_shadow_realm_heaps() {
+    let mut host = BlueJsChildHost::default();
+    let reply = host.handle_request(PageHostRequest::SynchronizeDocument {
+        document: document(1, vec![classic(0, "var realms=[];for(var i=0;i<16;i++){var r=new ShadowRealm();r.evaluate(\"globalThis.retained='x'.repeat(400000);0;\");realms.push(r);}0;")]),
+    });
+    assert!(
+        matches!(reply, PageHostReply::Synchronized { .. }),
+        "{reply:?}"
+    );
+    let PageHostReply::RealmStats(stats) = host.handle_request(PageHostRequest::GetRealmStats {
+        tab_id: 7,
+        document_generation: 1,
+    }) else {
+        panic!("live document stats");
+    };
+    assert!(
+        stats.heap_bytes >= 12800000,
+        "child heaps escaped the reported document total: {stats:?}"
+    );
+}
+
+#[test]
+fn long_abort_deadlines_use_bounded_task_and_frame_wake_replies() {
+    let mut host = BlueJsChildHost::default();
+    assert!(matches!(
+        host.handle_request(PageHostRequest::SynchronizeDocument {
+            document: document(1, vec![classic(0, "true;")]),
+        }),
+        PageHostReply::Synchronized { .. }
+    ));
+    host.runtime
+        .configure_realm_bindings(7, |bindings| {
+            bindings.install_web_file_api()?;
+            bindings.install_host_timers()?;
+            bindings.install_host_animation_frames()
+        })
+        .unwrap();
+    let origin = blueice_bluejs::BlueJsPageOrigin::new("https://example.test").unwrap();
+    let handle=host.runtime.install_program(
+        7,&origin,
+        blueice_bluejs::BlueJsSourceIdentity::new("page:///long-abort.js","sha256:long-abort").unwrap(),
+        &blueice_bluejs::BlueJsProgramV1::Script(blueice_bluejs::parse("var pending=AbortSignal.timeout(9007199254740991);pending.onabort=function(){};requestAnimationFrame(function(){});").unwrap()),
+    ).unwrap();
+    host.runtime.execute_program(7, handle).unwrap();
+    assert!(
+        matches!(host.handle_request(PageHostRequest::FlushDragTasks { tab_id:7,document_generation:1 }),PageHostReply::DragTasksFlushed { next_wake_in_ms:Some(delay),animation_frame_pending:true,.. } if delay==i32::MAX as u64)
+    );
+    assert!(
+        matches!(host.handle_request(PageHostRequest::RunAnimationFrame { tab_id:7,document_generation:1 }),PageHostReply::AnimationFrameRendered { next_wake_in_ms:Some(delay),animation_frame_pending:false,.. } if delay==i32::MAX as u64)
+    );
+}
+
+#[test]
+fn task_and_frame_replies_release_the_real_vm_timer_payload_charge() {
+    assert_eq!(
+        blueice_bluejs::MAX_HOST_SCHEDULING_BYTES as u64,
+        page_host::PAGE_HOST_SCHEDULING_PAYLOAD_MAX_BYTES
+    );
+    let socket_path = std::path::PathBuf::from("/tmp")
+        .join(format!("bi-sched-ledger-{}.sock", std::process::id()));
+    let listener = UnixListener::bind(&socket_path).unwrap();
+    let capability = "a".repeat(script::SCRIPT_SESSION_TOKEN_HEX_BYTES);
+    let server_capability = capability.clone();
+    let server = std::thread::spawn(move || {
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        assert_eq!(
+            script::read_script_request(&mut peer).unwrap(),
+            ScriptRequest::Hello {
+                protocol_version: script::SCRIPT_PROTOCOL_VERSION,
+                session_token: server_capability
+            }
+        );
+        script::write_script_reply(
+            &mut peer,
+            &ScriptReply::HelloAck {
+                protocol_version: script::SCRIPT_PROTOCOL_VERSION,
+            },
+        )
+        .unwrap();
+        let ScriptRequest::Call {
+            request_id,
+            request,
+        } = script::read_script_request(&mut peer).unwrap()
+        else {
+            panic!("profile admission needs the live owner document");
+        };
+        let target = request.document_target().unwrap();
+        assert_eq!(target.tab_id, 7);
+        assert_eq!(target.document_generation, 1);
+        assert!(matches!(*request, ScriptRequest::GetDocument { .. }));
+        script::write_script_reply(
+            &mut peer,
+            &ScriptReply::CallResult {
+                request_id,
+                target,
+                reply: Box::new(ScriptReply::NodeCreated { node: 1 }),
+            },
+        )
+        .unwrap();
+    });
+    let mut host = BlueJsChildHost::default();
+    host.configure_script_file_dom_capability(socket_path.clone(), capability)
+        .unwrap();
+    let PageHostReply::Synchronized { reports, .. } =
+        host.handle_request(PageHostRequest::SynchronizeDocument {
+            document: document(
+                1,
+                vec![classic(
+                    0,
+                    "function noop() {} function clearOwned() { clearTimeout(owned); } var owned;",
+                )],
+            ),
+        })
+    else {
+        panic!("fixed File DOM profile must admit the timer fixture");
+    };
+    assert!(matches!(
+        reports.as_slice(),
+        [PageHostScriptReport {
+            outcome: PageHostScriptOutcome::Executed,
+            ..
+        }]
+    ));
+    let PageHostReply::RealmStats(baseline) = host.handle_request(PageHostRequest::GetRealmStats {
+        tab_id: 7,
+        document_generation: 1,
+    }) else {
+        panic!("the installed profile's empty native storage must be observable");
+    };
+    let origin = blueice_bluejs::BlueJsPageOrigin::new("https://example.test").unwrap();
+    // The first frame leaves a one-time cache residue above the baseline (the
+    // program's code and source); an identical second run must add nothing,
+    // and neither keeps any of the 800 KB timer payload.
+    let mut settled = Vec::new();
+    for round in 0..2 {
+        let handle = host.runtime.install_program(
+            7,
+            &origin,
+            blueice_bluejs::BlueJsSourceIdentity::new(format!("page:///timer-ledger-{round}.js"), "sha256:timer-ledger").unwrap(),
+            &blueice_bluejs::BlueJsProgramV1::Script(blueice_bluejs::parse("owned = setTimeout(noop, 2147483647, 'x'.repeat(400000)); requestAnimationFrame(clearOwned);").unwrap()),
+        ).unwrap();
+        host.runtime.execute_program(7, handle).unwrap();
+        let PageHostReply::RealmStats(before) =
+            host.handle_request(PageHostRequest::GetRealmStats {
+                tab_id: 7,
+                document_generation: 1,
+            })
+        else {
+            panic!("retained timer payload must be observable");
+        };
+        assert!(before.scheduling_payload_bytes >= baseline.scheduling_payload_bytes + 800000);
+        assert!(
+            matches!(host.handle_request(PageHostRequest::FlushDragTasks { tab_id: 7, document_generation: 1 }), PageHostReply::DragTasksFlushed { scheduling_payload_bytes, animation_frame_pending: true, .. } if scheduling_payload_bytes == before.scheduling_payload_bytes)
+        );
+        let PageHostReply::AnimationFrameRendered {
+            scheduling_payload_bytes,
+            next_wake_in_ms: None,
+            animation_frame_pending: false,
+            ..
+        } = host.handle_request(PageHostRequest::RunAnimationFrame {
+            tab_id: 7,
+            document_generation: 1,
+        })
+        else {
+            panic!("the frame must render and leave no pending wake");
+        };
+        let PageHostReply::RealmStats(after) =
+            host.handle_request(PageHostRequest::GetRealmStats {
+                tab_id: 7,
+                document_generation: 1,
+            })
+        else {
+            panic!("completed frame must release its timer storage");
+        };
+        assert_eq!(after.scheduling_payload_bytes, scheduling_payload_bytes);
+        assert!(after.scheduling_payload_bytes < before.scheduling_payload_bytes - 700000);
+        settled.push(after.scheduling_payload_bytes);
+    }
+    assert_eq!(settled[1], settled[0], "a second identical frame leaked");
+    drop(host);
+    server.join().unwrap();
+    std::fs::remove_file(socket_path).unwrap();
+}
+
 fn javascript_module(ordinal: u32, source: &str) -> PageHostScript {
     let id = format!("blueice://page/deferred-{ordinal}.js");
     PageHostScript {

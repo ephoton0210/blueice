@@ -21,20 +21,24 @@ use blueice_bluejs::{
     BlueJsPageRuntime, BlueJsPageRuntimeConfig, BlueJsPageRuntimeError, BlueJsProgramHandle,
     BlueJsProgramV1, BlueJsSourceIdentity, CompileError, HeapConfig, HostFileData,
     HostFunctionError, HostInputFilesUpdate, HostObjectFamily, HostObjectKey, HostValue, Module,
-    ParseError, RuntimeError, Value, Vm, VmConfig, VmDebuggerScopeEntry, VmDebuggerValuePreview,
-    VM_DEBUGGER_MAX_SCOPE_ENTRIES, VM_DEBUGGER_MAX_STACK_FRAMES,
+    ParseError, ParsedStatementSpan, RuntimeError, Value, Vm, VmConfig, VmDebuggerScopeEntry,
+    VmDebuggerValuePreview, VM_DEBUGGER_MAX_SCOPE_ENTRIES, VM_DEBUGGER_MAX_STACK_FRAMES,
 };
 use blueice_bluets::{
-    AuthorizedModule, AuthorizedModuleLoader, AuthorizedModuleResolution, CompilerOptions,
-    Contract, ContractPlan, ContractValue, RuntimePolicy, ValidationLimits,
+    compile, AuthorizedModule, AuthorizedModuleLoader, AuthorizedModuleResolution, CompilerOptions,
+    Contract, ContractPlan, ContractValue, EcmaTarget, ModuleKind, RuntimePolicy, SourceMap,
+    ValidationLimits,
 };
 use blueice_bluets_bluejs::page_host_typings::{
     page_host_document_runtime_bindings_v1, page_host_dom_abort_runtime_bindings_v6,
-    page_host_dom_custom_event_runtime_bindings_v7, page_host_dom_event_runtime_bindings_v1,
-    page_host_dom_file_runtime_bindings_v1, page_host_dom_iteration_runtime_bindings_v10,
-    page_host_dom_mutation_runtime_bindings_v1, page_host_dom_node_event_runtime_bindings_v8,
-    page_host_dom_object_url_runtime_bindings_v5, page_host_dom_stream_runtime_bindings_v4,
+    page_host_dom_animation_frame_runtime_bindings_v12, page_host_dom_console_runtime_bindings_v14,
+    page_host_dom_custom_event_runtime_bindings_v7, page_host_dom_errors_runtime_bindings_v15,
+    page_host_dom_event_runtime_bindings_v1, page_host_dom_file_runtime_bindings_v1,
+    page_host_dom_iteration_runtime_bindings_v10, page_host_dom_mutation_runtime_bindings_v1,
+    page_host_dom_node_event_runtime_bindings_v8, page_host_dom_object_url_runtime_bindings_v5,
+    page_host_dom_rejections_runtime_bindings_v16, page_host_dom_stream_runtime_bindings_v4,
     page_host_dom_tee_runtime_bindings_v9, page_host_dom_text_runtime_bindings_v1,
+    page_host_dom_timers_runtime_bindings_v11, page_host_dom_window_runtime_bindings_v13,
     PageHostDocumentTypingsV1,
 };
 use blueice_bluets_bluejs::{
@@ -56,9 +60,9 @@ use blueice_ipc::debugger::{
     DEBUGGER_STATIC_METADATA_TYPE_DISPLAY_MAX_BYTES,
 };
 use blueice_ipc::page_host::{
-    self, PageHostChildStats, PageHostDebuggerBlueTsExceptionLocation,
-    PageHostDebuggerBlueTsMetadataContractDisplay, PageHostDebuggerBlueTsMetadataContractId,
-    PageHostDebuggerBlueTsMetadataContractLocation,
+    self, PageHostBlueTsEmissionProfile, PageHostChildStats,
+    PageHostDebuggerBlueTsExceptionLocation, PageHostDebuggerBlueTsMetadataContractDisplay,
+    PageHostDebuggerBlueTsMetadataContractId, PageHostDebuggerBlueTsMetadataContractLocation,
     PageHostDebuggerBlueTsMetadataContractValidation,
     PageHostDebuggerBlueTsMetadataLoweringSummary, PageHostDebuggerBlueTsMetadataSourceId,
     PageHostDebuggerBlueTsMetadataSourceProvenance, PageHostDebuggerBlueTsMetadataSummary,
@@ -66,20 +70,23 @@ use blueice_ipc::page_host::{
     PageHostDebuggerBlueTsMetadataSymbolId, PageHostDebuggerBlueTsMetadataSymbolLocation,
     PageHostDebuggerBlueTsMetadataSymbolType, PageHostDebuggerBlueTsMetadataTypeDisplay,
     PageHostDebuggerBlueTsMetadataTypeId, PageHostDebuggerBlueTsSafePointSpan,
+    PageHostDebuggerEmittedOriginalPosition, PageHostDebuggerEmittedPausedRootLocation,
     PageHostDebuggerExecutionState, PageHostDebuggerFrame, PageHostDebuggerLinkedExecutionState,
     PageHostDebuggerLinkedFrame, PageHostDebuggerLinkedSource, PageHostDebuggerLinkedStackFrame,
     PageHostDebuggerLinkedStackSnapshot, PageHostDebuggerLinkedValueSnapshot,
     PageHostDebuggerLinkedValueTarget, PageHostDebuggerMetadataHandle, PageHostDebuggerProgram,
     PageHostDebuggerSafePoint, PageHostDebuggerScopeEntry, PageHostDebuggerStackFrame,
     PageHostDebuggerStackSnapshot, PageHostDebuggerStaticScopeRelation,
-    PageHostDebuggerStaticScopeTarget, PageHostDebuggerValuePreview, PageHostDebuggerValueSnapshot,
-    PageHostDebuggerValueTarget, PageHostDocument, PageHostDocumentSnapshot, PageHostErrorCode,
-    PageHostModuleGraph, PageHostRealmStats, PageHostReply, PageHostRequest, PageHostScript,
-    PageHostScriptKind, PageHostScriptLanguage, PageHostScriptOutcome, PageHostScriptReport,
-    PageHostScriptSourcePosition, PageHostSource, PageHostStaticResolution,
-    PAGE_HOST_DEBUGGER_MAX_BREAKPOINTS_PER_REALM, PAGE_HOST_DEBUGGER_MAX_SAFE_POINTS_PER_PROGRAM,
-    PAGE_HOST_DEBUGGER_MAX_SCOPE_ENTRIES, PAGE_HOST_DEBUGGER_MAX_STACK_FRAMES,
-    PAGE_HOST_DOCUMENT_ORIGIN_MAX_BYTES, PAGE_HOST_DOCUMENT_TEXT_MAX_BYTES,
+    PageHostDebuggerStaticScopeTarget, PageHostDebuggerSystemStackFrame,
+    PageHostDebuggerSystemStackSnapshot, PageHostDebuggerValuePreview,
+    PageHostDebuggerValueSnapshot, PageHostDebuggerValueTarget, PageHostDocument,
+    PageHostDocumentSnapshot, PageHostErrorCode, PageHostModuleGraph, PageHostRealmStats,
+    PageHostReply, PageHostRequest, PageHostScript, PageHostScriptKind, PageHostScriptLanguage,
+    PageHostScriptOutcome, PageHostScriptReport, PageHostScriptSourcePosition, PageHostSource,
+    PageHostStaticResolution, PAGE_HOST_DEBUGGER_MAX_BREAKPOINTS_PER_REALM,
+    PAGE_HOST_DEBUGGER_MAX_SAFE_POINTS_PER_PROGRAM, PAGE_HOST_DEBUGGER_MAX_SCOPE_ENTRIES,
+    PAGE_HOST_DEBUGGER_MAX_STACK_FRAMES, PAGE_HOST_DOCUMENT_ORIGIN_MAX_BYTES,
+    PAGE_HOST_DOCUMENT_TEXT_MAX_BYTES,
 };
 use blueice_ipc::script::{
     self, ScriptDocumentTarget, ScriptReply, ScriptRequest, SCRIPT_MAX_NAME_BYTES,
@@ -102,7 +109,7 @@ use std::time::{Duration, Instant};
 /// Execution/source limits independently enforced by the child. The caller
 /// cannot widen them by serializing a larger graph over its private socket.
 const MAX_SCRIPTS_PER_DOCUMENT: usize = 256;
-const MAX_MODULES_PER_GRAPH: usize = 8;
+const MAX_MODULES_PER_GRAPH: usize = page_host::PAGE_HOST_MAX_MODULES_PER_GRAPH;
 const MAX_SOURCE_BYTES_PER_MODULE: usize = 1024 * 1024;
 const MAX_SOURCE_BYTES_PER_DOCUMENT: usize = 8 * 1024 * 1024;
 // A freshly rebuilt child may spend several seconds in macOS's first-launch
@@ -122,7 +129,8 @@ const CHILD_DEBUGGER_METADATA_ID_NAMESPACE_START: u64 = 1 << 63;
 /// Immutable launcher-owner limits for one isolated page-host child.
 ///
 /// Per-realm envelopes and conservative child-wide reservations. Each live
-/// realm reserves its full program, root-bytecode, and VM-managed-heap budget
+/// realm reserves its full program, root-bytecode, and managed-heap budget
+/// (shared by its root VM and same-document ShadowRealms)
 /// before admission. This is not an RSS or fleet memory limit: VM accounting
 /// excludes allocator, Rust, registry, source, and operating-system overhead.
 /// Only the launcher may select these values before starting a core generation;
@@ -213,11 +221,15 @@ impl BlueJsHostRuntimeLimits {
 
 struct LiveDocument {
     generation: u64,
+    timer_epoch: Instant,
     origin: BlueJsPageOrigin,
     click_event_family: Option<HostObjectFamily>,
     pending_click_tasks: VecDeque<PendingClickTask>,
     debugger_execution_control: bool,
     debugger_programs: BTreeMap<u64, ChildDebuggerProgram>,
+    /// Compiler-produced maps bound to exact live generated-JavaScript
+    /// programs. Direct BlueTS and ordinary JavaScript have no entry.
+    emitted_maps: BTreeMap<PageHostDebuggerProgram, BoundEmittedMap>,
     /// Exact child-private breakpoint configuration records. These are not a
     /// VM interruption hook; replacing or closing the realm drops them.
     debugger_breakpoints: BTreeSet<PageHostDebuggerSafePoint>,
@@ -265,6 +277,203 @@ struct ChildDebuggerProgram {
     /// Snapshotted before another realm execution can replace the VM sidecar.
     /// The entire record remains private to this document and child program.
     exception_location: Option<ChildDebuggerExceptionLocation>,
+}
+
+struct BoundEmittedMap {
+    generated: PageHostSource,
+    map: SourceMap,
+    emission_profile: PageHostBlueTsEmissionProfile,
+    top_level_spans: Vec<ParsedStatementSpan>,
+    identifier_spans: Vec<blueice_bluejs::ParsedIdentifierSpan>,
+    /// Module FunctionDeclarations are instantiated before evaluation and
+    /// may share the next executable statement's instruction boundary.
+    non_evaluating_top_level_statements: BTreeSet<usize>,
+    /// Parser-certified outer/inner ES5 spread-helper call tokens. The
+    /// compiled safe points are still checked against the live generation.
+    nested_spread_helper: Option<CertifiedNestedSpreadHelper>,
+    original: Option<EmittedOriginalSource>,
+}
+
+struct EmittedOriginalSource {
+    canonical_module_id: String,
+    source_hash: String,
+}
+
+struct CertifiedNestedSpreadHelper {
+    statement_index: usize,
+    name: String,
+    source_starts: [usize; 2],
+}
+
+impl BoundEmittedMap {
+    const MAX_RETAINED_BYTES: usize = 16 * 1024 * 1024;
+    const MAX_SEGMENTS: usize = 200_000;
+
+    fn new(
+        generated: PageHostSource,
+        map: SourceMap,
+        emission_profile: PageHostBlueTsEmissionProfile,
+        top_level_spans: Vec<ParsedStatementSpan>,
+        identifier_spans: Vec<blueice_bluejs::ParsedIdentifierSpan>,
+    ) -> Result<Self, &'static str> {
+        Self::new_with_non_evaluating(
+            generated,
+            map,
+            emission_profile,
+            top_level_spans,
+            identifier_spans,
+            BTreeSet::new(),
+        )
+    }
+
+    fn new_with_non_evaluating(
+        generated: PageHostSource,
+        map: SourceMap,
+        emission_profile: PageHostBlueTsEmissionProfile,
+        top_level_spans: Vec<ParsedStatementSpan>,
+        identifier_spans: Vec<blueice_bluejs::ParsedIdentifierSpan>,
+        non_evaluating_top_level_statements: BTreeSet<usize>,
+    ) -> Result<Self, &'static str> {
+        map.original_position_at(
+            &generated.source,
+            0,
+            0,
+            Self::MAX_SEGMENTS,
+            Self::MAX_RETAINED_BYTES,
+        )
+        .map_err(|_| "BlueTS emitted source map is invalid or over budget")?;
+        let mut bound = Self {
+            generated,
+            map,
+            emission_profile,
+            top_level_spans,
+            identifier_spans,
+            non_evaluating_top_level_statements,
+            nested_spread_helper: None,
+            original: None,
+        };
+        if bound
+            .non_evaluating_top_level_statements
+            .iter()
+            .any(|index| *index >= bound.top_level_spans.len())
+        {
+            return Err("BlueTS emitted non-evaluating statement provenance is invalid");
+        }
+        if bound
+            .top_level_spans
+            .iter()
+            .enumerate()
+            .any(|(index, span)| {
+                span.start_byte >= span.end_byte
+                    || span.end_byte > bound.generated.source.len()
+                    || !bound.generated.source.is_char_boundary(span.start_byte)
+                    || !bound.generated.source.is_char_boundary(span.end_byte)
+                    || index > 0 && bound.top_level_spans[index - 1].end_byte > span.start_byte
+            })
+        {
+            return Err("BlueTS emitted parser provenance is invalid");
+        }
+        if bound.identifier_spans.iter().any(|span| {
+            span.start_byte >= span.end_byte
+                || span.end_byte > bound.generated.source.len()
+                || !bound.generated.source.is_char_boundary(span.start_byte)
+                || !bound.generated.source.is_char_boundary(span.end_byte)
+                || {
+                    let index = bound
+                        .top_level_spans
+                        .partition_point(|statement| statement.end_byte <= span.start_byte);
+                    bound.top_level_spans.get(index).is_none_or(|statement| {
+                        statement.start_byte > span.start_byte || span.end_byte > statement.end_byte
+                    })
+                }
+        }) {
+            return Err("BlueTS emitted identifier provenance is invalid");
+        }
+        bound.nested_spread_helper = bound.certify_nested_spread_helper();
+        if bound
+            .retained_bytes()
+            .is_none_or(|bytes| bytes > Self::MAX_RETAINED_BYTES)
+        {
+            return Err("BlueTS emitted source map exceeds retention budget");
+        }
+        Ok(bound)
+    }
+
+    fn with_original(mut self, source: &PageHostSource) -> Result<Self, &'static str> {
+        if self.map.sources.as_slice() != [source.canonical_module_id.as_str()]
+            || self.map.sources_content.as_slice() != [source.source.as_str()]
+            || !self.map.source_root.is_empty()
+            || source.source_hash != page_host::source_hash(&source.source)
+            || source_identity(source).is_err()
+        {
+            return Err("BlueTS emitted map does not match its authorized original source");
+        }
+        self.original = Some(EmittedOriginalSource {
+            canonical_module_id: source.canonical_module_id.clone(),
+            source_hash: source.source_hash.clone(),
+        });
+        if self
+            .retained_bytes()
+            .is_none_or(|bytes| bytes > Self::MAX_RETAINED_BYTES)
+        {
+            return Err("BlueTS emitted source map exceeds retention budget");
+        }
+        Ok(self)
+    }
+
+    fn retained_bytes(&self) -> Option<usize> {
+        let mut bytes = std::mem::size_of::<Self>()
+            .checked_add(std::mem::size_of::<PageHostDebuggerProgram>())?
+            .checked_add(
+                self.non_evaluating_top_level_statements
+                    .len()
+                    // A B-tree entry owns more than its usize key. Charge a
+                    // conservative whole-node share, not just payload bytes.
+                    .checked_mul(128)?,
+            )?
+            .checked_add(self.generated.canonical_module_id.capacity())?
+            .checked_add(self.generated.source.capacity())?
+            .checked_add(self.generated.source_hash.capacity())?
+            .checked_add(self.map.file.capacity())?
+            .checked_add(self.map.source_root.capacity())?
+            .checked_add(self.map.mappings.capacity())?;
+        bytes = bytes.checked_add(
+            self.top_level_spans
+                .capacity()
+                .checked_mul(std::mem::size_of::<ParsedStatementSpan>())?,
+        )?;
+        bytes = bytes.checked_add(
+            self.identifier_spans
+                .capacity()
+                .checked_mul(std::mem::size_of::<blueice_bluejs::ParsedIdentifierSpan>())?,
+        )?;
+        for span in &self.identifier_spans {
+            bytes = bytes.checked_add(span.name.capacity())?;
+        }
+        if let Some(helper) = &self.nested_spread_helper {
+            bytes = bytes.checked_add(helper.name.capacity())?;
+        }
+        if let Some(original) = &self.original {
+            bytes = bytes
+                .checked_add(original.canonical_module_id.capacity())?
+                .checked_add(original.source_hash.capacity())?;
+        }
+        for table in [
+            &self.map.sources,
+            &self.map.sources_content,
+            &self.map.names,
+        ] {
+            bytes = bytes.checked_add(
+                table
+                    .capacity()
+                    .checked_mul(std::mem::size_of::<String>())?,
+            )?;
+            for value in table {
+                bytes = bytes.checked_add(value.capacity())?;
+            }
+        }
+        Some(bytes)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -318,49 +527,9 @@ enum ChildDebuggerExecutionStatus {
     Completed,
 }
 
-/// A child-local cross-program stack; the v39 same-program wire never sees it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ChildLinkedStackFrame {
-    safe_point: PageHostDebuggerSafePoint,
-    scope_entries: Vec<PageHostDebuggerScopeEntry>,
-    scope_truncated: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ChildLinkedStackSnapshot {
-    frames: [ChildLinkedStackFrame; 2],
-    stack_truncated: bool,
-    max_scope_entries: u32,
-}
-
-impl ChildLinkedStackSnapshot {
-    fn to_wire(&self) -> PageHostDebuggerLinkedStackSnapshot {
-        PageHostDebuggerLinkedStackSnapshot {
-            frames: self
-                .frames
-                .clone()
-                .map(|frame| PageHostDebuggerLinkedStackFrame {
-                    safe_point: frame.safe_point,
-                    scope_entries: frame.scope_entries,
-                    scope_truncated: frame.scope_truncated,
-                }),
-            stack_truncated: self.stack_truncated,
-            max_scope_entries: self.max_scope_entries,
-        }
-    }
-
-    fn from_wire(snapshot: &PageHostDebuggerLinkedStackSnapshot) -> Self {
-        Self {
-            frames: snapshot.frames.clone().map(|frame| ChildLinkedStackFrame {
-                safe_point: frame.safe_point,
-                scope_entries: frame.scope_entries,
-                scope_truncated: frame.scope_truncated,
-            }),
-            stack_truncated: snapshot.stack_truncated,
-            max_scope_entries: snapshot.max_scope_entries,
-        }
-    }
-}
+// The private owned linked projection uses the exact wire shape, so internal
+// validation can borrow it without cloning two further scope vectors.
+type ChildLinkedStackSnapshot = PageHostDebuggerLinkedStackSnapshot;
 
 /// A document-order declaration retained by the child in an explicitly
 /// core-selected debugger-execution document. Classic programs are admitted
@@ -381,9 +550,89 @@ enum DeferredChildExecution {
         root_safe_point: Option<PageHostDebuggerSafePoint>,
     },
     BlueTsModule {
-        attachment: DirectPageModuleGraphAttachment,
+        attachment: DeferredModuleAttachment,
         root_safe_point: Option<PageHostDebuggerSafePoint>,
     },
+}
+
+/// A module debugger queue owns the exact installed graph, whether its
+/// provenance is direct BlueTS metadata or child-compiled emitted JavaScript.
+/// Emitted maps live separately in `LiveDocument::emitted_maps`, keyed by the
+/// opaque generation minted for each handle in this attachment.
+enum DeferredModuleAttachment {
+    Direct(DirectPageModuleGraphAttachment),
+    Emitted(EmittedPageModuleGraphAttachment),
+}
+
+struct EmittedPageModuleGraphAttachment {
+    entry: BlueJsProgramHandle,
+    modules: BTreeMap<String, BlueJsProgramHandle>,
+}
+
+impl DeferredModuleAttachment {
+    fn entry_handle(&self) -> BlueJsProgramHandle {
+        match self {
+            Self::Direct(attachment) => attachment.entry.handle,
+            Self::Emitted(attachment) => attachment.entry,
+        }
+    }
+
+    fn module_handles(&self) -> Vec<BlueJsProgramHandle> {
+        match self {
+            Self::Direct(attachment) => attachment
+                .modules
+                .values()
+                .map(|module| module.handle)
+                .collect(),
+            Self::Emitted(attachment) => attachment.modules.values().copied().collect(),
+        }
+    }
+
+    #[cfg(test)]
+    fn module_handle(&self, module_id: &str) -> Option<BlueJsProgramHandle> {
+        match self {
+            Self::Direct(attachment) => attachment
+                .modules
+                .get(module_id)
+                .map(|module| module.handle),
+            Self::Emitted(attachment) => attachment.modules.get(module_id).copied(),
+        }
+    }
+
+    fn owned_heap_payload_bytes(&self) -> Option<usize> {
+        match self {
+            Self::Direct(attachment) => attachment.owned_heap_payload_bytes(),
+            Self::Emitted(attachment) => attachment.modules.iter().try_fold(
+                std::mem::size_of::<BlueJsProgramHandle>(),
+                |bytes, (module_id, _)| {
+                    bytes
+                        .checked_add(std::mem::size_of::<(String, BlueJsProgramHandle)>())?
+                        .checked_add(module_id.capacity())
+                },
+            ),
+        }
+    }
+
+    fn execute_in_page_realm(
+        &self,
+        runtime: &mut BlueJsPageRuntime,
+        tab_id: u64,
+    ) -> PageHostScriptOutcome {
+        match self {
+            Self::Direct(attachment) => match attachment.execute_in_page_realm(runtime, tab_id) {
+                Ok(_) => PageHostScriptOutcome::Executed,
+                Err(error) => rejected(bluets_bridge_category(error)),
+            },
+            Self::Emitted(attachment) => match runtime.execute_module_graph(
+                tab_id,
+                attachment.entry,
+                attachment.modules.values().copied(),
+            ) {
+                Ok(_) => PageHostScriptOutcome::Executed,
+                Err(error) => rejected(page_runtime_category(error)),
+            },
+        }
+    }
 }
 
 struct PendingDebuggerExecution {
@@ -392,6 +641,9 @@ struct PendingDebuggerExecution {
     kind: PageHostScriptKind,
     program: Option<PageHostDebuggerProgram>,
     nested_safe_point: Option<PageHostDebuggerSafePoint>,
+    /// Exact earlier page loader for a System execute-body pause. The fixed
+    /// field is bounded by the existing per-document pending-script cap.
+    system_loader_program: Option<PageHostDebuggerProgram>,
     linked_safe_point: Option<PageHostDebuggerSafePoint>,
     execution: DeferredChildExecution,
 }
@@ -880,8 +1132,12 @@ pub struct BlueJsChildHost {
 mod execution_drive;
 
 mod debugger_inspection;
+mod reply_storage;
+pub use reply_storage::BlueJsHostReply;
+use reply_storage::*;
 
 mod debugger_control;
+mod emitted_map_lookup;
 
 mod bluets_metadata_details;
 
@@ -897,6 +1153,7 @@ mod debugger_mapping;
 use debugger_mapping::*;
 
 mod script_execution;
+mod source_diagnostics;
 use script_execution::*;
 
 impl BlueJsChildHost {
@@ -1030,6 +1287,7 @@ fn install_document_snapshot_bindings(
     snapshot: &PageHostDocumentSnapshot,
     script_dom_capability: Option<ScriptDomCapability>,
     file_dom_client: Option<Rc<RefCell<ScriptDomClient>>>,
+    timer_epoch: Instant,
 ) -> Result<Option<HostObjectFamily>, BlueJsPageRuntimeError> {
     let page_dom_profile = script_dom_capability
         .as_ref()
@@ -1039,14 +1297,14 @@ fn install_document_snapshot_bindings(
         PageDomProfile::Text => PageHostDocumentTypingsV1::generate_dom_text(),
         PageDomProfile::Mutation => PageHostDocumentTypingsV1::generate_dom_mutation(),
         PageDomProfile::Event => PageHostDocumentTypingsV1::generate_dom_event(),
-        PageDomProfile::File => PageHostDocumentTypingsV1::generate_dom_iteration(),
+        PageDomProfile::File => PageHostDocumentTypingsV1::generate_dom_rejections(),
     };
     let expected_bindings = match page_dom_profile {
         PageDomProfile::Snapshot => page_host_document_runtime_bindings_v1().to_vec(),
         PageDomProfile::Text => page_host_dom_text_runtime_bindings_v1().to_vec(),
         PageDomProfile::Mutation => page_host_dom_mutation_runtime_bindings_v1().to_vec(),
         PageDomProfile::Event => page_host_dom_event_runtime_bindings_v1().to_vec(),
-        PageDomProfile::File => page_host_dom_iteration_runtime_bindings_v10().to_vec(),
+        PageDomProfile::File => page_host_dom_rejections_runtime_bindings_v16().to_vec(),
     };
     artifact
         .verify_runtime_bindings(&expected_bindings)
@@ -1435,6 +1693,27 @@ fn install_document_snapshot_bindings(
                         .extend_from_slice(&page_host_dom_tee_runtime_bindings_v9()[38..]);
                     installed_bindings
                         .extend_from_slice(&page_host_dom_iteration_runtime_bindings_v10()[39..]);
+                    bindings.install_host_timers_with_clock(move || {
+                        u64::try_from(timer_epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
+                    })?;
+                    installed_bindings
+                        .extend_from_slice(&page_host_dom_timers_runtime_bindings_v11()[40..]);
+                    bindings.install_host_animation_frames()?;
+                    installed_bindings.extend_from_slice(
+                        &page_host_dom_animation_frame_runtime_bindings_v12()[45..],
+                    );
+                    bindings.install_window_aliases()?;
+                    bindings.install_host_console()?;
+                    bindings.install_host_error_reporting()?;
+                    bindings.install_host_rejection_tracking()?;
+                    installed_bindings
+                        .extend_from_slice(&page_host_dom_console_runtime_bindings_v14()[51..]);
+                    installed_bindings
+                        .extend_from_slice(&page_host_dom_errors_runtime_bindings_v15()[52..]);
+                    installed_bindings
+                        .extend_from_slice(&page_host_dom_rejections_runtime_bindings_v16()[58..]);
+                    installed_bindings
+                        .extend_from_slice(&page_host_dom_window_runtime_bindings_v13()[47..]);
                 }
             } else {
                 installed_bindings
@@ -1552,8 +1831,8 @@ pub fn serve_bluejs_host_connection(
             Err(error) => return Err(error),
         };
         let shutting_down = matches!(request, PageHostRequest::Shutdown);
-        let reply = host.handle_request(request);
-        page_host::write_page_host_reply(&mut stream, &reply)?;
+        let reply = host.handle_reply(request);
+        reply.write(&mut stream)?;
         if shutting_down {
             return Ok(true);
         }

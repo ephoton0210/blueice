@@ -24,12 +24,17 @@ use crate::gatekeeper_settings_page::{
     gatekeeper_settings_html, is_gatekeeper_settings_url, GatekeeperSettingsSource,
     GatekeeperSettingsView, SettingsNotice,
 };
-use blueice_css::{cascade, ua_stylesheet, ComputedStyle, Origin, Rule};
+use blueice_css::{cascade_with_containers, ua_stylesheet, ComputedStyle, Origin, Rule};
 use blueice_dom::{Document, NodeData, NodeId};
 use blueice_ipc::gatekeeper::GatekeeperSettingsChange;
 use blueice_ipc::{AiSnapshot, NodeAction};
-use blueice_layout::{layout, Constraints, Fragment};
-use blueice_paint::{paint, Color, Frame, PaintCommand, Rect};
+/// How many times a page is re-cascaded and laid out again because its query containers
+/// changed size, before it is left as it is (containers whose rules resize each other need not
+/// settle).
+const MAX_CONTAINER_PASSES: usize = 4;
+
+use blueice_layout::{layout_with_cache, Constraints, Fragment, LayoutCache};
+use blueice_paint::{Color, Frame, PaintCommand, Rect};
 use blueice_raster::{rasterize, Pixmap};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -47,7 +52,21 @@ pub struct Page {
     pub(crate) post_expired: bool,
     pub(crate) last_navigation: Option<crate::navigation_request::BrowserNavigation>,
     doc: Document,
-    styles: HashMap<NodeId, ComputedStyle>,
+    pub(crate) styles: HashMap<NodeId, ComputedStyle>,
+    /// The author rules and environment `styles` were last computed from in full.
+    author_rules: Vec<Rule>,
+    style_epoch: Option<restyle::StyleEpoch>,
+    /// How many restyles were incremental, and how many were full cascades.
+    restyle_counts: (u32, u32),
+    /// Block layouts that survive between passes. Only an incremental restyle keeps them
+    /// (and drops exactly what its changes may have affected); a full cascade, and every
+    /// `relayout` that did not come through one, starts over.
+    layout_cache: LayoutCache,
+    /// The content-box size of each query container (`container-type`) that `styles` was
+    /// last cascaded against; `@container` rules and `cq*` units depend on it.
+    container_sizes: blueice_css::ContainerSizes,
+    /// How many layout passes reused something from the cache's last pass.
+    layout_reuse: u32,
     fragment: Fragment,
     ua: Vec<Rule>,
     viewport_width: f64,
@@ -59,6 +78,57 @@ pub struct Page {
     url: Option<String>,
     network_response: Option<blueice_ipc::extension::NetworkResponseInfo>,
     network_trace: Option<blueice_ipc::extension::NetworkTraceInfo>,
+    /// Fetched `<link rel=stylesheet>` text for the current document, keyed by
+    /// `href` as written; `pending_linked_styles` is what the next load adopts.
+    linked_styles: crate::stylesheet::LinkedStyles,
+    pending_linked_styles: crate::stylesheet::LinkedStyles,
+    /// The same for the pictures a page shows, and what has been drawn from
+    /// them: the per-node map paint reads and the inline-SVG renders so far.
+    linked_images: crate::images::LinkedImages,
+    pending_linked_images: crate::images::LinkedImages,
+    /// The faces of the page's `@font-face` rules, and those fetched for the next load.
+    pub(crate) linked_fonts: crate::fonts::FontCatalog,
+    pub(crate) pending_linked_fonts: crate::fonts::FontCatalog,
+    linked_scripts: crate::scripts_fetch::LinkedScripts,
+    pending_linked_scripts: crate::scripts_fetch::LinkedScripts,
+    linked_modules: crate::scripts_fetch::LinkedModules,
+    pending_linked_modules: crate::scripts_fetch::LinkedModules,
+    /// The realm running this document's own scripts, when the embedder has
+    /// enabled them (see [`crate::enable_web_scripts`]).
+    web: Option<crate::web::worker::ScriptWorker>,
+    /// Test hook overriding the process setting for background script turns.
+    web_async_override: Option<bool>,
+    /// Every laid-out box by node, for a process that asks; cleared at each layout.
+    web_rects: Option<std::collections::HashMap<NodeId, (f64, f64, f64, f64)>>,
+    /// Counts layouts, so a process is sent the boxes once per layout.
+    layout_generation: u64,
+    web_rects_sent: u64,
+    /// The generation of `linked_fonts` the scripts were last told of.
+    web_fonts_sent: u64,
+    /// Whether the scripts have been given the linked stylesheets.
+    web_sheets_sent: bool,
+    /// Reports on layout still to be run in the background after the page changed.
+    web_after_layout: u8,
+    web_in_flight_after_layout: bool,
+    /// The page's scripts stopped working and were dropped (their process died).
+    web_scripts_lost: bool,
+    /// What each WebGL canvas last drew.
+    canvas_pictures: HashMap<NodeId, std::sync::Arc<crate::images::LoadedImage>>,
+    web_scripts_override: Option<bool>,
+    web_navigation: Option<String>,
+    web_scroll_seen: f64,
+    web_net: Option<web_scripts::WebNet>,
+    /// A script changed the DOM but its restyle and layout were put off to
+    /// keep a busy page from relaying out many times a second.
+    web_relayout_pending: bool,
+    /// A script added a font face: the next restyle is a full one, so every element's face is chosen again.
+    web_fonts_changed: bool,
+    web_last_relayout: Option<std::time::Instant>,
+    web_force_relayout: bool,
+    web_review: Option<web_scripts::NetworkReview>,
+    script_change_unpublished_by_web: bool,
+    images: blueice_paint::ImageMap,
+    svg_renders: HashMap<u64, Option<std::sync::Arc<crate::images::LoadedImage>>>,
     /// Monotonically changes whenever this navigable context receives a
     /// replacement document. Page-script realms use it to distinguish a
     /// same-origin navigation from the document that preceded it.
@@ -66,6 +136,10 @@ pub struct Page {
     /// Only handles minted for this exact document can resolve to its nodes.
     script_nodes: HashMap<u64, NodeId>,
     script_node_handles: HashMap<NodeId, u64>,
+    /// Set when page script changed the document after the last published
+    /// frame, so the session can push the new render pass without waiting for
+    /// an unrelated request to carry it.
+    script_change_unpublished: bool,
     hovered: Option<NodeId>,
     focused: Option<NodeId>,
     native_editor: Option<native_editing::EditorSession>,
@@ -131,6 +205,12 @@ impl Page {
             object_url_environment: None,
             doc: Document::new_continuing_from(next_node_id),
             styles: HashMap::new(),
+            author_rules: Vec::new(),
+            style_epoch: None,
+            restyle_counts: (0, 0),
+            layout_cache: LayoutCache::default(),
+            container_sizes: blueice_css::ContainerSizes::new(),
+            layout_reuse: 0,
             fragment: Fragment::empty_block(),
             ua: ua_stylesheet(),
             viewport_width,
@@ -142,9 +222,43 @@ impl Page {
             url: None,
             network_response: None,
             network_trace: None,
+            linked_styles: Default::default(),
+            pending_linked_styles: Default::default(),
+            linked_images: Default::default(),
+            pending_linked_images: Default::default(),
+            linked_fonts: Default::default(),
+            pending_linked_fonts: Default::default(),
+            linked_scripts: Default::default(),
+            pending_linked_scripts: Default::default(),
+            linked_modules: Default::default(),
+            pending_linked_modules: Default::default(),
+            web: None,
+            web_async_override: None,
+            web_rects: None,
+            layout_generation: 1,
+            web_rects_sent: 0,
+            web_fonts_sent: 0,
+            web_sheets_sent: false,
+            web_after_layout: 0,
+            web_in_flight_after_layout: false,
+            web_scripts_lost: false,
+            canvas_pictures: HashMap::new(),
+            web_scripts_override: None,
+            web_navigation: None,
+            web_scroll_seen: 0.0,
+            web_net: None,
+            web_relayout_pending: false,
+            web_fonts_changed: false,
+            web_last_relayout: None,
+            web_force_relayout: false,
+            web_review: None,
+            script_change_unpublished_by_web: false,
+            images: Default::default(),
+            svg_renders: HashMap::new(),
             document_generation: 0,
             script_nodes: HashMap::new(),
             script_node_handles: HashMap::new(),
+            script_change_unpublished: false,
             hovered: None,
             focused: None,
             native_editor: None,
@@ -190,6 +304,16 @@ impl Page {
     fn load_html_translating(&mut self, html: &str, translations: Option<&[String]>) {
         self.object_url_environment = None;
         self.object_url_origin = None;
+        self.linked_styles = std::mem::take(&mut self.pending_linked_styles);
+        self.style_epoch = None;
+        self.linked_images = std::mem::take(&mut self.pending_linked_images);
+        self.linked_fonts = std::mem::take(&mut self.pending_linked_fonts);
+        self.linked_scripts = std::mem::take(&mut self.pending_linked_scripts);
+        self.linked_modules = std::mem::take(&mut self.pending_linked_modules);
+        self.web = None;
+        self.canvas_pictures.clear();
+        self.web_scroll_seen = 0.0;
+        self.web_net = None;
         // `parse_continuing_from` (not `parse`) so this replacement
         // document's NodeIds never collide with -- or get numerically
         // confused with -- the document it's replacing. A client that
@@ -245,39 +369,135 @@ impl Page {
     /// script DOM state and the rendered frame out of sync.
     fn restyle_and_relayout(&mut self) {
         self.prune_native_files();
-        self.recascade();
-        self.relayout();
+        self.remember_native_form_defaults();
+        if !self.restyle_incrementally() {
+            self.recascade();
+        }
+        // Whatever the restyle left in the cache is exactly what is still valid.
+        self.relayout_keeping_cache();
     }
 
+    /// Lays the document out again from scratch: the document and styles may have changed in
+    /// ways the layout cache was not told about.
     fn relayout(&mut self) {
+        self.layout_cache.clear();
+        self.relayout_keeping_cache();
+    }
+
+    /// Lays the page out, and again for as long as its query containers come out a different
+    /// size than the styles were cascaded against: a container's size is only known after
+    /// layout, and the `@container` rules and `cq*` units inside it depend on that size.
+    fn relayout_keeping_cache(&mut self) {
+        self.layout_pass();
+        for _ in 0..MAX_CONTAINER_PASSES {
+            let measured = blueice_layout::container_content_sizes(
+                &self.styles,
+                &self.fragment,
+                self.viewport_width,
+                self.viewport_height,
+            );
+            if measured == self.container_sizes {
+                break;
+            }
+            if std::env::var("BI_PROFILE_LAYOUT").is_ok() {
+                let mut shown = 0;
+                for (id, size) in &measured {
+                    if self.container_sizes.get(id) != Some(size) && shown < 4 {
+                        shown += 1;
+                        let tag = match self.doc.data(*id) {
+                            blueice_dom::NodeData::Element {
+                                tag_name,
+                                attributes,
+                            } => format!(
+                                "{tag_name}.{}",
+                                attributes
+                                    .iter()
+                                    .find(|(k, _)| k == "class")
+                                    .map_or("", |(_, v)| v.as_str())
+                            ),
+                            _ => String::new(),
+                        };
+                        eprintln!(
+                            "CONTAINER size changed <{tag}>: {:?} -> {size:?}",
+                            self.container_sizes.get(id)
+                        );
+                    }
+                }
+            }
+            self.container_sizes = measured;
+            self.recascade();
+            self.layout_pass();
+        }
+    }
+
+    fn layout_pass(&mut self) {
+        let profile = std::env::var("BI_PROFILE_LAYOUT").is_ok();
+        let started = std::time::Instant::now();
         self.native_undo.prune(&self.doc);
-        self.fragment = layout(
+        let cached = self.layout_cache.len();
+        self.fragment = layout_with_cache(
             &self.doc,
             self.doc.root(),
             &self.styles,
             Constraints {
                 available_width: self.viewport_width,
+                viewport_height: self.viewport_height,
             },
+            &mut self.layout_cache,
         );
+        self.web_rects = None;
+        self.layout_generation += 1;
+        if cached > 0 {
+            self.layout_reuse += 1;
+        }
+        let laid_out = started.elapsed();
         self.adjust_native_select_scroll();
         self.adjust_native_editor_scroll();
         let max_scroll = (self.fragment.height - self.viewport_height).max(0.0);
         self.scroll_y = self.scroll_y.min(max_scroll);
         self.rebuild_find();
         self.rebuild_document_selection();
+        let found = started.elapsed();
         self.refresh_accessibility();
+        if profile {
+            eprintln!(
+                "PROFILE layout={laid_out:?} find+selection={:?} accessibility={:?}",
+                found - laid_out,
+                started.elapsed() - found
+            );
+        }
     }
 
     fn recascade(&mut self) {
+        let profile = std::env::var("BI_PROFILE_LAYOUT").is_ok();
+        let started = std::time::Instant::now();
         self.remember_native_form_defaults();
-        let author = crate::stylesheet::extract_inline_stylesheets_with_environment(
+        let environment = self.media_environment();
+        let author = crate::stylesheet::extract_inline_stylesheets_with_linked(
             &self.doc,
-            &self.media_environment(),
+            &environment,
+            &self.linked_styles,
         );
-        self.styles = cascade(
+        let collected = started.elapsed();
+        self.styles = cascade_with_containers(
             &self.doc,
             &[(Origin::Ua, &self.ua), (Origin::Author, &author)],
+            self.viewport_width,
+            self.viewport_height,
+            &self.container_sizes,
         );
+        let cascaded = started.elapsed();
+        let rule_count = author.len();
+        self.layout_cache.clear();
+        self.note_full_cascade(author, environment);
+        self.rebuild_images();
+        if profile {
+            eprintln!(
+                "PROFILE rules={rule_count} stylesheets={collected:?} cascade={:?} images={:?}",
+                cascaded - collected,
+                started.elapsed() - cascaded
+            );
+        }
     }
 
     /// Test-only direct navigation for exercising the fetch-to-document path.
@@ -300,6 +520,7 @@ impl Page {
             content_type: fetched.content_type,
         });
         self.url = Some(fetched.final_url);
+        self.start_web_scripts();
         Ok(())
     }
 
@@ -398,6 +619,7 @@ impl Page {
         };
         self.load_html(&html);
         self.url = Some(url.to_string());
+        self.start_web_scripts();
         true
     }
 
@@ -418,6 +640,7 @@ impl Page {
     pub fn load_html_str(&mut self, html: &str, url: Option<String>) {
         self.load_html(html);
         self.url = url;
+        self.start_web_scripts();
     }
 
     /// The gated navigation completion path, per `phase-7-local-ai/PLAN.md`'s
@@ -440,13 +663,21 @@ impl Page {
     /// page, never instead of one.
     pub(crate) fn apply_fetched_translated(
         &mut self,
-        _clearance: crate::gatekeeper_client::GatekeeperClearance,
+        clearance: crate::gatekeeper_client::GatekeeperClearance,
         url: &str,
         html: &str,
         translations: Option<&[String]>,
     ) {
+        let fetched = clearance.into_subresources();
+        self.pending_linked_styles = fetched.styles;
+        self.pending_linked_images = fetched.images;
+        self.pending_linked_fonts = fetched.fonts;
+        self.pending_linked_scripts = fetched.scripts;
+        self.pending_linked_modules = fetched.modules;
+        self.web_review = fetched.review;
         self.load_html_translating(html, translations);
         self.url = Some(url.to_string());
+        self.start_web_scripts();
     }
 
     /// Loads `html` with `translations` applied, like [`Self::load_html_str`]
@@ -460,6 +691,7 @@ impl Page {
     ) {
         self.load_html_translating(html, Some(translations));
         self.url = url;
+        self.start_web_scripts();
     }
 
     /// Whether the current document has any substituted text to toggle.
@@ -1058,7 +1290,14 @@ impl Page {
         // document. Recompute author/UA styles before layout and paint.
         self.recascade();
         self.relayout();
+        self.script_change_unpublished = true;
         Ok(())
+    }
+
+    /// Reports, once, that page script changed the document after the last
+    /// published frame. Publishing a frame clears the condition itself.
+    pub(crate) fn take_unpublished_script_change(&mut self) -> bool {
+        std::mem::take(&mut self.script_change_unpublished)
     }
 
     /// Returns the recursive text content for one live page-script node.
@@ -1102,6 +1341,7 @@ impl Page {
         }
         self.native_form_script_text_change(node);
         self.relayout();
+        self.script_change_unpublished = true;
         Ok(())
     }
 
@@ -1136,6 +1376,7 @@ impl Page {
     /// Advances this tab's render-pass generation. `session` calls this
     /// immediately before writing the corresponding frame.
     pub(crate) fn advance_frame_generation(&mut self) -> u64 {
+        self.script_change_unpublished = false;
         self.frame_generation = self
             .frame_generation
             .checked_add(1)
@@ -1301,7 +1542,33 @@ impl Page {
     }
 
     pub fn render(&self) -> Frame {
-        let mut frame = paint(&self.fragment, &self.styles);
+        self.render_band(None)
+    }
+
+    /// [`Self::render`], painting only what can reach the vertical band
+    /// `top..bottom` of the page (a scroll only ever shows one screenful).
+    fn render_band(&self, band: Option<(f64, f64)>) -> Frame {
+        let mut frame =
+            blueice_paint::paint_band_with_images(&self.fragment, &self.styles, &self.images, band);
+        // The root's (or body's) background belongs to the whole canvas, not only to a root box
+        // as tall as the content: paint it first, over the viewport and the content alike.
+        if let Some(color) = blueice_paint::canvas_background(&self.fragment, &self.styles) {
+            let width = frame.width.max(self.viewport_width);
+            let top = band.map_or(0.0, |(top, _)| top.min(0.0));
+            let bottom = frame.height.max(self.scroll_y + self.viewport_height);
+            frame.commands.insert(
+                0,
+                blueice_paint::PaintCommand::Rect {
+                    rect: blueice_paint::Rect {
+                        x: 0.0,
+                        y: top,
+                        width,
+                        height: bottom - top,
+                    },
+                    color,
+                },
+            );
+        }
         self.paint_native_editor(&mut frame);
         self.paint_document_selection(&mut frame);
         self.paint_native_focus(&mut frame);
@@ -1320,8 +1587,12 @@ impl Page {
     pub fn render_visible(&self) -> Pixmap {
         if let Some(display) = self.display_viewport {
             let (pixel_width, pixel_height) = display.pixel_size();
+            let band = (
+                self.scroll_y,
+                self.scroll_y + f64::from(pixel_height) / (display.device_scale * self.page_zoom),
+            );
             return blueice_raster::rasterize_viewport(
-                &self.render(),
+                &self.render_band(Some(band)),
                 self.scroll_y,
                 pixel_width,
                 pixel_height,
@@ -1329,7 +1600,24 @@ impl Page {
             )
             .expect("validated display viewport has bounded physical dimensions");
         }
-        let full = rasterize(&self.render());
+        // One CSS pixel per device pixel, but still only the visible band is
+        // drawn: rasterizing the whole page to crop one screenful out of it
+        // made every scroll cost the page's height, not the window's.
+        let band = (self.scroll_y, self.scroll_y + self.viewport_height);
+        let frame = self.render_band(Some(band));
+        let (width, height) = (self.viewport_width.round(), self.viewport_height.round());
+        if (1.0..=4096.0).contains(&width) && (1.0..=4096.0).contains(&height) {
+            if let Ok(pixmap) = blueice_raster::rasterize_viewport(
+                &frame,
+                self.scroll_y.round().max(0.0),
+                width as u32,
+                height as u32,
+                1.0,
+            ) {
+                return pixmap;
+            }
+        }
+        let full = rasterize(&frame);
         crop(
             &full,
             self.scroll_y,
@@ -1347,6 +1635,10 @@ mod dom_write;
 mod file_input;
 mod find;
 mod form_submission;
+mod images;
+mod restyle;
+mod web_scripts;
+pub(crate) use web_scripts::NetworkReview;
 pub(crate) mod native_drag;
 mod native_drag_image;
 mod native_editing;

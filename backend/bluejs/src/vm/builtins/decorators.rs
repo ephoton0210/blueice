@@ -7,7 +7,8 @@
 //!
 //! The compiler evaluates every decorator expression in source order while it
 //! defines the class, collecting each element's decorators into an Array of
-//! `decorator, receiver` pairs (the receiver is the `this` a member-expression
+//! records holding the decorator, receiver and copied source coordinates (the
+//! receiver is the `this` a member-expression
 //! decorator is called with). Once every element exists it emits one
 //! [`Vm::decorate_element`] per decorated element (static methods and
 //! accessors first, then instance ones, then static fields, then instance
@@ -30,6 +31,8 @@ use super::arguments::number_or_zero;
 use super::*;
 use crate::bytecode::decoration::{FIELD, GETTER, KIND_MASK, METHOD, PRIVATE, SETTER, STATIC};
 use crate::native::DecoratorAccessOp;
+
+const DECORATOR_ENTRY_WIDTH: usize = 5;
 
 /// The kind of class element a decorator is applied to (the low bits of a
 /// `DecorateElement` / `ReplaceClassElement` operand).
@@ -97,8 +100,8 @@ impl Vm {
         self.array_push(list, value, 0)
     }
 
-    /// The number of entries of a plain list (a decorator list holds two per
-    /// decorator: the function and its receiver).
+    /// The number of entries of a plain list. Evaluated decorator records also
+    /// contain their copied filename/line/column; ordinary initializer lists do not.
     fn decorator_list_len(&self, list: &Value) -> usize {
         let id = list
             .object_id()
@@ -204,13 +207,26 @@ impl Vm {
         Ok(())
     }
 
-    /// `PushDecorator`: `list, decorator, receiver` -> `list`.
+    /// `PushDecorator`: `list, decorator, receiver` -> `list`. Copied source
+    /// scalars use own array slots, so normal heap accounting and GC own them;
+    /// they contain no debugger handles and are never passed to JavaScript.
     pub(in super::super) fn push_decorator(&mut self) -> Result<(), RuntimeError> {
         let base = self.stack.len() - 3;
         let list = self.stack[base].clone();
         let (decorator, receiver) = (self.stack[base + 1].clone(), self.stack[base + 2].clone());
         self.decorator_list_push(&list, &decorator)?;
         self.decorator_list_push(&list, &receiver)?;
+        let source = self.current_diagnostic_source_location();
+        let (filename, line, column) = source.map_or((Value::Undefined, 0, 0), |source| {
+            (
+                Value::String(source.filename.into()),
+                source.line,
+                source.column,
+            )
+        });
+        self.decorator_list_push(&list, &filename)?;
+        self.decorator_list_push(&list, &Value::Number(f64::from(line)))?;
+        self.decorator_list_push(&list, &Value::Number(f64::from(column)))?;
         self.stack.truncate(base + 1);
         Ok(())
     }
@@ -237,9 +253,76 @@ impl Vm {
     /// called with.
     fn decorator_entry(&self, list: &Value, index: usize) -> (Value, Value) {
         (
-            self.decorator_list_get(list, 2 * index),
-            self.decorator_list_get(list, 2 * index + 1),
+            self.decorator_list_get(list, DECORATOR_ENTRY_WIDTH * index),
+            self.decorator_list_get(list, DECORATOR_ENTRY_WIDTH * index + 1),
         )
+    }
+
+    /// Only errors created by application validation use the saved expression
+    /// origin. Throws from callbacks/getters retain their own known or unknown
+    /// origin, even when a successful callback caught unrelated noise.
+    fn decorator_application_error(
+        &mut self,
+        list: &Value,
+        index: usize,
+        message: String,
+    ) -> RuntimeError {
+        self.pending_diagnostic_origin = self.decorator_source(list, index);
+        self.throw_epoch = self.throw_epoch.wrapping_add(1);
+        self.pending_throw_site = None;
+        RuntimeError::TypeError(message)
+    }
+
+    fn decorator_source(
+        &self,
+        list: &Value,
+        index: usize,
+    ) -> Option<crate::diagnostics::DiagnosticSourceLocation> {
+        match self.decorator_list_get(list, DECORATOR_ENTRY_WIDTH * index + 2) {
+            Value::String(filename) => filename.to_utf8().ok().map(|filename| {
+                crate::diagnostics::DiagnosticSourceLocation {
+                    filename,
+                    line: number_or_zero(
+                        &self.decorator_list_get(list, DECORATOR_ENTRY_WIDTH * index + 3),
+                    ) as u32,
+                    column: number_or_zero(
+                        &self.decorator_list_get(list, DECORATOR_ENTRY_WIDTH * index + 4),
+                    ) as u32,
+                }
+            }),
+            _ => None,
+        }
+    }
+
+    /// Native dispatch and accessor-result reads execute at the saved
+    /// decorator expression. A nested interpreter masks this scope, including
+    /// an explicitly unmapped dynamic function. Only a failure with no fresh
+    /// callee throw receives the application origin.
+    fn with_decorator_origin<T>(
+        &mut self,
+        list: &Value,
+        index: usize,
+        callback: impl FnOnce(&mut Self) -> Result<T, RuntimeError>,
+    ) -> Result<T, RuntimeError> {
+        let frame =
+            crate::diagnostics::ActiveDiagnosticFrame::Native(self.decorator_source(list, index));
+        let previous = self.active_diagnostic_frame.replace(frame);
+        let _previous_charge = self.charge_diagnostic_payload(previous.as_ref().map_or(
+            0,
+            crate::diagnostics::ActiveDiagnosticFrame::owned_payload_bytes,
+        ));
+        let epoch = self.throw_epoch;
+        let result = self
+            .synchronize_scheduling_usage()
+            .and_then(|()| callback(self));
+        if matches!(&result, Err(error) if error.is_catchable()) && self.throw_epoch == epoch {
+            self.pending_diagnostic_origin = self.current_diagnostic_source_location();
+            self.pending_throw_site = None;
+            self.throw_epoch = self.throw_epoch.wrapping_add(1);
+        }
+        let result = self.synchronize_scheduling_usage().and(result);
+        self.active_diagnostic_frame = previous;
+        result
     }
 
     /// Builds the context object of one decorator application and leaves it on
@@ -355,8 +438,12 @@ impl Vm {
         value: Value,
         context: Value,
         state: ObjectId,
+        decorators: &Value,
+        index: usize,
     ) -> Result<Value, RuntimeError> {
-        let result = self.call_native(decorator, receiver, vec![value, context], false);
+        let result = self.with_decorator_origin(decorators, index, |vm| {
+            vm.call_native(decorator, receiver, vec![value, context], false)
+        });
         self.promise_state_set(state, "finished", Value::Bool(true))
             .expect("replacing a Boolean with a Boolean needs no new room");
         result
@@ -407,11 +494,13 @@ impl Vm {
         let initializers = self.decorator_list()?;
         self.stack.push(initializers.clone());
         // The list is in source order; the last decorator applies first.
-        for index in (0..self.decorator_list_len(&decorators) / 2).rev() {
+        for index in (0..self.decorator_list_len(&decorators) / DECORATOR_ENTRY_WIDTH).rev() {
             self.charge_step()?;
             let entry = self.decorator_entry(&decorators, index);
             if !self.decorator_is_callable(&entry.0) {
-                return Err(RuntimeError::TypeError(
+                return Err(self.decorator_application_error(
+                    &decorators,
+                    index,
                     "a decorator must be a function".into(),
                 ));
             }
@@ -436,9 +525,12 @@ impl Vm {
             } else {
                 self.stack[base + 4].clone()
             };
-            let result = self.call_decorator(entry, argument, context, state)?;
+            let result =
+                self.call_decorator(entry, argument, context, state, &decorators, index)?;
             self.stack.push(result.clone());
-            self.apply_element_result(kind, base, &initializers, &result)?;
+            self.with_decorator_origin(&decorators, index, |vm| {
+                vm.apply_element_result(kind, base, &initializers, &result, &decorators, index)
+            })?;
             self.stack.truncate(frame);
         }
         let record = self.decorator_list()?;
@@ -474,6 +566,8 @@ impl Vm {
         base: usize,
         initializers: &Value,
         result: &Value,
+        decorators: &Value,
+        index: usize,
     ) -> Result<(), RuntimeError> {
         if matches!(result, Value::Undefined) {
             return Ok(());
@@ -481,7 +575,9 @@ impl Vm {
         match kind {
             ElementKind::Method | ElementKind::Getter | ElementKind::Setter => {
                 if !self.decorator_is_callable(result) {
-                    return Err(RuntimeError::TypeError(
+                    return Err(self.decorator_application_error(
+                        decorators,
+                        index,
                         "a method, getter or setter decorator must return a function or undefined"
                             .into(),
                     ));
@@ -490,7 +586,9 @@ impl Vm {
             }
             ElementKind::Field => {
                 if !self.decorator_is_callable(result) {
-                    return Err(RuntimeError::TypeError(
+                    return Err(self.decorator_application_error(
+                        decorators,
+                        index,
                         "a field decorator must return a function or undefined".into(),
                     ));
                 }
@@ -498,7 +596,9 @@ impl Vm {
             }
             ElementKind::Accessor => {
                 if !matches!(result, Value::Object(_)) {
-                    return Err(RuntimeError::TypeError(
+                    return Err(self.decorator_application_error(
+                        decorators,
+                        index,
                         "an accessor decorator must return an object or undefined".into(),
                     ));
                 }
@@ -512,9 +612,7 @@ impl Vm {
                         continue;
                     }
                     if !self.decorator_is_callable(&value) {
-                        return Err(RuntimeError::TypeError(format!(
-                            "an accessor decorator's `{property}` must be a function or undefined"
-                        )));
+                        return Err(self.decorator_application_error(decorators, index, format!("an accessor decorator's `{property}` must be a function or undefined")));
                     }
                     match slot {
                         Some(slot) => self.stack[slot] = value,
@@ -537,11 +635,13 @@ impl Vm {
         let metadata = self.stack[base + 3].clone();
         let extras = self.decorator_list()?;
         self.stack.push(extras.clone());
-        for index in (0..self.decorator_list_len(&decorators) / 2).rev() {
+        for index in (0..self.decorator_list_len(&decorators) / DECORATOR_ENTRY_WIDTH).rev() {
             self.charge_step()?;
             let entry = self.decorator_entry(&decorators, index);
             if !self.decorator_is_callable(&entry.0) {
-                return Err(RuntimeError::TypeError(
+                return Err(self.decorator_application_error(
+                    &decorators,
+                    index,
                     "a decorator must be a function".into(),
                 ));
             }
@@ -550,10 +650,12 @@ impl Vm {
             self.decorator_context(name.clone(), metadata.clone(), state, None)?;
             let context = self.stack[self.stack.len() - 1].clone();
             let class = self.stack[base].clone();
-            let result = self.call_decorator(entry, class, context, state)?;
+            let result = self.call_decorator(entry, class, context, state, &decorators, index)?;
             if !matches!(result, Value::Undefined) {
                 if !self.decorator_is_callable(&result) {
-                    return Err(RuntimeError::TypeError(
+                    return Err(self.decorator_application_error(
+                        &decorators,
+                        index,
                         "a class decorator must return a function or undefined".into(),
                     ));
                 }

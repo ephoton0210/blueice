@@ -31,7 +31,13 @@ fn function_realm_validation_rejects_primitives_and_ordinary_objects() {
     }
     for construct in [false, true] {
         assert_eq!(
-            vm.proxy_call(object, Value::Undefined, Vec::new(), construct),
+            vm.proxy_call(
+                object,
+                Value::Undefined,
+                Vec::new(),
+                construct,
+                vm.call_entry_charge(&Value::Undefined, &Value::Undefined, &Vec::new()),
+            ),
             Err(RuntimeError::TypeError(
                 "Proxy target is unavailable".into()
             ))
@@ -65,8 +71,14 @@ fn object_operations_reject_a_handle_owned_by_a_different_heap() {
         vm.validate_function_realm(Value::Object(object))
             .map(|_| ()),
         vm.is_constructor(&Value::Object(object)).map(|_| ()),
-        vm.proxy_call(object, Value::Undefined, Vec::new(), false)
-            .map(|_| ()),
+        vm.proxy_call(
+            object,
+            Value::Undefined,
+            Vec::new(),
+            false,
+            vm.call_entry_charge(&Value::Undefined, &Value::Undefined, &Vec::new()),
+        )
+        .map(|_| ()),
         vm.ordinary_set_with_receiver(object, &Value::Object(object), &key, &Value::Number(42.0))
             .map(|_| ()),
         vm.get_from_prototype(object, &Value::Object(object), &key)
@@ -248,15 +260,15 @@ fn object_callbacks_materialize_errors_only_while_another_realm_is_active() {
     let root = vm.heap.root(getter.object_id().unwrap()).unwrap();
     let tag = vm.object_prototype.heap;
     assert!(!has_foreign_caller(tag));
-    let own_guard = register_active(&mut vm);
+    let own_guard = register_active(&mut vm).unwrap();
     assert!(!has_foreign_caller(tag));
     assert!(matches!(
         vm.call_object_callback(getter.clone(), Value::Undefined, Vec::new()),
         Err(RuntimeError::TypeError(_))
     ));
     let mut caller = Vm::default();
-    let caller_guard = register_active(&mut caller);
-    let nested_guard = register_active(&mut vm);
+    let caller_guard = register_active(&mut caller).unwrap();
+    let nested_guard = register_active(&mut vm).unwrap();
     assert!(has_foreign_caller(tag));
     vm.remaining_instructions = 0;
     assert_eq!(

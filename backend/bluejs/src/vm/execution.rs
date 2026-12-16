@@ -4,27 +4,13 @@
 
 //! Script execution, realm declarations, scope frames, and direct `eval`.
 
+use super::eval_compilation_storage::PreparedEvalCode;
+use super::root_code_storage::BorrowedRootCode;
 use super::*;
 
-/// The heap values a capability target keeps alive. Native promise targets
-/// are object ids and must be traced separately by each caller.
-fn reaction_target_values(target: &ReactionTarget) -> Vec<&Value> {
-    match target {
-        ReactionTarget::Native(_) => Vec::new(),
-        ReactionTarget::Capability(capability) => {
-            vec![&capability.promise, &capability.resolve, &capability.reject]
-        }
-    }
-}
-
-/// Appends the object ids among `values`, skipping every primitive.
-fn push_object_roots<'a>(roots: &mut Vec<ObjectId>, values: impl IntoIterator<Item = &'a Value>) {
-    for value in values {
-        if let Value::Object(id) = value {
-            roots.push(*id);
-        }
-    }
-}
+#[cfg(any(test, coverage))]
+#[path = "../../tests/fixtures/error_input_storage.rs"]
+mod error_input_tests;
 
 /// The synchronous root entry cannot suspend at a generator or await boundary.
 pub(super) fn root_interpreter_exit(exit: InterpreterExit) -> Result<Value, RuntimeError> {
@@ -114,7 +100,30 @@ impl Vm {
         publish_globals: bool,
         module: bool,
     ) -> Result<Value, RuntimeError> {
-        self.prepare_root_execution(code, module)?;
+        self.execute_root(code, publish_globals, module, false)
+    }
+    pub(super) fn execute_prepared_script(
+        &mut self,
+        code: &PreparedEvalCode,
+    ) -> Result<Value, RuntimeError> {
+        self.execute_root(code, true, false, true)
+    }
+    fn execute_root(
+        &mut self,
+        code: &Bytecode,
+        publish_globals: bool,
+        module: bool,
+        prepared: bool,
+    ) -> Result<Value, RuntimeError> {
+        let _code = if prepared {
+            self.prepare_root_execution(code, module)?;
+            None
+        } else {
+            self.begin_root_execution()?;
+            let code_lease = BorrowedRootCode::new(code, self.host_scheduling.as_ref())?;
+            self.initialize_root_frame(code, module)?;
+            Some(code_lease)
+        };
         let result = if publish_globals {
             self.prepare_global_declarations(code)
                 .and_then(|()| self.run(code))
@@ -133,25 +142,39 @@ impl Vm {
         code: &Bytecode,
         module: bool,
     ) -> Result<(), RuntimeError> {
+        self.begin_root_execution()?;
+        self.initialize_root_frame(code, module)
+    }
+    pub(super) fn begin_root_execution(&mut self) -> Result<(), RuntimeError> {
         self.ensure_no_debugger_continuation()?;
         self.pending_throw_site = None;
         self.uncaught_throw_site = None;
+        self.pending_diagnostic_origin = None;
+        self.uncaught_diagnostic_origin = None;
         self.throw_epoch = 0;
         if let Some(root) = self.result_root.take() {
             self.release_root(root);
         }
-        // ClearKeptObjects runs at the end of the preceding ECMAScript job.
-        // The next job's initial collection must not retain its WeakRef
-        // targets merely because a prior job touched them.
-        self.kept_weak_objects.clear();
-        self.with_roots(|heap| {
-            heap.collect_major();
-            Ok(())
-        })
-        .expect("major collection does not allocate or return a heap error");
-        self.enqueue_finalization_cleanup_jobs();
-        self.bindings.resize(code.bindings.len(), None);
-        self.binding_metadata = code.bindings.clone();
+        // Neutral jobs retain their existing local boundary. Documents keep
+        // targets until the embedding owner completes its checkpoint.
+        if self.host_scheduling.is_none() {
+            self.kept_weak_objects.clear();
+        }
+        self.collect_realm_garbage()?;
+        self.enqueue_finalization_cleanup_jobs()?;
+        Ok(())
+    }
+    pub(super) fn initialize_root_frame(
+        &mut self,
+        code: &Bytecode,
+        module: bool,
+    ) -> Result<(), RuntimeError> {
+        let mut prepared = self.prepare_frame_bindings(code, FrameBindingKind::Script)?;
+        let (bindings, metadata, _) = prepared.take_parts();
+        self.bindings = bindings;
+        self.binding_metadata = metadata;
+        drop(prepared);
+        self.synchronize_scheduling_usage()?;
         self.remaining_instructions = self.config.instruction_budget;
         self.strict = code.strict;
         self.top_level_module = module;
@@ -179,6 +202,7 @@ impl Vm {
         &mut self,
         result: Result<Value, RuntimeError>,
     ) -> Result<Value, RuntimeError> {
+        self.discard_finished_debugger_frames();
         let result = result.and_then(|value| {
             if let Value::Object(id) = value {
                 self.result_root = Some(self.heap.root(id)?);
@@ -197,7 +221,7 @@ impl Vm {
         };
         self.stack.clear();
         self.bindings.clear();
-        self.binding_metadata.clear();
+        self.binding_metadata = Default::default();
         self.cells.clear();
         self.dynamic_eval_bindings.clear();
         self.eval_dynamic_slots.clear();
@@ -212,32 +236,70 @@ impl Vm {
         self.top_level_module = false;
         self.pending_completions.clear();
         self.completion_saves.clear();
+        self.disposables = Default::default();
+        self.dispose_marks = Default::default();
         self.call_stack.clear();
-        // WeakRef's KeepDuringJob guarantee ends only after the complete
-        // script/module job (including abrupt completion cleanup) has run.
-        self.kept_weak_objects.clear();
-        self.with_roots(|heap| {
-            heap.collect_major();
-            Ok(())
-        })
-        .expect("major collection does not allocate or return a heap error");
-        self.enqueue_finalization_cleanup_jobs();
+        self.release_finished_execution_control();
+        self.refresh_scheduling_ownership();
+        // A document script is followed by its owner's explicit checkpoint;
+        // its Promise jobs still share these kept targets.
+        if self.host_scheduling.is_none() {
+            self.kept_weak_objects.clear();
+        }
+        if !self.kept_weak_objects.is_empty() || !self.promise_jobs.is_empty() {
+            if let Some(scope) = &self.host_scheduling {
+                scope.request_checkpoint();
+            }
+        }
+        self.collect_realm_garbage()?;
+        self.enqueue_finalization_cleanup_jobs()?;
         self.uncaught_throw_site = if result.as_ref().is_err_and(RuntimeError::is_catchable) {
             self.pending_throw_site
         } else {
             None
         };
         self.pending_throw_site = None;
+        self.synchronize_scheduling_usage()?;
+        self.uncaught_diagnostic_origin = if result.as_ref().is_err_and(RuntimeError::is_catchable)
+        {
+            self.pending_diagnostic_origin.take()
+        } else {
+            None
+        };
+        self.pending_diagnostic_origin = None;
+        if let Err(error) = &result {
+            self.report_host_exception_with_origin(error, self.uncaught_diagnostic_origin.clone())?;
+        }
         result
     }
 
-    pub(super) fn enqueue_finalization_cleanup_jobs(&mut self) {
-        self.promise_jobs.extend(
-            self.heap
-                .take_finalization_registry_cleanup_jobs()
-                .into_iter()
-                .map(|(callback, holdings)| PromiseJob::FinalizationCleanup { callback, holdings }),
-        );
+    pub(super) fn enqueue_finalization_cleanup_jobs(&mut self) -> Result<(), RuntimeError> {
+        if self.host_scheduling.is_some() {
+            return self.enqueue_host_finalization_tasks();
+        }
+        if self.heap.pending_finalization_registries().next().is_none() {
+            if !self.promise_jobs.is_empty() {
+                self.promise_job_owner(None)?;
+            }
+            return Ok(());
+        }
+        // A neutral VM can still retain a borrowed queue account. Prepare each
+        // move before publishing it; refusal leaves the source cell intact.
+        let owner = self.promise_job_owner(None)?;
+        let jobs = &mut self.promise_jobs;
+        self.heap
+            .drain_finalization_registry_cleanup_jobs(|callback, holdings| {
+                let mut job = Some(PromiseJob::FinalizationCleanup { callback, holdings });
+                match jobs.try_push_cleanup(&mut job, owner.as_ref()) {
+                    Ok(()) => Ok(()),
+                    Err(error) => {
+                        let Some(PromiseJob::FinalizationCleanup { holdings, .. }) = job else {
+                            unreachable!("cleanup refusal retains its input");
+                        };
+                        Err((error, holdings))
+                    }
+                }
+            })
     }
 
     /// GlobalDeclarationInstantiation for this VM's implemented classic
@@ -248,7 +310,13 @@ impl Vm {
         &mut self,
         code: &Bytecode,
     ) -> Result<(), RuntimeError> {
-        let slots = code.scopes.first().cloned().unwrap_or_default();
+        let result = self.prepare_global_declarations_inner(code);
+        self.reconcile_scheduling_ownership();
+        result
+    }
+
+    fn prepare_global_declarations_inner(&mut self, code: &Bytecode) -> Result<(), RuntimeError> {
+        let slots = code.scopes.first().map(Vec::as_slice).unwrap_or_default();
         if slots.is_empty() {
             return Ok(());
         }
@@ -256,15 +324,16 @@ impl Vm {
             .global("globalThis")?
             .object_id()
             .expect("globalThis is an object");
+        let prepared = self.prepare_global_declaration_records(global, code, false)?;
 
-        for &slot in &slots {
+        for &slot in slots {
             let binding = &code.bindings[slot as usize];
             if binding.lexical {
                 self.materialize_lexical_global(global, &binding.name)?;
             }
         }
 
-        for &slot in &slots {
+        for &slot in slots {
             let binding = &code.bindings[slot as usize];
             let existing = self.global_bindings.get(&binding.name);
             if binding.lexical {
@@ -300,19 +369,7 @@ impl Vm {
             }
         }
 
-        for &slot in &slots {
-            let binding = &code.bindings[slot as usize];
-            let function = code.global_function_names.contains(&binding.name);
-            if !self.global_bindings.contains_key(&binding.name) {
-                if self.global_var_is_accessor(global, binding, function) {
-                    continue;
-                }
-                self.create_global_binding(global, binding, function, false)?;
-            }
-            self.script_global_slots
-                .insert(slot as usize, binding.name.clone());
-        }
-        Ok(())
+        self.publish_global_declaration_records(global, code, false, prepared)
     }
 
     /// Whether a `var` declaration names an existing accessor property of the
@@ -321,7 +378,12 @@ impl Vm {
     /// so it can neither read through the getter nor forward to the setter:
     /// such a `var` gets no global binding at all. Name lookups and
     /// assignments then reach the accessor through the global object itself.
-    fn global_var_is_accessor(&self, global: ObjectId, binding: &Binding, function: bool) -> bool {
+    pub(super) fn global_var_is_accessor(
+        &self,
+        global: ObjectId,
+        binding: &Binding,
+        function: bool,
+    ) -> bool {
         if function || binding.lexical {
             return false;
         }
@@ -418,35 +480,28 @@ impl Vm {
                 && descriptor.enumerable == Some(true)))
     }
 
-    pub(super) fn create_global_binding(
+    pub(super) fn initialize_global_binding(
         &mut self,
         global: ObjectId,
         binding: &Binding,
         function: bool,
         configurable: bool,
-    ) -> Result<(), RuntimeError> {
+        prepared: global_bindings::PreparedGlobalValue,
+    ) -> Result<GlobalBinding, RuntimeError> {
         let property = !binding.lexical;
-        let descriptor = self
-            .heap
-            .get_own_property_descriptor(global, binding.name.as_str())?;
-        let initial = if property && !function {
-            descriptor
-                .as_ref()
-                .and_then(|descriptor| descriptor.value.clone())
-                .unwrap_or(Value::Undefined)
-        } else {
-            Value::Undefined
-        };
+        let global_bindings::PreparedGlobalValue {
+            initial,
+            existed,
+            configurable: was_configurable,
+            charge,
+        } = prepared;
+        let mut initial_charge = Some(charge);
+        self.synchronize_scheduling_usage()?;
         let cell = self.with_roots(|heap| heap.alloc_object(None))?;
         let root = self.heap.root(cell)?;
         let result = (|| {
             if property {
-                if function
-                    && descriptor
-                        .as_ref()
-                        .is_some_and(|descriptor| descriptor.configurable == Some(true))
-                    || descriptor.is_none()
-                {
+                if function && was_configurable || !existed {
                     let defined = self.with_roots(|heap| {
                         heap.define_own_property(
                             global,
@@ -466,7 +521,11 @@ impl Vm {
                 }
             }
             if property {
-                self.with_roots(|heap| heap.set(cell, "value", initial.clone()))?;
+                self.with_roots(|heap| {
+                    let result = heap.set(cell, "value", initial);
+                    drop(initial_charge.take());
+                    result
+                })?;
             }
             Ok(())
         })();
@@ -474,16 +533,12 @@ impl Vm {
             self.release_root(root);
             return Err(error);
         }
-        self.global_bindings.insert(
-            binding.name.clone(),
-            GlobalBinding {
-                cell,
-                mutable: binding.mutable,
-                property,
-                _root: root,
-            },
-        );
-        Ok(())
+        Ok(GlobalBinding {
+            cell,
+            mutable: binding.mutable,
+            property,
+            _root: root,
+        })
     }
 
     /// Drops every purely-lexical (non-property) entry from
@@ -495,20 +550,18 @@ impl Vm {
     /// only one) whose own semantics need a fresh global lexical scope on
     /// each call rather than this VM's ordinary one-persistent-scope model.
     pub(super) fn reset_lexical_global_bindings(&mut self) {
-        let stale: Vec<String> = self
-            .global_bindings
-            .iter()
-            .filter(|(_, binding)| !binding.property)
-            .map(|(name, _)| name.clone())
-            .collect();
-        for name in stale {
-            let binding = self
-                .global_bindings
-                .remove(&name)
-                .expect("the collected lexical binding keys remain in this private map");
-            // Removal transfers this private binding's unique root to cleanup.
-            self.release_root(binding._root);
+        let heap = &mut self.heap;
+        self.global_bindings.retain(|_, binding| {
+            if !binding.property {
+                heap.unroot(binding._root)
+                    .expect("the lexical binding owns its root");
+            }
+            binding.property
+        });
+        if self.global_bindings.is_empty() && self.reserved_global_binding_slots == 0 {
+            self.global_bindings = Default::default();
         }
+        self.reconcile_scheduling_ownership();
     }
 
     pub(super) fn global_binding_value(&self, name: &str) -> Result<Option<Value>, RuntimeError> {
@@ -661,7 +714,7 @@ impl Vm {
         }
         if self.eval_var_deleted(slot) {
             return if recreate {
-                self.recreate_eval_var(slot, value)
+                self.recreate_eval_var(slot, name, value)
             } else {
                 self.assign_unbound_name(name, value, code.strict)
             };
@@ -704,63 +757,25 @@ impl Vm {
     /// Creates again an eval `var` binding that its own initializer deleted.
     /// Only the declaring eval code can do this: its own slot tells whether
     /// the variable environment is the global one or a function's.
-    fn recreate_eval_var(&mut self, slot: usize, value: Value) -> Result<(), RuntimeError> {
-        let name = self.binding_metadata[slot].name.clone();
+    fn recreate_eval_var(
+        &mut self,
+        slot: usize,
+        name: &str,
+        value: Value,
+    ) -> Result<(), RuntimeError> {
         let cell = *self.cells.get(&slot).expect(
             "assign_binding_slot just verified this retained cell has a deleted eval value",
         );
         if self.script_global_slots.contains_key(&slot) {
-            let global = *self
-                .globals
-                .get("globalThis")
-                .expect("a global eval slot was installed after its global object was created");
-            let defined = self.with_roots(|heap| {
-                heap.define_own_property(
-                    global,
-                    name.as_str(),
-                    PropertyDescriptor::data(value.clone(), true, true, true),
-                )
-            })?;
-            if !defined {
-                return Ok(());
-            }
-            let root = self.heap.root(cell)?;
-            if let Err(error) = self.with_roots(|heap| heap.set(cell, "value", value)) {
-                self.release_root(root);
-                return Err(error);
-            }
-            self.global_bindings.insert(
-                name,
-                GlobalBinding {
-                    cell,
-                    mutable: true,
-                    property: true,
-                    _root: root,
-                },
-            );
+            self.recreate_global_eval_binding(slot, name, cell, value)
         } else {
             // InitializeBinding can request recreation only for the declaring
             // eval's own var slot. Global slots were handled above; captures
             // of existing function eval vars and fresh declarations are both
             // recorded by prepare_dynamic_eval_bindings before interpretation.
             debug_assert!(self.eval_dynamic_slots.contains_key(&slot));
-            self.with_roots(|heap| heap.set(cell, "value", value))?;
-            if let Some(env) = self.parameter_eval_env {
-                self.stack.push(Value::Object(cell));
-                let recorded =
-                    self.with_roots(|heap| heap.set(env, name.as_str(), Value::Object(cell)));
-                self.stack.pop();
-                recorded?;
-            }
-            self.dynamic_eval_bindings.insert(
-                name,
-                DynamicEvalBinding {
-                    cell,
-                    shadowed_cells: Vec::new(),
-                },
-            );
+            self.recreate_function_eval_var(slot, name, cell, value)
         }
-        Ok(())
     }
 
     /// `delete name` for a name that statically resolved to an eval-created
@@ -978,7 +993,7 @@ impl Vm {
                 };
             }
         }
-        self.with_roots(|heap| heap.set(cell, "value", value.clone()))?;
+        self.with_roots_lazy(|heap| heap.set(cell, "value", value.clone()))?;
         if let Some(name) = property {
             let global = *self.globals.get("globalThis").expect(
                 "a property-backed global binding was published with its permanent global object",
@@ -1042,12 +1057,12 @@ impl Vm {
                 .binding_value(slot)
                 .expect("the active lexical for cell remains live")
                 .expect("lexical for initializers complete before CloneScope");
-            let cell = self.with_roots(|heap| heap.alloc_object(None))?;
+            let cell = self.with_roots_lazy(|heap| heap.alloc_object(None))?;
             // Insert before the allocation-backed store so the fresh cell is
             // an interpreter root if the store needs to collect.
             self.cells.insert(slot, cell);
             self.bindings[slot] = None;
-            self.with_roots(|heap| heap.set(cell, "value", value))?;
+            self.with_roots_lazy(|heap| heap.set(cell, "value", value.clone()))?;
         }
         Ok(())
     }
@@ -1081,38 +1096,70 @@ impl Vm {
         self.with_objects.truncate(depth);
     }
 
-    pub(super) fn close_iterators_to(&mut self, iterators: &mut Vec<Value>, depth: usize) {
+    pub(super) fn close_iterators_to(&mut self, iterators: &mut IteratorRecords, depth: usize) {
+        let origin = self.take_pending_throw_origin();
+        let _origin_charge = self.charge_diagnostic_payload(origin.payload_bytes());
         let _ = self.close_iterators_to_first_error(iterators, depth);
+        self.restore_pending_throw_origin(origin);
+    }
+
+    /// IteratorClose with an existing throw ignores a close failure, including
+    /// its source position and throw epoch. Cleanup may also catch new errors.
+    pub(super) fn iterator_close_preserving_throw(&mut self, record: &Value) {
+        let origin = self.take_pending_throw_origin();
+        let _origin_charge = self.charge_diagnostic_payload(origin.payload_bytes());
+        let _ = self.iterator_close(record);
+        self.restore_pending_throw_origin(origin);
     }
 
     /// Closes the records being left and returns the first close error after
     /// still giving every outer record its own cleanup opportunity.
     fn close_iterators_to_first_error(
         &mut self,
-        iterators: &mut Vec<Value>,
+        iterators: &mut IteratorRecords,
         depth: usize,
     ) -> Option<RuntimeError> {
+        let mut first_error_storage = match self.argument_list_owner() {
+            Ok(owner) => owner,
+            Err(error) => return Some(error),
+        };
         // A compiler-emitted `break` can close its target for-of iterator
         // before a surrounding handler starts finalizer cleanup.
-        let active = iterators.split_off(depth.min(iterators.len()));
         // Scope teardown can release all of these records before cleanup.
         // A callback on the inner iterator can collect before the outer one
         // is visited, so retain the entire pending set until cleanup ends.
         let base = self.stack.len();
-        self.stack.extend(active.iter().cloned());
+        self.stack.extend(iterators.iter().skip(depth).cloned());
+        let origin = self.take_pending_throw_origin();
+        let _origin_charge = self.charge_diagnostic_payload(origin.payload_bytes());
         let mut first_error = None;
-        for record in active.into_iter().rev() {
+        let mut first_origin = None;
+        let mut first_origin_charge = self.charge_diagnostic_payload(0);
+        while iterators.len() > depth {
+            let record = iterators.pop().expect("pending iterator depth was checked");
             let result = self.iterator_close(&record);
             if let Err(error) = result {
                 if first_error.is_none() {
-                    if let RuntimeError::Thrown(value) = &error {
-                        self.stack.push(value.clone());
+                    if let Some(storage) = first_error_storage.as_mut() {
+                        if let Err(admission) =
+                            storage.resize(host_scheduling::runtime_error_payload_bytes(&error))
+                        {
+                            first_error = Some(admission);
+                            break;
+                        }
+                    }
+                    if let RuntimeError::Thrown(Value::Object(object)) = &error {
+                        self.stack.push(Value::Object(*object));
                     }
                     first_error = Some(error);
+                    let origin = self.take_pending_throw_origin();
+                    first_origin_charge.set_bytes(origin.payload_bytes());
+                    first_origin = Some(origin);
                 }
             }
         }
         self.stack.truncate(base);
+        self.restore_pending_throw_origin(first_origin.unwrap_or(origin));
         first_error
     }
 
@@ -1124,7 +1171,7 @@ impl Vm {
     /// over every close failure.
     pub(super) fn close_iterators_for_return(
         &mut self,
-        iterators: &mut Vec<Value>,
+        iterators: &mut IteratorRecords,
         depth: usize,
     ) -> Result<(), RuntimeError> {
         self.close_iterators_to_first_error(iterators, depth)
@@ -1132,22 +1179,8 @@ impl Vm {
     }
 
     pub(super) fn error_value(&mut self, error: RuntimeError) -> Result<Value, RuntimeError> {
-        match error {
-            RuntimeError::Thrown(value) => Ok(value),
-            RuntimeError::ReferenceError(message) => self.error_object("ReferenceError", message),
-            RuntimeError::TypeError(message) => self.error_object("TypeError", message),
-            RuntimeError::RangeError(message) => self.error_object("RangeError", message),
-            RuntimeError::SyntaxError(message) => self.error_object("SyntaxError", message),
-            // Dynamic import reports a linking/host-resolution failure by
-            // rejecting its Promise with a SyntaxError; it must not escape
-            // the job queue as an implementation error.
-            RuntimeError::ModuleResolution(message) => self.error_object("SyntaxError", message),
-            RuntimeError::Test262(message) => self.error_object("Test262Error", message),
-            RuntimeError::StringLimit { limit } => {
-                self.error_object("RangeError", format!("BlueJS string exceeds {limit} bytes"))
-            }
-            error => Err(error),
-        }
+        self.error_value_with_input(error, None)
+            .map(native_value_storage::NativeValue::into_value)
     }
 
     pub(super) fn error_object(
@@ -1155,13 +1188,10 @@ impl Vm {
         name: &str,
         message: String,
     ) -> Result<Value, RuntimeError> {
-        let constructor = self.error_global(name)?;
-        self.call_native(
-            constructor,
-            Value::Undefined,
-            vec![Value::String(message.into())],
-            false,
-        )
+        let owner = self.argument_list_owner()?;
+        error_input_storage::ErrorMessage::adopt(message, owner.as_ref())?
+            .into_error(self, name)
+            .map(native_value_storage::NativeValue::into_value)
     }
 
     pub(super) fn restore_completion(&mut self) {
@@ -1184,10 +1214,32 @@ impl Vm {
     pub(super) fn resolve_completion(
         &mut self,
         code: &Bytecode,
-        handlers: &mut Vec<HandlerFrame>,
-        iterators: &mut Vec<Value>,
+        handlers: &mut HandlerRecords,
+        iterators: &mut IteratorRecords,
         completion: Completion,
     ) -> Result<CompletionAction, RuntimeError> {
+        self.resolve_completion_with_input(code, handlers, iterators, completion, &mut None)
+    }
+
+    pub(super) fn resolve_completion_with_input(
+        &mut self,
+        code: &Bytecode,
+        handlers: &mut HandlerRecords,
+        iterators: &mut IteratorRecords,
+        completion: Completion,
+        input: &mut Option<host_scheduling::SharedSchedulingCharge>,
+    ) -> Result<CompletionAction, RuntimeError> {
+        if input.is_none() {
+            self.reconcile_scheduling_ownership();
+            *input = self
+                .argument_list_owner()?
+                .as_ref()
+                .map(|owner| {
+                    owner.reserve_peer(generator_input::scalar_completion_bytes(&completion))
+                })
+                .transpose()?;
+        }
+        handlers.refresh_payload(self);
         if let Completion::Halt(value) = completion {
             return Ok(CompletionAction::Return(value));
         }
@@ -1202,21 +1254,42 @@ impl Vm {
             // when the finalizer was entered.
             self.restore_completion();
             return match frame.pending {
-                Some(pending) => self.resolve_completion(
-                    code,
-                    handlers,
-                    iterators,
-                    self.pending_completions[pending].clone(),
-                ),
+                Some(pending) => {
+                    let (completion, mut storage) = generator_input::copy_scalar_completion(
+                        &self.pending_completions[pending],
+                        input,
+                    )?;
+                    if matches!(completion, Completion::Throw(_)) {
+                        let mut origin = frame.pending_origin;
+                        // A suspended finalizer can resume in another script
+                        // whose counter happens to equal the old throw epoch.
+                        // This is a fresh propagation of the saved origin.
+                        origin.epoch = self.throw_epoch.wrapping_add(1);
+                        self.restore_pending_throw_origin(origin);
+                    }
+                    handlers.refresh_payload(self);
+                    self.resolve_completion_with_input(
+                        code,
+                        handlers,
+                        iterators,
+                        completion,
+                        &mut storage,
+                    )
+                }
                 None => Ok(CompletionAction::Continue),
             };
         }
 
         // Keep a potential thrown/returned object reachable while scope and
         // iterator cleanup can call user code and trigger collection.
-        self.pending_completions.push(completion.clone());
+        let (temporary, mut temporary_storage) =
+            generator_input::copy_scalar_completion(&completion, input)?;
+        self.pending_completions.push(temporary);
+        generator_input::release_generator_payload(&mut temporary_storage, 0);
+        self.reconcile_scheduling_ownership();
         let mut completion = completion;
         loop {
+            handlers.refresh_payload(self);
             let Some(frame) = handlers.last() else {
                 return Ok(match completion {
                     Completion::Throw(error) => CompletionAction::Throw(error),
@@ -1227,8 +1300,16 @@ impl Vm {
                     Completion::Return(value) => {
                         match self.close_iterators_to_first_error(iterators, 0) {
                             None => CompletionAction::Return(value),
-                            Some(error) if error.is_catchable() => CompletionAction::Throw(error),
-                            Some(error) => return Err(error),
+                            Some(error) if error.is_catchable() => {
+                                drop(value);
+                                generator_input::release_generator_payload(input, 0);
+                                CompletionAction::Throw(error)
+                            }
+                            Some(error) => {
+                                drop(value);
+                                generator_input::release_generator_payload(input, 0);
+                                return Err(error);
+                            }
                         }
                     }
                     Completion::TailRecur(args) => CompletionAction::TailRecur(args),
@@ -1286,6 +1367,13 @@ impl Vm {
             if unwind {
                 self.stack.truncate(stack_depth);
                 self.unwind_scopes(code, scope_depth);
+                let original_origin = matches!(completion, Completion::Throw(_))
+                    .then(|| self.take_pending_throw_origin());
+                let _original_origin_charge = self.charge_diagnostic_payload(
+                    original_origin
+                        .as_ref()
+                        .map_or(0, ThrowOrigin::payload_bytes),
+                );
                 if let Some(error) = self.close_iterators_to_first_error(iterators, iterator_depth)
                 {
                     // IteratorClose preserves a pre-existing throw, but a
@@ -1297,24 +1385,37 @@ impl Vm {
                             return Err(error);
                         }
                         completion = Completion::Throw(error);
+                        generator_input::release_generator_payload(input, 0);
+                        generator_input::retain_generator_payload(
+                            input,
+                            generator_input::scalar_completion_bytes(&completion),
+                        )?;
+                        let (replacement, mut replacement_storage) =
+                            generator_input::copy_scalar_completion(&completion, input)?;
                         *self
                             .pending_completions
                             .last_mut()
-                            .expect("completion remains rooted") = completion.clone();
+                            .expect("completion remains rooted") = replacement;
+                        generator_input::release_generator_payload(&mut replacement_storage, 0);
+                        self.reconcile_scheduling_ownership();
                     }
+                }
+                if let Some(origin) = original_origin {
+                    self.restore_pending_throw_origin(origin);
                 }
                 self.unwind_with(with_depth);
             }
 
             if state == HandlerState::Try {
                 if let (Some(target), Completion::Throw(error)) = (catch, &completion) {
-                    let value = self.error_value(error.clone())?;
-                    self.pending_throw_site = None;
-                    handlers
-                        .last_mut()
-                        .expect("handler was inspected above")
-                        .state = HandlerState::Catch;
-                    self.stack.push(value);
+                    let value = self.copy_error_value(error, input.as_ref())?;
+                    let origin = self.take_pending_throw_origin();
+                    let frame = handlers.last_mut().expect("handler was inspected above");
+                    frame.state = HandlerState::Catch;
+                    frame.pending_origin = origin;
+                    handlers.refresh_payload(self);
+                    self.stack.push(value.into_value());
+                    self.reconcile_scheduling_ownership();
                     // A class's heritage or computed key may have thrown while
                     // the function was running as strict code.
                     self.strict = code.strict;
@@ -1324,6 +1425,8 @@ impl Vm {
                     // allocate; retaining it would keep every caught error
                     // alive until the enclosing script returns.
                     self.pending_completions.pop();
+                    drop(completion);
+                    generator_input::release_generator_payload(input, 0);
                     return Ok(CompletionAction::Jump(target as usize));
                 }
             }
@@ -1331,6 +1434,8 @@ impl Vm {
                 if let Some(target) = finally {
                     let pending = self.pending_completions.len();
                     self.pending_completions.push(completion);
+                    generator_input::release_generator_payload(input, 0);
+                    self.reconcile_scheduling_ownership();
                     // Save the completion value the abrupt completion carries;
                     // a normal finalizer restores it (see `Completion::Resume`).
                     self.completion_saves
@@ -1338,6 +1443,8 @@ impl Vm {
                     let frame = handlers.last_mut().expect("handler was inspected above");
                     frame.state = HandlerState::Finally;
                     frame.pending = Some(pending);
+                    frame.pending_origin = self.take_pending_throw_origin();
+                    handlers.refresh_payload(self);
                     self.strict = code.strict;
                     return Ok(CompletionAction::Jump(target as usize));
                 }
@@ -1348,11 +1455,14 @@ impl Vm {
             if state == HandlerState::Finally {
                 self.completion_saves.pop();
             }
-            completion = self
-                .pending_completions
-                .last()
-                .expect("completion remains rooted")
-                .clone();
+            let (replacement, replacement_storage) = generator_input::copy_scalar_completion(
+                self.pending_completions
+                    .last()
+                    .expect("completion remains rooted"),
+                input,
+            )?;
+            completion = replacement;
+            *input = replacement_storage;
         }
     }
 
@@ -1366,285 +1476,51 @@ impl Vm {
         }
     }
 
-    /// Collect the VM's external heap edges once, independently of the
-    /// allocating operation's return type and closure instantiation.
-    fn execution_roots(&self) -> (Vec<ObjectId>, Vec<(ObjectId, Vec<ObjectId>)>) {
-        // Every object the VM holds outside the heap is gathered into one
-        // plain batch and handed to the heap for the duration of `operation`.
-        // Registering each one individually in the heap's root table cost a
-        // hash insert and removal per root on every allocating native call,
-        // which dominated the run time of array-heavy scripts.
-        let mut roots = Vec::with_capacity(self.stack.len() + self.cells.len() + 32);
-        let mut owned_edges = Vec::with_capacity(self.promises.len());
-        {
-            push_object_roots(&mut roots, &self.stack);
-            push_object_roots(&mut roots, self.bindings.iter().flatten());
-            push_object_roots(
-                &mut roots,
-                [&self.completion, &self.this, &self.callee, &self.new_target],
-            );
-            push_object_roots(&mut roots, &self.arguments);
-            for completion in &self.pending_completions {
-                let values: &[Value] = match completion {
-                    Completion::Return(value)
-                    | Completion::Yield(value)
-                    | Completion::Throw(RuntimeError::Thrown(value)) => std::slice::from_ref(value),
-                    Completion::TailRecur(args) | Completion::TailCall(args) => args,
-                    Completion::Throw(_)
-                    | Completion::Jump { .. }
-                    | Completion::Resume(_)
-                    | Completion::Halt(_) => &[],
-                };
-                push_object_roots(&mut roots, values);
-            }
-            push_object_roots(
-                &mut roots,
-                self.completion_saves.iter().map(|(value, _)| value),
-            );
-            push_object_roots(&mut roots, &self.with_objects);
-            if let Some(call) = &self.pending_tail_call {
-                push_object_roots(&mut roots, call);
-            }
-            for object in &self.kept_weak_objects {
-                roots.push(*object);
-            }
-            roots.extend(self.async_frame_roots.iter().copied());
-            // Lazy prototypes are strong Realm edges even before a public
-            // constructor retains them. Failed constructor publication must
-            // not leave a cached ID pointing at a collected prototype.
-            roots.extend(
-                [
-                    self.promise_prototype,
-                    self.map_prototype,
-                    self.set_prototype,
-                    self.weak_map_prototype,
-                    self.weak_set_prototype,
-                    self.weak_ref_prototype,
-                    self.finalization_registry_prototype,
-                    self.disposable_stack_prototype,
-                    self.async_disposable_stack_prototype,
-                ]
-                .into_iter()
-                .flatten(),
-            );
-            for object in self
-                .home_object
-                .iter()
-                .chain(self.templates.values())
-                .chain(self.joining.iter())
-                .chain(self.call_stack.iter())
-            {
-                roots.push(*object);
-            }
-            for id in self.cells.values() {
-                roots.push(*id);
-            }
-            for binding in self.dynamic_eval_bindings.values() {
-                roots.push(binding.cell);
-            }
-            for bindings in &self.dynamic_eval_outer_bindings {
-                for binding in bindings.values() {
-                    roots.push(binding.cell);
-                }
-            }
-            // A continuation lives in a Rust map while it waits for a Promise
-            // job.  Its frame has no ordinary heap owner, so root every edge
-            // before any allocation is allowed to trigger collection.
-            let continuation_references = self.continuation_references();
-            for id in continuation_references {
-                roots.push(id);
-            }
-            // A native-debugger pause keeps iterator records in a
-            // Rust-owned root-frame continuation. They are not reachable from
-            // the ordinary operand stack while paused, so make every object
-            // edge visible to the heap before this allocation safepoint.
-            roots.extend(self.debugger_continuation_references());
-            roots.extend(self.module_import_waiters.values().flatten().copied());
-            for waiter in &self.deferred_import_waiters {
-                roots.extend([waiter.promise, waiter.namespace]);
-            }
-            for (&promise, record) in &self.promises {
-                let mut references = Vec::new();
-                if matches!(record.status, PromiseStatus::Pending) {
-                    for reaction in &record.reactions {
-                        if let PromiseReaction::Then(PromiseThenReaction {
-                            target: ReactionTarget::Native(target),
-                            ..
-                        }) = reaction
-                        {
-                            references.push(*target);
-                        }
-                        if let PromiseReaction::AsyncGeneratorYield {
-                            generator,
-                            target,
-                            result,
-                        } = reaction
-                        {
-                            references.push(*generator);
-                            references.push(*target);
-                            references.push(*result);
-                        }
-                        if let PromiseReaction::AsyncGeneratorDelegate {
-                            generator, target, ..
-                        } = reaction
-                        {
-                            references.push(*generator);
-                            references.push(*target);
-                        }
-                    }
-                }
-                let values: Vec<&Value> = match &record.status {
-                    PromiseStatus::Pending => record
-                        .reactions
-                        .iter()
-                        .filter_map(|reaction| match reaction {
-                            PromiseReaction::Then(reaction) => Some(
-                                [&reaction.on_fulfilled, &reaction.on_rejected]
-                                    .into_iter()
-                                    .chain(reaction_target_values(&reaction.target))
-                                    .collect::<Vec<_>>(),
-                            ),
-                            PromiseReaction::ModuleAwait { .. }
-                            | PromiseReaction::AsyncAwait { .. }
-                            | PromiseReaction::AsyncGeneratorYield { .. }
-                            | PromiseReaction::AsyncGeneratorDelegate { .. } => None,
-                        })
-                        .flatten()
-                        .collect(),
-                    PromiseStatus::Fulfilled(value) | PromiseStatus::Rejected(value) => {
-                        vec![value]
-                    }
-                };
-                for value in values {
-                    if let Value::Object(id) = value {
-                        references.push(*id);
-                    }
-                }
-                owned_edges.push((promise, references));
-            }
-            for resource in self
-                .disposable_stacks
-                .values()
-                .chain(self.async_disposable_stacks.values())
-                .flat_map(|state| state.resources.iter())
-                .chain(self.disposables.iter())
-            {
-                if let Value::Object(id) = &resource.receiver {
-                    roots.push(*id);
-                }
-                if let Some(Value::Object(id)) = &resource.argument {
-                    roots.push(*id);
-                }
-                if let Some(Value::Object(id)) = &resource.method {
-                    roots.push(*id);
-                }
-            }
-            if let Some(Value::Object(id)) = &self.async_dispose_helper {
-                roots.push(*id);
-            }
-            for job in &self.promise_jobs {
-                match job {
-                    PromiseJob::Reaction {
-                        target,
-                        handler,
-                        value,
-                        ..
-                    } => {
-                        for value in [handler, value]
-                            .into_iter()
-                            .chain(reaction_target_values(target))
-                        {
-                            if let Value::Object(id) = value {
-                                roots.push(*id);
-                            }
-                        }
-                        if let ReactionTarget::Native(id) = target {
-                            roots.push(*id);
-                        }
-                    }
-                    PromiseJob::Thenable {
-                        target,
-                        thenable,
-                        then,
-                    } => {
-                        roots.push(*target);
-                        for value in [thenable, then] {
-                            roots.push(value.object_id().expect(
-                                "a thenable job is queued with an object and its callable then",
-                            ));
-                        }
-                    }
-                    PromiseJob::DynamicImport { target, .. } => roots.push(*target),
-                    PromiseJob::ModuleAwait { value, .. }
-                    | PromiseJob::AsyncAwait { value, .. } => {
-                        if let Value::Object(id) = value {
-                            roots.push(*id);
-                        }
-                    }
-                    PromiseJob::AsyncGeneratorYield {
-                        generator,
-                        target,
-                        result,
-                        value,
-                        ..
-                    } => {
-                        roots.push(*generator);
-                        roots.push(*target);
-                        roots.push(*result);
-                        if let Value::Object(id) = value {
-                            roots.push(*id);
-                        }
-                    }
-                    PromiseJob::AsyncGeneratorDelegate {
-                        generator,
-                        target,
-                        value,
-                        ..
-                    } => {
-                        roots.push(*generator);
-                        roots.push(*target);
-                        if let Value::Object(id) = value {
-                            roots.push(*id);
-                        }
-                    }
-                    PromiseJob::FinalizationCleanup { callback, holdings } => {
-                        for value in [callback, holdings] {
-                            if let Value::Object(id) = value {
-                                roots.push(*id);
-                            }
-                        }
-                    }
-                }
-            }
-            if let Some(Err(Value::Object(id))) = &self.test262_done {
-                roots.push(*id);
-            }
-        }
-        (roots, owned_edges)
-    }
-
     pub(super) fn with_roots<T>(
         &mut self,
         operation: impl FnOnce(&mut Heap) -> Result<T, HeapError>,
     ) -> Result<T, RuntimeError> {
-        let (roots, owned_edges) = self.execution_roots();
+        let prepared = self.prepare_gc_trace()?;
         let before = self.heap.stats();
-        self.heap.push_scoped_roots(roots, owned_edges);
+        self.heap.push_scoped_roots(prepared.batch);
         let result = operation(&mut self.heap);
-        self.heap.pop_scoped_roots();
+        let collection_error = self.heap.take_collection_error();
+        self.finish_gc_trace(prepared.charge);
         let after = self.heap.stats();
         if before.minor_collections != after.minor_collections
             || before.major_collections != after.major_collections
         {
-            self.promises.retain(|id, _| self.heap.contains(*id));
+            self.prune_collected_promise_state();
+        }
+        if let Some(error) = collection_error {
+            return Err(error.into());
         }
         result.map_err(RuntimeError::from)
+    }
+
+    /// Like [`Vm::with_roots`], for an operation that is safe to run twice (it fails
+    /// before it changes anything when the heap needs to collect, and repeating it is
+    /// harmless). Gathering the VM's roots is the dominant cost of a heap operation
+    /// and almost no operation collects, so this runs the operation without them,
+    /// with collection forbidden, and gathers them and runs it again only when the
+    /// heap says it must collect.
+    pub(super) fn with_roots_lazy<T>(
+        &mut self,
+        mut operation: impl FnMut(&mut Heap) -> Result<T, HeapError>,
+    ) -> Result<T, RuntimeError> {
+        self.heap.set_collection_deferred(true);
+        let result = operation(&mut self.heap);
+        self.heap.set_collection_deferred(false);
+        match result {
+            Err(HeapError::CollectionDeferred) => self.with_roots(operation),
+            other => other.map_err(RuntimeError::from),
+        }
     }
 
     pub(super) fn run(&mut self, code: &Bytecode) -> Result<Value, RuntimeError> {
         let pending_base = self.pending_completions.len();
         let save_base = self.completion_saves.len();
-        let mut iterators = Vec::new();
+        let mut iterators = self.iterator_records(Vec::new());
         let result = self
             .interpret(code, &mut iterators, 0, None, None, None)
             .and_then(root_interpreter_exit);
@@ -1653,10 +1529,10 @@ impl Vm {
                 self.stack.push(value.clone());
             }
             self.stack.extend(iterators.iter().cloned());
-            for record in iterators.into_iter().rev() {
+            while let Some(record) = iterators.pop() {
                 // IteratorClose preserves an existing throw even when return
                 // throws too. Resource exhaustion retains the original limit.
-                let _ = self.iterator_close(&record);
+                self.iterator_close_preserving_throw(&record);
             }
         }
         self.pending_completions.truncate(pending_base);
@@ -1670,16 +1546,80 @@ impl Vm {
         captures: Vec<ObjectId>,
         global_var_environment: bool,
     ) -> Result<Value, RuntimeError> {
+        let captures = NativeCaptures::adopt(captures, self.host_scheduling.as_ref())?;
+        self.execute_eval_owned(code, captures, global_var_environment)
+    }
+
+    pub(super) fn execute_eval_owned(
+        &mut self,
+        code: &Bytecode,
+        captures: NativeCaptures,
+        global_var_environment: bool,
+    ) -> Result<Value, RuntimeError> {
+        let result = self.execute_eval_inner(code, captures, global_var_environment);
+        self.reconcile_scheduling_ownership();
+        result
+    }
+
+    fn execute_eval_inner(
+        &mut self,
+        code: &Bytecode,
+        captures: NativeCaptures,
+        global_var_environment: bool,
+    ) -> Result<Value, RuntimeError> {
+        let mut prepared = self.prepare_frame_bindings(code, FrameBindingKind::Script)?;
+        let mut prepared_maps = self.prepare_frame_maps(captures.values.len(), 0, 0)?;
+        let _caller_payload = self.charge_execution_payload(self.bindings.iter().flatten().fold(
+            host_scheduling::value_payload_bytes(&self.completion),
+            |bytes, value| bytes.saturating_add(host_scheduling::value_payload_bytes(value)),
+        ));
+        let _caller_control = self.charge_execution_control(
+            self.displaced_control_bytes(execution_payload::ControlTransfer::Eval),
+        );
         let base = self.stack.len();
-        self.stack.extend(self.bindings.iter().flatten().cloned());
+        self.stack.extend(
+            self.bindings
+                .iter()
+                .flatten()
+                .filter_map(Value::object_id)
+                .map(Value::Object),
+        );
         self.stack
             .extend(self.cells.values().copied().map(Value::Object));
-        self.stack.push(self.completion.clone());
-        self.stack.push(self.this.clone());
-        self.stack.extend(self.arguments.iter().cloned());
-        let bindings = std::mem::replace(&mut self.bindings, vec![None; code.bindings.len()]);
-        let binding_metadata = std::mem::replace(&mut self.binding_metadata, code.bindings.clone());
-        let cells = std::mem::replace(&mut self.cells, captures.into_iter().enumerate().collect());
+        self.stack.push(
+            self.completion
+                .object_id()
+                .map_or(Value::Undefined, Value::Object),
+        );
+        self.stack.push(
+            self.this
+                .object_id()
+                .map_or(Value::Undefined, Value::Object),
+        );
+        self.stack.extend(
+            self.arguments
+                .iter()
+                .filter_map(Value::object_id)
+                .map(Value::Object),
+        );
+        self.stack.extend(
+            self.disposables
+                .iter()
+                .flat_map(DisposableResource::values)
+                .filter_map(Value::object_id)
+                .map(Value::Object),
+        );
+        let disposables = std::mem::take(&mut self.disposables);
+        let dispose_marks = std::mem::take(&mut self.dispose_marks);
+        let (frame_bindings, frame_metadata, _) = prepared.take_parts();
+        let bindings = std::mem::replace(&mut self.bindings, frame_bindings);
+        let binding_metadata = std::mem::replace(&mut self.binding_metadata, frame_metadata);
+        drop(prepared);
+        let (captures, capture_charge) = captures.into_parts();
+        prepared_maps.adopt_captures(captures);
+        drop(capture_charge);
+        let cells = std::mem::replace(&mut self.cells, prepared_maps.take_cells());
+        drop(prepared_maps);
         let script_global_slots = std::mem::take(&mut self.script_global_slots);
         let eval_dynamic_slots = std::mem::take(&mut self.eval_dynamic_slots);
         let completion = std::mem::replace(&mut self.completion, Value::Undefined);
@@ -1699,6 +1639,8 @@ impl Vm {
         } else {
             self.run(code)
         };
+        self.disposables = disposables;
+        self.dispose_marks = dispose_marks;
         self.bindings = bindings;
         self.binding_metadata = binding_metadata;
         self.cells = cells;
@@ -1723,66 +1665,7 @@ impl Vm {
         &mut self,
         code: &Bytecode,
     ) -> Result<(), RuntimeError> {
-        // Reused captures can also be local eval vars. Their declaration
-        // initializer must recreate a binding it deletes, in this same
-        // VariableEnvironment rather than on the realm's global object.
-        for (slot, _) in code.captures.iter().enumerate() {
-            let name = &code.bindings[slot].name;
-            if self
-                .dynamic_eval_bindings
-                .get(name)
-                .is_some_and(|binding| self.cells.get(&slot) == Some(&binding.cell))
-            {
-                self.eval_dynamic_slots.insert(slot, name.clone());
-            }
-        }
-        for &slot in &code.dynamic_eval_slots {
-            let binding = &code.bindings[slot as usize];
-            // A function with a parameter/variable environment object resolves
-            // eval vars through that environment. Aliasing its outer cells
-            // would redirect references resolved before the declaration and
-            // captures of unrelated callees. Only the object-free path needs
-            // static-cell aliases for subsequent name resolution.
-            let shadowed_cells: Vec<_> = code
-                .captures
-                .iter()
-                .enumerate()
-                .filter_map(|(captured_slot, _)| {
-                    (self.parameter_eval_env.is_none()
-                        && code.bindings[captured_slot].name == binding.name)
-                        .then(|| self.cells.get(&captured_slot).copied())
-                        .flatten()
-                })
-                .collect();
-            // compile_eval filters every existing VariableEnvironment name,
-            // including dynamic_eval_bindings, out of dynamic_eval_slots.
-            // Capturing the resulting code cannot execute JavaScript, so each
-            // slot still denotes a fresh declaration when it reaches here.
-            let cell = self.with_roots(|heap| heap.alloc_object(None))?;
-            if let Some(env) = self.parameter_eval_env {
-                // Closures made in this function's parameter list or
-                // body reach the variable through the environment.
-                self.stack.push(Value::Object(cell));
-                let recorded = self
-                    .with_roots(|heap| heap.set(env, binding.name.as_str(), Value::Object(cell)));
-                self.stack.pop();
-                recorded?;
-            }
-            self.dynamic_eval_bindings.insert(
-                binding.name.clone(),
-                DynamicEvalBinding {
-                    cell,
-                    shadowed_cells,
-                },
-            );
-            if let Err(error) = self.with_roots(|heap| heap.set(cell, "value", Value::Undefined)) {
-                self.dynamic_eval_bindings.remove(&binding.name);
-                return Err(error);
-            }
-            self.eval_dynamic_slots
-                .insert(slot as usize, binding.name.clone());
-        }
-        Ok(())
+        self.publish_function_eval_declarations(code)
     }
 
     /// EvalDeclarationInstantiation's global-variable branch. The eval
@@ -1792,13 +1675,23 @@ impl Vm {
         &mut self,
         code: &Bytecode,
     ) -> Result<(), RuntimeError> {
-        let slots = code.scopes.first().cloned().unwrap_or_default();
+        let result = self.prepare_eval_global_var_declarations_inner(code);
+        self.reconcile_scheduling_ownership();
+        result
+    }
+
+    fn prepare_eval_global_var_declarations_inner(
+        &mut self,
+        code: &Bytecode,
+    ) -> Result<(), RuntimeError> {
+        let slots = code.scopes.first().map(Vec::as_slice).unwrap_or_default();
         let global = self
             .global("globalThis")?
             .object_id()
             .expect("globalThis is an object");
+        let prepared = self.prepare_global_declaration_records(global, code, true)?;
 
-        for &slot in &slots {
+        for &slot in slots {
             let binding = &code.bindings[slot as usize];
             if binding.lexical {
                 continue;
@@ -1825,22 +1718,7 @@ impl Vm {
             }
         }
 
-        for &slot in &slots {
-            let binding = &code.bindings[slot as usize];
-            if binding.lexical {
-                continue;
-            }
-            let function = code.global_function_names.contains(&binding.name);
-            if !self.global_bindings.contains_key(&binding.name) {
-                if self.global_var_is_accessor(global, binding, function) {
-                    continue;
-                }
-                self.create_global_binding(global, binding, function, true)?;
-            }
-            self.script_global_slots
-                .insert(slot as usize, binding.name.clone());
-        }
-        Ok(())
+        self.publish_global_declaration_records(global, code, true, prepared)
     }
 
     /// Evaluates a new classic script in the current realm while another
@@ -1848,20 +1726,68 @@ impl Vm {
     /// path). It deliberately gets fresh script bindings and global `this`,
     /// but preserves the caller frame and the remaining resource budget.
     pub(super) fn execute_nested_script(&mut self, code: &Bytecode) -> Result<Value, RuntimeError> {
+        let result = self.execute_nested_script_inner(code);
+        self.reconcile_scheduling_ownership();
+        result
+    }
+
+    fn execute_nested_script_inner(&mut self, code: &Bytecode) -> Result<Value, RuntimeError> {
+        let mut prepared = self.prepare_frame_bindings(code, FrameBindingKind::Script)?;
         // Global construction can refuse an allocation. Resolve it before
         // displacing the caller's frame so an entry refusal cannot strand
         // that frame in the nested execution state.
         let global_this = self.global("globalThis")?;
+        let _caller_payload = self.charge_execution_payload(self.caller_execution_payload_bytes());
+        let _caller_control = self.charge_execution_control(
+            self.displaced_control_bytes(execution_payload::ControlTransfer::NestedScript),
+        );
         let base = self.stack.len();
-        self.stack.extend(self.bindings.iter().flatten().cloned());
+        self.stack.extend(
+            self.bindings
+                .iter()
+                .flatten()
+                .filter_map(Value::object_id)
+                .map(Value::Object),
+        );
         self.stack
             .extend(self.cells.values().copied().map(Value::Object));
-        self.stack.push(self.completion.clone());
-        self.stack.push(self.this.clone());
-        self.stack.extend(self.arguments.iter().cloned());
+        self.stack.push(
+            self.completion
+                .object_id()
+                .map_or(Value::Undefined, Value::Object),
+        );
+        self.stack.push(
+            self.this
+                .object_id()
+                .map_or(Value::Undefined, Value::Object),
+        );
+        self.stack.extend(
+            self.arguments
+                .iter()
+                .filter_map(Value::object_id)
+                .map(Value::Object),
+        );
         self.stack.extend(self.with_objects.iter().cloned());
-        let bindings = std::mem::replace(&mut self.bindings, vec![None; code.bindings.len()]);
-        let binding_metadata = std::mem::replace(&mut self.binding_metadata, code.bindings.clone());
+        self.stack.extend(
+            self.disposables
+                .iter()
+                .flat_map(DisposableResource::values)
+                .filter_map(Value::object_id)
+                .map(Value::Object),
+        );
+        self.stack.extend(
+            self.disposables
+                .iter()
+                .flat_map(DisposableResource::values)
+                .filter_map(Value::object_id)
+                .map(Value::Object),
+        );
+        let disposables = std::mem::take(&mut self.disposables);
+        let dispose_marks = std::mem::take(&mut self.dispose_marks);
+        let (frame_bindings, frame_metadata, _) = prepared.take_parts();
+        let bindings = std::mem::replace(&mut self.bindings, frame_bindings);
+        let binding_metadata = std::mem::replace(&mut self.binding_metadata, frame_metadata);
+        drop(prepared);
         let cells = std::mem::take(&mut self.cells);
         let completion = std::mem::replace(&mut self.completion, Value::Undefined);
         let completion_empty = std::mem::replace(&mut self.completion_empty, true);
@@ -1880,6 +1806,8 @@ impl Vm {
         let result = self
             .prepare_global_declarations(code)
             .and_then(|()| self.run(code));
+        self.disposables = disposables;
+        self.dispose_marks = dispose_marks;
         self.bindings = bindings;
         self.binding_metadata = binding_metadata;
         self.cells = cells;
@@ -1901,6 +1829,7 @@ impl Vm {
         result
     }
 
+    #[cfg(any(test, coverage))]
     pub(super) fn eval_visible_bindings(&self) -> Vec<(String, Binding, u32)> {
         let mut visible = std::collections::BTreeMap::new();
         for scope in &self.active_scope_slots {
@@ -1938,6 +1867,7 @@ impl Vm {
     /// visible cells. In particular, an inner function may capture `x` from
     /// an outer function while a sloppy direct eval still has to create its
     /// own `var x` in the inner VariableEnvironment.
+    #[cfg(any(test, coverage))]
     pub(super) fn eval_variable_environment_names(&self) -> Vec<String> {
         let mut names = std::collections::BTreeSet::new();
         if let Some(position) = self
@@ -2023,6 +1953,7 @@ impl Vm {
     /// Lexical names between a direct eval site and the active function's
     /// VariableEnvironment. Unlike captured outer bindings, these prevent a
     /// sloppy eval `var` declaration from being instantiated.
+    #[cfg(any(test, coverage))]
     pub(super) fn eval_lexical_conflicts(&self) -> Vec<String> {
         let variable_scope_position = self
             .active_scopes
@@ -2050,8 +1981,8 @@ impl Vm {
         let ordinary_function = self
             .callee
             .object_id()
-            .and_then(|callee| self.heap.closure(callee).ok().flatten())
-            .is_some_and(|(code, _, _, _)| !code.arrow);
+            .and_then(|callee| self.heap.closure_code(callee).ok().flatten())
+            .is_some_and(|code| !code.arrow);
         if variable_scope_position.is_none() && ordinary_function {
             conflicts.extend(self.variable_scope_lexicals.iter().cloned());
         }

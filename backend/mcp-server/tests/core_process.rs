@@ -37,6 +37,10 @@ mod compiler_failures;
 mod compiler_output;
 #[path = "core_process/compiler_round_trip.rs"]
 mod compiler_round_trip;
+#[path = "core_process/console.rs"]
+mod console;
+#[path = "core_process/long_running.rs"]
+mod long_running;
 
 #[derive(Debug, Clone, Default)]
 struct CompilerMcpClient;
@@ -203,6 +207,18 @@ impl LauncherManagedCore {
     }
 
     fn spawn_with_catalog(catalog: Option<CompilerCatalogBootstrap>) -> Self {
+        Self::spawn_with_profile(catalog, false)
+    }
+
+    fn spawn_with_profile(catalog: Option<CompilerCatalogBootstrap>, console: bool) -> Self {
+        Self::spawn_with_source_profile(catalog, console, false)
+    }
+
+    fn spawn_with_source_profile(
+        catalog: Option<CompilerCatalogBootstrap>,
+        console: bool,
+        emitted: bool,
+    ) -> Self {
         let rendezvous_socket = unique_socket_path("launcher-rendezvous");
         let control_socket = unique_socket_path("launcher-control");
         let compiler_socket = unique_socket_path("launcher-compiler");
@@ -223,6 +239,18 @@ impl LauncherManagedCore {
             None => CoreLaunchOptions::default()
                 .with_gatekeeper_socket(gatekeeper_socket.clone())
                 .with_core_closed_compiler_mcp_endpoint(compiler_socket.clone()),
+        };
+        let options = if console {
+            options.supervise_out_of_process_bluejs_with_page_dom()
+        } else {
+            options
+        };
+        let options = if emitted {
+            options
+                .supervise_out_of_process_bluejs_with_emitted_blue_ts_classic()
+                .supervise_out_of_process_bluejs_with_emitted_blue_ts_module()
+        } else {
+            options
         };
         let core = SpawnedCore::spawn_with_options(320.0, 200.0, &frame_dir, options)
             .expect("launcher must start a core with its fixed compiler profile");
@@ -261,7 +289,24 @@ impl LauncherManagedCore {
             return;
         };
         if let Ok(mut browser) = std::os::unix::net::UnixStream::connect(&self.rendezvous_socket) {
-            if blueice_ipc::client_handshake(&mut browser).is_ok() {
+            // A ticking page broadcasts frames that can arrive before the
+            // handshake reply, so wait for the `Hello` rather than expect it
+            // first.
+            let hello = blueice_ipc::write_client_message(
+                &mut browser,
+                &blueice_ipc::ClientMessage::Hello {
+                    protocol_version: blueice_ipc::PROTOCOL_VERSION,
+                },
+            )
+            .is_ok()
+                && std::iter::repeat_with(|| blueice_ipc::read_server_message(&mut browser))
+                    .find_map(|message| match message {
+                        Ok(blueice_ipc::ServerMessage::Hello { .. }) => Some(true),
+                        Ok(_) => None,
+                        Err(_) => Some(false),
+                    })
+                    .unwrap_or(false);
+            if hello {
                 let _ = blueice_ipc::write_client_message(
                     &mut browser,
                     &blueice_ipc::ClientMessage::Shutdown,

@@ -43,6 +43,16 @@ use std::path::Path;
 #[cfg(unix)]
 use std::time::Duration;
 
+/// What was fetched for a cleared page, handed to the page when it is applied.
+pub(crate) struct PageSubresources {
+    pub styles: crate::stylesheet::LinkedStyles,
+    pub images: crate::images::LinkedImages,
+    pub fonts: crate::fonts::FontCatalog,
+    pub scripts: crate::scripts_fetch::LinkedScripts,
+    pub modules: crate::scripts_fetch::LinkedModules,
+    pub review: Option<crate::page::NetworkReview>,
+}
+
 /// Proof that both gatekeeper stages cleared for `url` on `tab_id`.
 /// Unconstructable outside this module (see module docs) -- the exact
 /// field shape is otherwise not load-bearing; the type's *existence* as
@@ -53,12 +63,43 @@ pub(crate) struct GatekeeperClearance {
     tab_id: TabId,
     #[allow(dead_code)]
     url: String,
+    /// The page's `<link rel=stylesheet>` text, fetched after both stages
+    /// cleared, each connection reviewed first. Optional content: a sheet
+    /// that could not be loaded is simply absent.
+    linked_styles: crate::stylesheet::LinkedStyles,
+    /// The page's images, fetched and decoded the same way. Optional too.
+    linked_images: crate::images::LinkedImages,
+    /// The page's fonts (`@font-face`), fetched and decoded the same way.
+    linked_fonts: crate::fonts::FontCatalog,
+    /// The page's external scripts, fetched the same way.
+    linked_scripts: crate::scripts_fetch::LinkedScripts,
+    /// The page's module graph (module scripts, preloads, islands and what
+    /// they import), fetched the same way.
+    linked_modules: crate::scripts_fetch::LinkedModules,
+    /// What the page's own scripts' requests are reviewed with: the same URL
+    /// stage and extension block rules every navigation hop passes.
+    network_review: Option<crate::page::NetworkReview>,
+}
+
+impl GatekeeperClearance {
+    /// Hands over everything fetched for the page.
+    pub(crate) fn into_subresources(self) -> PageSubresources {
+        PageSubresources {
+            styles: self.linked_styles,
+            images: self.linked_images,
+            fonts: self.linked_fonts,
+            scripts: self.linked_scripts,
+            modules: self.linked_modules,
+            review: self.network_review,
+        }
+    }
 }
 
 /// One background gated-navigation's eventual result -- reported back
 /// to `run_session`'s poll loop over an `mpsc` channel, never applied
 /// to real `Page`/`TabManager` state on this (background) thread
 /// itself.
+#[allow(clippy::large_enum_variant)] // one value per navigation; boxing buys nothing
 pub(crate) enum NavOutcome {
     DownloadStarted {
         transfer_id: u64,
@@ -282,10 +323,87 @@ pub(crate) fn check_and_fetch_request(
             };
         }
 
+        // Stylesheets are subresources of a page that is already cleared:
+        // each connection, redirect hops included, passes the same URL
+        // review and extension block rules as a navigation hop would.
+        let review = |url: &str| {
+            !extension_navigation_rules_block_url(&navigation_rules, url)
+                && matches!(
+                    check_stage(
+                        gatekeeper_socket,
+                        &GatekeeperRequest::CheckUrl {
+                            url: url.to_string(),
+                        },
+                    ),
+                    StageOutcome::Cleared
+                )
+        };
+        let linked_styles = crate::linked_styles::fetch_linked_styles(
+            &fetched.body,
+            &fetched.final_url,
+            &review,
+            crate::linked_styles::DEFAULT_SHEET_LIMITS,
+        );
+        let linked_scripts = if crate::web_scripts_enabled() {
+            crate::scripts_fetch::fetch_linked_scripts(
+                &fetched.body,
+                &fetched.final_url,
+                &review,
+                crate::scripts_fetch::DEFAULT_SCRIPT_LIMITS,
+            )
+        } else {
+            Default::default()
+        };
+        let linked_modules = if crate::web_scripts_enabled() {
+            crate::scripts_fetch::fetch_linked_modules(
+                &fetched.body,
+                &linked_scripts,
+                &fetched.final_url,
+                &review,
+                crate::scripts_fetch::DEFAULT_MODULE_LIMITS,
+            )
+        } else {
+            Default::default()
+        };
+        let linked_images = crate::images::fetch_linked_images(
+            &fetched.body,
+            &linked_styles,
+            &fetched.final_url,
+            &review,
+            crate::images::DEFAULT_IMAGE_LIMITS,
+        );
+        let linked_fonts = crate::fonts::fetch_linked_fonts(
+            &fetched.body,
+            &linked_styles,
+            &fetched.final_url,
+            &review,
+            crate::fonts::DEFAULT_FONT_LIMITS,
+        );
         return NavOutcome::Cleared {
             clearance: GatekeeperClearance {
                 tab_id,
                 url: fetched.final_url.clone(),
+                linked_styles,
+                linked_images,
+                linked_fonts,
+                linked_scripts,
+                linked_modules,
+                network_review: crate::web_scripts_enabled().then(|| {
+                    let socket = gatekeeper_socket.to_path_buf();
+                    let rules = navigation_rules.clone();
+                    std::sync::Arc::new(move |url: &str| {
+                        !extension_navigation_rules_block_url(&rules, url)
+                            && matches!(
+                                check_stage(
+                                    &socket,
+                                    &GatekeeperRequest::CheckUrl {
+                                        url: url.to_string(),
+                                    },
+                                ),
+                                StageOutcome::Cleared
+                            )
+                    }) as crate::page::NetworkReview
+                }),
             },
             final_url: fetched.final_url,
             html: fetched.body,
@@ -365,6 +483,106 @@ mod tests {
                 assert!(html.contains("hi"));
             }
             _ => panic!("expected Cleared"),
+        }
+    }
+
+    /// `/` serves `page`, `/site.css` serves `css` as text/css, until the test ends.
+    fn serve_page_with_stylesheet(page: &'static str, css: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut buf = [0u8; 1024];
+                let read = stream.read(&mut buf).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..read]).to_string();
+                let (kind, body) = if request.starts_with("GET /site.css") {
+                    ("text/css", css)
+                } else {
+                    ("text/html", page)
+                };
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        format!("http://{addr}/")
+    }
+
+    #[test]
+    fn a_cleared_navigation_carries_the_pages_reviewed_linked_stylesheets() {
+        let gatekeeper = clearing_gatekeeper("linked-css");
+        let url = serve_page_with_stylesheet(
+            "<link rel=stylesheet href=/site.css><p>hi</p>",
+            "p{color:red}",
+        );
+        match check_and_fetch(TabId::from_u64(1), url, &gatekeeper) {
+            NavOutcome::Cleared { clearance, .. } => {
+                let sheets = clearance.into_subresources().styles;
+                assert_eq!(
+                    sheets.get("/site.css").map(String::as_str),
+                    Some("p{color:red}")
+                );
+            }
+            _ => panic!("expected Cleared"),
+        }
+    }
+
+    #[test]
+    fn a_linked_stylesheet_reaches_the_pixels_of_the_applied_page() {
+        let gatekeeper = clearing_gatekeeper("linked-css-pixels");
+        let url = serve_page_with_stylesheet(
+            "<link rel=stylesheet href=/site.css><div>hi</div>",
+            "div{background-color:#ff0000;height:40px}",
+        );
+        let NavOutcome::Cleared {
+            clearance,
+            final_url,
+            html,
+            ..
+        } = check_and_fetch(TabId::from_u64(1), url, &gatekeeper)
+        else {
+            panic!("expected Cleared");
+        };
+        let mut page = crate::Page::new(200.0, 100.0);
+        page.apply_fetched_translated(clearance, &final_url, &html, None);
+        let pixels = page.render_visible().pixels;
+        assert!(
+            pixels.chunks_exact(4).any(|p| p[..3] == [255, 0, 0]),
+            "the linked sheet's red background is painted"
+        );
+        let mut unstyled = crate::Page::new(200.0, 100.0);
+        unstyled.load_html_str(&html, None);
+        assert!(
+            !unstyled
+                .render_visible()
+                .pixels
+                .chunks_exact(4)
+                .any(|p| p[..3] == [255, 0, 0]),
+            "without the sheet there is no red"
+        );
+    }
+
+    #[test]
+    fn an_extension_block_rule_also_keeps_a_stylesheet_from_being_requested() {
+        let gatekeeper = clearing_gatekeeper("linked-css-blocked");
+        let url = serve_page_with_stylesheet(
+            "<link rel=stylesheet href=/site.css><p>hi</p>",
+            "p{color:red}",
+        );
+        let rules = HashSet::from([ExtensionNavigationBlockRule::ExactUrl(format!(
+            "{url}site.css"
+        ))])
+        .into();
+        match check_and_fetch_with_navigation_rules(TabId::from_u64(1), url, &gatekeeper, rules) {
+            NavOutcome::Cleared { clearance, .. } => {
+                assert!(clearance.into_subresources().styles.is_empty());
+            }
+            _ => panic!("the page itself is not blocked"),
         }
     }
 

@@ -21,6 +21,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 mod authorization;
+mod console;
+mod emitted_map;
 mod lifecycle;
 mod linked_execution;
 mod linked_pause;
@@ -31,6 +33,7 @@ mod resource_accounting;
 mod scope_values;
 mod span_contracts;
 mod stack_scopes;
+mod system_loader;
 mod transport;
 
 fn unique_socket_path(label: &str) -> PathBuf {
@@ -361,9 +364,17 @@ struct RecordingChild {
     documents: Vec<PageHostDocument>,
     closes: Vec<(u64, u64)>,
     child_stats_reply: Option<PageHostReply>,
+    console_reply: Option<PageHostReply>,
+    console_requests: Vec<(u64, u64)>,
 }
 
 impl PageHostClient for RecordingChild {
+    fn drain_console(&mut self, tab_id: u64, generation: u64) -> io::Result<PageHostReply> {
+        self.console_requests.push((tab_id, generation));
+        self.console_reply
+            .take()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "console unavailable"))
+    }
     fn synchronize_document(&mut self, document: PageHostDocument) -> io::Result<PageHostReply> {
         let reply = PageHostReply::Synchronized {
             tab_id: document.tab_id,
@@ -396,6 +407,7 @@ impl PageHostClient for RecordingChild {
             heap_bytes: 128,
             static_metadata_bytes: 32,
             deferred_payload_bytes: 64,
+            scheduling_payload_bytes: 0,
         }))
     }
 

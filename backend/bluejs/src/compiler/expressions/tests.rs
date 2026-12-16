@@ -7,6 +7,7 @@ use super::*;
 fn bare_compiler() -> Compiler {
     let limits = CompileLimits::default();
     Compiler {
+        prune_guards: Vec::new(),
         bytecode: Bytecode::empty(),
         names: vec![HashMap::new()],
         private_scopes: Vec::new(),
@@ -18,6 +19,10 @@ fn bare_compiler() -> Compiler {
         max_metadata_entries: limits.max_metadata_entries,
         max_list_items: limits.max_list_items,
         function: false,
+        async_dispose_helper: false,
+        diagnostic_ast_ids: None,
+        diagnostic_owner: None,
+        current_root_statement_index: None,
         local_scope: 0,
         with_depth: 0,
         with_scope_depths: Vec::new(),

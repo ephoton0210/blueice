@@ -4,6 +4,10 @@
 
 use super::*;
 
+#[cfg(any(test, coverage))]
+#[path = "../../tests/fixtures/finalization_cleanup_index.rs"]
+mod finalization_cleanup_index_contracts;
+
 static NEXT_HEAP: AtomicU64 = AtomicU64::new(1);
 
 #[cfg(any(test, coverage))]
@@ -17,7 +21,7 @@ impl Heap {
     /// the heap limit: the allocator's fast path relies on that invariant.
     /// Allocation may collect normally before reporting exhaustion.
     pub(crate) fn allow_only(&mut self, extra: usize) -> usize {
-        let limit = self.managed_bytes + extra;
+        let limit = self.managed_bytes.get() + extra;
         self.config.max_heap_bytes = limit;
         self.next_major_bytes = limit;
         self.first_failed_allocation = None;
@@ -60,18 +64,23 @@ impl Heap {
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| HeapError::IdExhausted)?;
         Ok(Self {
+            pending_finalization: finalization_storage::FinalizationIndex::default(),
             identity,
             next_object: 1,
             next_root: 1,
             config,
-            objects: HashMap::new(),
-            closure_metadata: HashMap::new(),
+            objects: Default::default(),
+            closure_metadata: Default::default(),
             nursery: Vec::new(),
-            remembered: HashSet::new(),
-            roots: HashMap::new(),
-            scoped_roots: Vec::new(),
-            scoped_owned_edges: Vec::new(),
-            managed_bytes: 0,
+            remembered: Default::default(),
+            roots: RootTable::default(),
+            realm_pins: realm_roots::RealmPins::default(),
+            scoped_trace: None,
+            collector: CollectorWorkspace::default(),
+            host_code_cache: None,
+            collection_error: None,
+            collection_deferred: false,
+            managed_bytes: ManagedBytes::default(),
             next_major_bytes: config.major_threshold_bytes,
             #[cfg(any(test, coverage))]
             first_failed_allocation: None,
@@ -198,7 +207,8 @@ impl Heap {
             .expect("Map was protected across collection");
         entries.set(key.clone(), value.clone());
         *entry_bytes = *entry_bytes - old_bytes + new_bytes;
-        self.managed_bytes = self.managed_bytes - old_bytes + new_bytes;
+        self.managed_bytes
+            .set(self.managed_bytes.get() - old_bytes + new_bytes);
         self.write_barrier(object, key.object_id());
         self.write_barrier(object, value.object_id());
         Ok(())
@@ -217,7 +227,7 @@ impl Heap {
         };
         let bytes = map_entry_bytes(&stored_key, &stored_value);
         entry.bytes -= bytes;
-        self.managed_bytes -= bytes;
+        self.managed_bytes.sub(bytes);
         Ok(true)
     }
 
@@ -254,7 +264,7 @@ impl Heap {
             .expect("Set was protected across collection");
         if entries.set(key.clone(), Value::Undefined).is_none() {
             *entry_bytes += bytes;
-            self.managed_bytes += bytes;
+            self.managed_bytes.add(bytes);
         }
         self.write_barrier(object, key.object_id());
         Ok(())
@@ -273,7 +283,7 @@ impl Heap {
         };
         let bytes = map_entry_bytes(&stored_key, &stored_value);
         entry.bytes -= bytes;
-        self.managed_bytes -= bytes;
+        self.managed_bytes.sub(bytes);
         Ok(true)
     }
 
@@ -348,34 +358,89 @@ impl Heap {
         if let Some(WeakCollectionKey::Object(token)) = &unregister_token {
             self.object(*token)?;
         }
-        let bytes = finalization_cell_bytes(&target, &holdings, &unregister_token);
-        let protected: Vec<_> = std::iter::once(registry)
-            .chain(match &target {
-                WeakCollectionKey::Object(target) => Some(*target),
-                WeakCollectionKey::Symbol(_) => None,
-            })
-            .chain(holdings.object_id())
-            .chain(match &unregister_token {
-                Some(WeakCollectionKey::Object(token)) => Some(*token),
-                _ => None,
-            })
-            .collect();
-        self.ensure_room(bytes, &protected)?;
+        let payload_bytes = finalization_cell_payload_bytes(&target, &holdings, &unregister_token);
+        let mut protected = [registry; 4];
+        let mut protected_len = 1;
+        for id in match &target {
+            WeakCollectionKey::Object(target) => Some(*target),
+            WeakCollectionKey::Symbol(_) => None,
+        }
+        .into_iter()
+        .chain(holdings.object_id())
+        .chain(match &unregister_token {
+            Some(WeakCollectionKey::Object(token)) => Some(*token),
+            _ => None,
+        }) {
+            protected[protected_len] = id;
+            protected_len += 1;
+        }
+        let ObjectKind::FinalizationRegistry { cells, .. } = &self.object(registry)?.kind else {
+            return Err(HeapError::InvalidInternalSlot(registry));
+        };
+        let old_backing = cells
+            .capacity()
+            .saturating_mul(size_of::<FinalizationCell>());
+        let requested = (cells.len() == cells.capacity()).then(|| {
+            cells
+                .len()
+                .saturating_add(1)
+                .max(cells.capacity().saturating_mul(2))
+                .max(4)
+        });
+        // During growth the complete candidate coexists with the old backing.
+        let forecast = requested
+            .unwrap_or(0)
+            .saturating_mul(size_of::<FinalizationCell>())
+            .saturating_add(payload_bytes);
+        self.ensure_room(forecast, &protected[..protected_len])?;
+        let mut replacement = if let Some(capacity) = requested {
+            let mut values = Vec::<FinalizationCell>::new();
+            values
+                .try_reserve_exact(capacity)
+                .map_err(|_| HeapError::HeapLimitExceeded {
+                    limit: self.config.max_heap_bytes,
+                })?;
+            let actual = values
+                .capacity()
+                .saturating_mul(size_of::<FinalizationCell>())
+                .saturating_add(payload_bytes);
+            if actual > forecast {
+                self.ensure_room(actual, &protected[..protected_len])?;
+            }
+            Some(values)
+        } else {
+            None
+        };
         self.write_barrier(registry, holdings.object_id());
         let object = self
             .objects
             .get_mut(&registry)
             .expect("FinalizationRegistry is protected across collection");
         let ObjectKind::FinalizationRegistry { cells, .. } = &mut object.kind else {
-            return Err(HeapError::InvalidInternalSlot(registry));
+            unreachable!("registry kind is stable across heap-only preparation");
         };
+        let backing_growth = if let Some(mut replacement) = replacement.take() {
+            let actual = replacement
+                .capacity()
+                .saturating_mul(size_of::<FinalizationCell>());
+            replacement.append(cells);
+            *cells = replacement;
+            actual - old_backing
+        } else {
+            0
+        };
+        assert!(
+            cells.len() < cells.capacity(),
+            "cell slot admitted before publication"
+        );
         cells.push(FinalizationCell {
             target: Some(target),
             holdings,
             unregister_token,
         });
-        object.bytes += bytes;
-        self.managed_bytes += bytes;
+        let added = backing_growth.saturating_add(payload_bytes);
+        object.bytes += added;
+        self.managed_bytes.add(added);
         Ok(())
     }
 
@@ -394,13 +459,13 @@ impl Heap {
             let ObjectKind::FinalizationRegistry { cells, .. } = &mut object.kind else {
                 return Err(HeapError::InvalidInternalSlot(registry));
             };
+            let old_backing = cells.capacity() * size_of::<FinalizationCell>();
             let mut released: usize = 0;
             let previous_len = cells.len();
             cells.retain(|cell| {
                 let remove = cell.unregister_token.as_ref() == Some(&unregister_token);
                 if remove {
                     released = released
-                        .saturating_add(size_of::<FinalizationCell>())
                         .saturating_add(cell.target.as_ref().map_or(0, weak_collection_key_bytes))
                         .saturating_add(cell.holdings.payload_bytes())
                         .saturating_add(
@@ -411,18 +476,105 @@ impl Heap {
                 }
                 !remove
             });
+            if cells.is_empty() {
+                *cells = Vec::new();
+            }
+            released = released
+                .saturating_add(old_backing - cells.capacity() * size_of::<FinalizationCell>());
             object.bytes -= released;
+            if let Some(index) = cells.iter().position(|cell| cell.target.is_none()) {
+                self.pending_finalization.insert(registry, index);
+            } else {
+                self.pending_finalization.remove(&registry);
+            }
+            self.pending_finalization.release_empty();
             (cells.len() != previous_len, released)
         };
-        self.managed_bytes -= released;
+        self.managed_bytes.sub(released);
         Ok(removed)
     }
 
-    /// Transfers cells whose weak target was cleared by collection to the VM
-    /// job queue. The callback and holdings stay strongly reachable through
-    /// the returned job until the host invokes the callback.
-    pub(crate) fn take_finalization_registry_cleanup_jobs(&mut self) -> Vec<(Value, Value)> {
-        let mut jobs = Vec::new();
+    /// Borrow ready identities without allocating a delivery snapshot.
+    pub(crate) fn pending_finalization_registries(
+        &self,
+    ) -> impl ExactSizeIterator<Item = ObjectId> + '_ {
+        self.pending_finalization.keys().copied()
+    }
+
+    /// Borrow the next cleared cell while its registry keeps the callback and
+    /// holdings owned. Entry preparation must not consume pending cleanup.
+    pub(crate) fn peek_finalization_registry_cleanup_cell(
+        &self,
+        registry: ObjectId,
+    ) -> Result<Option<(&Value, &Value)>, HeapError> {
+        let ObjectKind::FinalizationRegistry {
+            cleanup_callback,
+            cells,
+        } = &self.object(registry)?.kind
+        else {
+            return Err(HeapError::InvalidInternalSlot(registry));
+        };
+        let Some(&index) = self.pending_finalization.get(&registry) else {
+            return Ok(None);
+        };
+        let cell = cells
+            .get(index)
+            .ok_or(HeapError::InvalidInternalSlot(registry))?;
+        Ok(Some((cleanup_callback, &cell.holdings)))
+    }
+
+    /// Commit one prepared cleanup attempt. The callback and holdings move to
+    /// the caller's admitted argument/root owners before JavaScript can run.
+    pub(crate) fn take_finalization_registry_cleanup_cell(
+        &mut self,
+        registry: ObjectId,
+    ) -> Result<Option<(Value, Value)>, HeapError> {
+        let object = self
+            .objects
+            .get_mut(&registry)
+            .ok_or(HeapError::InvalidObject(registry))?;
+        let ObjectKind::FinalizationRegistry {
+            cleanup_callback,
+            cells,
+        } = &mut object.kind
+        else {
+            return Err(HeapError::InvalidInternalSlot(registry));
+        };
+        let Some(index) = self.pending_finalization.get(&registry).copied() else {
+            return Ok(None);
+        };
+        let old_backing = cells.capacity() * size_of::<FinalizationCell>();
+        let cell = cells.swap_remove(index);
+        if let Some(next) = cells[index..].iter().position(|cell| cell.target.is_none()) {
+            self.pending_finalization.insert(registry, index + next);
+        } else {
+            self.pending_finalization.remove(&registry);
+        }
+        self.pending_finalization.release_empty();
+        if cells.is_empty() {
+            *cells = Vec::new();
+        }
+        let released = cell
+            .holdings
+            .payload_bytes()
+            .saturating_add(old_backing - cells.capacity() * size_of::<FinalizationCell>())
+            .saturating_add(
+                cell.unregister_token
+                    .as_ref()
+                    .map_or(0, weak_collection_key_bytes),
+            );
+        object.bytes -= released;
+        self.managed_bytes.sub(released);
+        Ok(Some((cleanup_callback.clone(), cell.holdings)))
+    }
+
+    /// Transfer cleared cells in their existing order, directly into the
+    /// standalone VM queue. The visitor must not run JavaScript or collect.
+    pub(crate) fn drain_finalization_registry_cleanup_jobs<E>(
+        &mut self,
+        mut visit: impl FnMut(Value, Value) -> Result<(), (E, Value)>,
+    ) -> Result<(), E> {
+        let mut failure = None;
         let mut released: usize = 0;
         for object in self.objects.values_mut() {
             let ObjectKind::FinalizationRegistry {
@@ -432,33 +584,43 @@ impl Heap {
             else {
                 continue;
             };
+            let old_backing = cells.capacity() * size_of::<FinalizationCell>();
             let mut registry_released: usize = 0;
-            let mut live = Vec::with_capacity(cells.len());
-            for cell in std::mem::take(cells) {
-                if cell.target.is_none() {
-                    // `target` is cleared by GC, so only its key identity is
-                    // needed here; the entry still carries the holdings and
-                    // unregister token payload that were charged at register.
-                    registry_released =
-                        registry_released.saturating_add(size_of::<FinalizationCell>());
-                    registry_released =
-                        registry_released.saturating_add(cell.holdings.payload_bytes());
-                    registry_released = registry_released.saturating_add(
-                        cell.unregister_token
-                            .as_ref()
-                            .map_or(0, weak_collection_key_bytes),
-                    );
-                    jobs.push((cleanup_callback.clone(), cell.holdings));
-                } else {
-                    live.push(cell);
+            cells.retain_mut(|cell| {
+                if cell.target.is_some() || failure.is_some() {
+                    return true;
                 }
+                let payload = cell.holdings.payload_bytes().saturating_add(
+                    cell.unregister_token
+                        .as_ref()
+                        .map_or(0, weak_collection_key_bytes),
+                );
+                if let Err((error, holdings)) = visit(
+                    cleanup_callback.clone(),
+                    std::mem::replace(&mut cell.holdings, Value::Undefined),
+                ) {
+                    cell.holdings = holdings;
+                    failure = Some(error);
+                    return true;
+                }
+                registry_released = registry_released.saturating_add(payload);
+                false
+            });
+            if cells.is_empty() {
+                *cells = Vec::new();
             }
-            *cells = live;
+            registry_released = registry_released
+                .saturating_add(old_backing - cells.capacity() * size_of::<FinalizationCell>());
             object.bytes -= registry_released;
             released = released.saturating_add(registry_released);
         }
-        self.managed_bytes -= released;
-        jobs
+        self.managed_bytes.sub(released);
+        if let Some(error) = failure {
+            Err(error)
+        } else {
+            self.pending_finalization.clear();
+            Ok(())
+        }
     }
 
     pub(crate) fn weak_ref_target(&self, object: ObjectId) -> Result<Option<Value>, HeapError> {
@@ -528,7 +690,8 @@ impl Heap {
             .expect("WeakCollection is protected across collection");
         entries.insert(key, value);
         *entry_bytes = *entry_bytes - old_bytes + new_bytes;
-        self.managed_bytes = self.managed_bytes - old_bytes + new_bytes;
+        self.managed_bytes
+            .set(self.managed_bytes.get() - old_bytes + new_bytes);
         self.remembered.insert(object);
         Ok(())
     }
@@ -557,7 +720,7 @@ impl Heap {
             object.bytes -= released;
             (true, released)
         };
-        self.managed_bytes -= released;
+        self.managed_bytes.sub(released);
         Ok(deleted)
     }
 
@@ -594,7 +757,7 @@ impl Heap {
             .expect("private owner is protected across collection");
         object.private = Some(Box::default());
         object.bytes += PRIVATE_DATA_BYTES;
-        self.managed_bytes += PRIVATE_DATA_BYTES;
+        self.managed_bytes.add(PRIVATE_DATA_BYTES);
         Ok(())
     }
 
@@ -685,7 +848,8 @@ impl Heap {
             .elements
             .insert(name, element);
         object.bytes = object.bytes - old_bytes + new_bytes;
-        self.managed_bytes = self.managed_bytes - old_bytes + new_bytes;
+        self.managed_bytes
+            .set(self.managed_bytes.get() - old_bytes + new_bytes);
         for reference in references {
             self.write_barrier(owner, Some(reference));
         }
@@ -720,7 +884,7 @@ impl Heap {
             .brands
             .insert(owner);
         receiver_object.bytes += bytes;
-        self.managed_bytes += bytes;
+        self.managed_bytes.add(bytes);
         self.write_barrier(receiver, Some(owner));
         Ok(())
     }
@@ -803,7 +967,8 @@ impl Heap {
             .slots
             .insert(key, value.clone());
         receiver_object.bytes = receiver_object.bytes - old_bytes + new_bytes;
-        self.managed_bytes = self.managed_bytes - old_bytes + new_bytes;
+        self.managed_bytes
+            .set(self.managed_bytes.get() - old_bytes + new_bytes);
         self.write_barrier(receiver, Some(owner));
         self.write_barrier(receiver, value.object_id());
         Ok(())
@@ -820,7 +985,9 @@ impl Heap {
         for (_, cell) in &exports {
             self.object(*cell)?;
         }
-        exports.sort_by(|(left, _), (right, _)| left.as_code_units().cmp(right.as_code_units()));
+        exports.sort_unstable_by(|(left, _), (right, _)| {
+            left.as_code_units().cmp(right.as_code_units())
+        });
         let namespace = self.alloc(ObjectKind::ModuleNamespace { exports }, None)?;
         self.define_own_property(
             namespace,
@@ -859,12 +1026,20 @@ impl Heap {
         for (_, cell) in &exports {
             self.object(*cell)?;
         }
-        exports.sort_by(|(left, _), (right, _)| left.as_code_units().cmp(right.as_code_units()));
-        let additional = exports
-            .iter()
-            .map(|(name, _)| name.byte_len() + size_of::<(JsString, ObjectId)>())
-            .sum();
-        self.ensure_room(additional, &[namespace])?;
+        let old_bytes = match &self.object(namespace)?.kind {
+            ObjectKind::ModuleNamespace { exports: existing } if existing.is_empty() => {
+                namespace_export_bytes(existing)
+            }
+            _ => return Err(HeapError::InvalidObject(namespace)),
+        };
+        exports.sort_unstable_by(|(left, _), (right, _)| {
+            left.as_code_units().cmp(right.as_code_units())
+        });
+        let new_bytes = namespace_export_bytes(&exports);
+        self.ensure_room_protected(
+            new_bytes.saturating_sub(old_bytes),
+            ProtectedRoots::Namespace(namespace, &exports),
+        )?;
         for (_, cell) in &exports {
             self.write_barrier(namespace, Some(*cell));
         }
@@ -875,11 +1050,10 @@ impl Heap {
         let ObjectKind::ModuleNamespace { exports: existing } = &mut object.kind else {
             return Err(HeapError::InvalidObject(namespace));
         };
-        if !existing.is_empty() {
-            return Err(HeapError::InvalidObject(namespace));
-        }
         *existing = exports;
-        self.managed_bytes += additional;
+        object.bytes = object.bytes - old_bytes + new_bytes;
+        self.managed_bytes
+            .set(self.managed_bytes.get() - old_bytes + new_bytes);
         Ok(())
     }
 

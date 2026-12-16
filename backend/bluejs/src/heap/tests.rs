@@ -166,7 +166,7 @@ fn closure_metadata_validates_its_receiver_and_is_reclaimed_with_a_young_closure
     let ordinary = heap.alloc_object(None).unwrap();
     let closure = heap
         .alloc_closure(
-            Rc::new(Bytecode::empty()),
+            SharedBytecode::new(Bytecode::empty()),
             Vec::new(),
             Value::Undefined,
             prototype,
@@ -211,7 +211,7 @@ fn closure_metadata_rejects_foreign_handles_without_losing_its_fields() {
     let foreign = other.alloc_object(None).unwrap();
     let closure = heap
         .alloc_closure(
-            Rc::new(Bytecode::empty()),
+            SharedBytecode::new(Bytecode::empty()),
             Vec::new(),
             Value::Undefined,
             prototype,
@@ -285,7 +285,7 @@ fn closure_metadata_updates_leave_no_partial_state_at_the_heap_limit() {
         let home = heap.alloc_object(None).unwrap();
         let closure = heap
             .alloc_closure(
-                Rc::new(Bytecode::empty()),
+                SharedBytecode::new(Bytecode::empty()),
                 Vec::new(),
                 Value::Undefined,
                 prototype,
@@ -703,7 +703,7 @@ fn young_closure_metadata_survives_old_owner_and_ephemeron_edges() {
     let prototype = heap.alloc_object(None).unwrap();
     let closure = heap
         .alloc_closure(
-            Rc::new(Bytecode::empty()),
+            SharedBytecode::new(Bytecode::empty()),
             Vec::new(),
             Value::Undefined,
             prototype,
@@ -726,7 +726,7 @@ fn young_closure_metadata_survives_old_owner_and_ephemeron_edges() {
     let key_root = heap.root(key).unwrap();
     let ephemeron_closure = heap
         .alloc_closure(
-            Rc::new(Bytecode::empty()),
+            SharedBytecode::new(Bytecode::empty()),
             Vec::new(),
             Value::Undefined,
             prototype,
@@ -995,18 +995,35 @@ fn suspended_generator_references_keep_every_saved_object_visible_to_gc() {
     let saved = heap.alloc_object(None).unwrap();
     let delegate = heap.alloc_object(None).unwrap();
     let with_object = heap.alloc_object(None).unwrap();
+    let resource_receiver = heap.alloc_object(None).unwrap();
+    let resource_argument = heap.alloc_object(None).unwrap();
+    let resource_method = heap.alloc_object(None).unwrap();
     let state = GeneratorState::Suspended {
-        code: Rc::new(Bytecode::empty()),
+        disposables: vec![DisposableResource {
+            receiver: Value::Object(resource_receiver),
+            argument: Some(Value::Object(resource_argument)),
+            method: Some(Value::Object(resource_method)),
+            hint: DisposeHint::Sync,
+            sync_fallback: false,
+        }],
+        dispose_marks: vec![0],
+        code: SharedBytecode::new(Bytecode::empty()),
         pc: 0,
         stack: vec![Value::Object(stack)],
         bindings: vec![Some(Value::Object(binding))],
-        cells: vec![(0, cell)],
+        cells: [(0, cell)].into_iter().collect(),
         this: Value::Object(this),
         args: vec![Value::Object(argument)],
         completion: Value::Object(completion),
         completion_empty: true,
         active_scopes: Vec::new(),
-        dynamic_bindings: vec![("dynamic".into(), dynamic, Vec::new())],
+        dynamic_bindings: HashMap::from([(
+            "dynamic".into(),
+            DynamicEvalBinding {
+                cell: dynamic,
+                shadowed_cells: Vec::new(),
+            },
+        )]),
         iterators: vec![Value::Object(iterator)],
         handlers: Vec::new(),
         pending_completions: vec![GeneratorPendingCompletion::Throw(Value::Object(pending))],
@@ -1038,10 +1055,30 @@ fn suspended_generator_references_keep_every_saved_object_visible_to_gc() {
         saved,
         delegate,
         with_object,
+        resource_receiver,
+        resource_argument,
+        resource_method,
     ] {
         assert!(references.contains(&object));
     }
     assert!(heap.contains(prototype));
+    let mut state = state;
+    let before = state.managed_bytes();
+    let GeneratorState::Suspended {
+        disposables,
+        dispose_marks,
+        ..
+    } = &mut state
+    else {
+        unreachable!()
+    };
+    let resources_capacity = disposables.capacity();
+    let marks_capacity = dispose_marks.capacity();
+    disposables.reserve(7);
+    dispose_marks.reserve(7);
+    let delta = (disposables.capacity() - resources_capacity) * size_of::<DisposableResource>()
+        + (dispose_marks.capacity() - marks_capacity) * size_of::<usize>();
+    assert_eq!(state.managed_bytes() - before, delta);
 }
 
 #[test]
@@ -1053,7 +1090,7 @@ fn start_and_completed_generator_states_expose_their_gc_edges() {
     let argument = heap.alloc_object(None).unwrap();
     let home = heap.alloc_object(None).unwrap();
     let state = GeneratorState::Start {
-        code: Rc::new(Bytecode::empty()),
+        code: SharedBytecode::new(Bytecode::empty()),
         captures: vec![capture],
         callee: Value::Object(callee),
         receiver: Value::Object(receiver),
@@ -1081,7 +1118,7 @@ fn restoring_generator_state_updates_its_managed_byte_charge() {
     heap.set_generator_state(
         generator,
         GeneratorState::Start {
-            code: Rc::new(Bytecode::empty()),
+            code: SharedBytecode::new(Bytecode::empty()),
             captures: vec![saved],
             callee: Value::Undefined,
             receiver: Value::Undefined,
@@ -1099,6 +1136,205 @@ fn restoring_generator_state_updates_its_managed_byte_charge() {
 }
 
 #[test]
+fn generator_entry_storage_counts_reserved_vector_capacity() {
+    for part in 0..3 {
+        let mut state = GeneratorState::Start {
+            code: SharedBytecode::new(Bytecode::empty()),
+            captures: Vec::new(),
+            callee: Value::Undefined,
+            receiver: Value::Undefined,
+            args: Vec::new(),
+            home: None,
+            with_objects: Vec::new(),
+        };
+        let before = state.managed_bytes();
+        let GeneratorState::Start {
+            captures,
+            args,
+            with_objects,
+            ..
+        } = &mut state
+        else {
+            unreachable!()
+        };
+        let bytes = match part {
+            0 => {
+                args.reserve(9);
+                args.capacity() * size_of::<Value>()
+            }
+            1 => {
+                captures.reserve(9);
+                captures.capacity() * size_of::<ObjectId>()
+            }
+            _ => {
+                with_objects.reserve(9);
+                with_objects.capacity() * size_of::<Value>()
+            }
+        };
+        assert_eq!(state.managed_bytes() - before, bytes, "part={part}");
+    }
+}
+
+#[test]
+fn generator_entry_storage_counts_all_suspended_container_capacity() {
+    fn grow_map<K: Eq + std::hash::Hash, V, S: std::hash::BuildHasher>(
+        values: &mut HashMap<K, V, S>,
+    ) -> usize {
+        let old = values.capacity();
+        values.reserve(9);
+        (values.capacity() - old) * size_of::<(K, V)>()
+    }
+    fn grow<T>(values: &mut Vec<T>) -> usize {
+        let old = values.capacity();
+        values.reserve(9);
+        (values.capacity() - old) * size_of::<T>()
+    }
+    for part in 0..13 {
+        let mut state = GeneratorState::Suspended {
+            code: SharedBytecode::new(Bytecode::empty()),
+            pc: 0,
+            stack: Vec::new(),
+            bindings: Vec::new(),
+            cells: Default::default(),
+            this: Value::Undefined,
+            args: Vec::new(),
+            completion: Value::Undefined,
+            completion_empty: true,
+            active_scopes: Vec::new(),
+            iterators: Vec::new(),
+            handlers: Vec::new(),
+            pending_completions: Vec::new(),
+            completion_saves: Vec::new(),
+            async_delegate: None,
+            delegate: None,
+            dynamic_bindings: HashMap::new(),
+            home: None,
+            callee: Value::Undefined,
+            with_objects: Vec::new(),
+            disposables: Vec::new(),
+            dispose_marks: Vec::new(),
+        };
+        let before = state.managed_bytes();
+        let GeneratorState::Suspended {
+            stack,
+            bindings,
+            cells,
+            args,
+            active_scopes,
+            iterators,
+            handlers,
+            pending_completions,
+            completion_saves,
+            dynamic_bindings,
+            with_objects,
+            disposables,
+            dispose_marks,
+            ..
+        } = &mut state
+        else {
+            unreachable!()
+        };
+        let delta = match part {
+            0 => grow(stack),
+            1 => grow(bindings),
+            2 => grow_map(cells),
+            3 => grow(args),
+            4 => grow(active_scopes),
+            5 => grow(iterators),
+            6 => grow(handlers),
+            7 => grow(pending_completions),
+            8 => grow(completion_saves),
+            9 => grow_map(dynamic_bindings),
+            10 => grow(with_objects),
+            11 => grow(disposables),
+            _ => grow(dispose_marks),
+        };
+        assert_eq!(state.managed_bytes() - before, delta, "part={part}");
+    }
+}
+
+#[test]
+fn async_generator_request_origin_capacity_is_charged_and_refusal_is_atomic() {
+    let config = HeapConfig {
+        max_heap_bytes: 4096,
+        major_threshold_bytes: 1024,
+        nursery_capacity: 16,
+    };
+    let mut heap = Heap::new(config).unwrap();
+    let prototype = heap.alloc_object(None).unwrap();
+    let generator = heap
+        .alloc_generator(GeneratorState::Done, prototype)
+        .unwrap();
+    heap.enable_async_generator(generator).unwrap();
+    let root = heap.root(generator).unwrap();
+    let target = heap.alloc_object(None).unwrap();
+    let mut control = heap.async_generator_control(generator).unwrap().unwrap();
+    let mut filename = String::with_capacity(1024);
+    filename.push_str("memory:///request.js");
+    let origin = crate::diagnostics::ThrowOrigin {
+        source: Some(crate::diagnostics::DiagnosticSourceLocation {
+            filename,
+            line: 7,
+            column: 3,
+        }),
+        ..Default::default()
+    };
+    let base = control.managed_bytes();
+    control
+        .push_request(AsyncGeneratorRequest {
+            value_storage: None,
+            scheduling: HeapReactionLease::unowned(),
+            id: 0,
+            completion: AsyncGeneratorCompletion::Throw(Value::Undefined),
+            target,
+            origin: crate::heap::AsyncGeneratorOrigin::unowned(origin),
+        })
+        .unwrap();
+    assert_eq!(
+        control.managed_bytes() - base,
+        size_of::<AsyncGeneratorRequest>() + AsyncGeneratorOrigin::allocation_bytes() + 1024
+    );
+    heap.set_async_generator_control(generator, control)
+        .unwrap();
+    let before = heap.stats().managed_bytes;
+    let mut replacement = heap.async_generator_control(generator).unwrap().unwrap();
+    let mut filename = String::with_capacity(8192);
+    filename.push_str("memory:///replacement.js");
+    replacement.requests.front_mut().unwrap().origin =
+        AsyncGeneratorOrigin::unowned(crate::diagnostics::ThrowOrigin {
+            source: Some(crate::diagnostics::DiagnosticSourceLocation {
+                filename,
+                line: 9,
+                column: 1,
+            }),
+            ..Default::default()
+        });
+    assert_eq!(
+        heap.set_async_generator_control(generator, replacement),
+        Err(HeapError::HeapLimitExceeded { limit: 4096 })
+    );
+    assert_eq!(heap.stats().managed_bytes, before);
+    let retained = heap.async_generator_control(generator).unwrap().unwrap();
+    assert_eq!(
+        retained
+            .requests
+            .front()
+            .unwrap()
+            .origin
+            .source
+            .as_ref()
+            .unwrap()
+            .line,
+        7
+    );
+    assert!(heap.contains(target));
+    heap.unroot(root).unwrap();
+    heap.collect_major();
+    assert!(!heap.contains(generator));
+    assert!(!heap.contains(target));
+}
+
+#[test]
 fn async_generator_queue_keeps_request_targets_and_values_alive() {
     let mut heap = Heap::default();
     let prototype = heap.alloc_object(None).unwrap();
@@ -1111,11 +1347,18 @@ fn async_generator_queue_keeps_request_targets_and_values_alive() {
     let value = heap.alloc_object(None).unwrap();
 
     let mut control = heap.async_generator_control(generator).unwrap().unwrap();
-    control.requests.push_back(AsyncGeneratorRequest {
-        id: 0,
-        completion: AsyncGeneratorCompletion::Next(Value::Object(value)),
-        target,
-    });
+    control
+        .push_request(AsyncGeneratorRequest {
+            value_storage: None,
+            scheduling: HeapReactionLease::unowned(),
+            id: 0,
+            completion: AsyncGeneratorCompletion::Next(Value::Object(value)),
+            target,
+            origin: crate::heap::AsyncGeneratorOrigin::unowned(
+                crate::diagnostics::ThrowOrigin::default(),
+            ),
+        })
+        .unwrap();
     control.next_request_id = 1;
     control.status = AsyncGeneratorStatus::Awaiting;
     heap.set_async_generator_control(generator, control)
@@ -1181,17 +1424,23 @@ fn restoring_generator_state_respects_the_heap_limit() {
     })
     .unwrap();
     let prototype = heap.alloc_object(None).unwrap();
+    // A `Done` generator already charges its whole state record, which pushes
+    // the heap past its major threshold: keep every object rooted so the
+    // collection that triggers cannot reclaim the fixture.
+    let _prototype_root = heap.root(prototype).unwrap();
     let generator = heap
         .alloc_generator(GeneratorState::Done, prototype)
         .unwrap();
+    let _generator_root = heap.root(generator).unwrap();
     let saved = heap.alloc_object(None).unwrap();
+    let _saved_root = heap.root(saved).unwrap();
     let baseline = heap.stats().managed_bytes;
 
     assert_eq!(
         heap.set_generator_state(
             generator,
             GeneratorState::Start {
-                code: Rc::new(Bytecode::empty()),
+                code: SharedBytecode::new(Bytecode::empty()),
                 captures: vec![saved; 1_024],
                 callee: Value::Undefined,
                 receiver: Value::Undefined,
@@ -1218,20 +1467,32 @@ fn replacing_async_generator_queue_respects_the_heap_limit() {
     })
     .unwrap();
     let prototype = heap.alloc_object(None).unwrap();
+    // See `restoring_generator_state_respects_the_heap_limit`: root the
+    // fixture so the threshold collection cannot reclaim it.
+    let _prototype_root = heap.root(prototype).unwrap();
     let generator = heap
         .alloc_generator(GeneratorState::Done, prototype)
         .unwrap();
+    let _generator_root = heap.root(generator).unwrap();
     heap.enable_async_generator(generator).unwrap();
     let target = heap.alloc_object(None).unwrap();
+    let _target_root = heap.root(target).unwrap();
     let baseline = heap.stats().managed_bytes;
 
     let mut control = heap.async_generator_control(generator).unwrap().unwrap();
     for id in 0..1_024 {
-        control.requests.push_back(AsyncGeneratorRequest {
-            id,
-            completion: AsyncGeneratorCompletion::Next(Value::Undefined),
-            target,
-        });
+        control
+            .push_request(AsyncGeneratorRequest {
+                value_storage: None,
+                scheduling: HeapReactionLease::unowned(),
+                id,
+                completion: AsyncGeneratorCompletion::Next(Value::Undefined),
+                target,
+                origin: crate::heap::AsyncGeneratorOrigin::unowned(
+                    crate::diagnostics::ThrowOrigin::default(),
+                ),
+            })
+            .unwrap();
     }
     assert_eq!(
         heap.set_async_generator_control(generator, control),
@@ -1431,12 +1692,12 @@ fn collection_clear_releases_entry_bytes_and_keeps_positions_valid_for_iterators
     let mut heap = Heap::default();
     let map = heap.alloc_map(None).unwrap();
     let root = heap.root(map).unwrap();
-    let empty_bytes = heap.managed_bytes;
+    let empty_bytes = heap.managed_bytes.get();
     heap.map_set(map, Value::Number(1.0), Value::Number(2.0))
         .unwrap();
     heap.map_set(map, Value::Number(3.0), Value::Number(4.0))
         .unwrap();
-    assert!(heap.managed_bytes > empty_bytes);
+    assert!(heap.managed_bytes.get() > empty_bytes);
 
     heap.map_delete(map, &Value::Number(1.0)).unwrap();
     assert!(matches!(
@@ -1454,7 +1715,8 @@ fn collection_clear_releases_entry_bytes_and_keeps_positions_valid_for_iterators
 
     heap.collection_clear(map).unwrap();
     assert_eq!(
-        heap.managed_bytes, empty_bytes,
+        heap.managed_bytes.get(),
+        empty_bytes,
         "every entry's bytes are released"
     );
     assert_eq!(heap.map_size(map), Ok(0));
@@ -2569,7 +2831,7 @@ fn function_and_boxed_slot_readers_distinguish_valid_and_ordinary_objects() {
 
     let closure = heap
         .alloc_closure(
-            Rc::new(Bytecode::empty()),
+            SharedBytecode::new(Bytecode::empty()),
             Vec::new(),
             Value::Undefined,
             prototype,
@@ -2902,16 +3164,23 @@ fn completion_records_retain_object_references_and_charge_owned_payloads() {
     .into_iter()
     .enumerate()
     {
-        queue.requests.push_back(AsyncGeneratorRequest {
-            id: id as u64,
-            completion,
-            target: second,
-        });
+        queue
+            .push_request(AsyncGeneratorRequest {
+                value_storage: None,
+                scheduling: HeapReactionLease::unowned(),
+                id: id as u64,
+                completion,
+                target: second,
+                origin: crate::heap::AsyncGeneratorOrigin::unowned(
+                    crate::diagnostics::ThrowOrigin::default(),
+                ),
+            })
+            .unwrap();
     }
     assert_eq!(queue.references(), [second, first].repeat(6));
     assert_eq!(
         queue.managed_bytes(),
-        6 * size_of::<AsyncGeneratorRequest>()
+        6 * (size_of::<AsyncGeneratorRequest>() + AsyncGeneratorOrigin::allocation_bytes())
     );
 }
 
@@ -3990,4 +4259,71 @@ fn numeric_index_keys_reject_ill_formed_utf16_and_noncanonical_spellings() {
     assert_eq!(binary_data::scientific_to_fixed("1.0e2147483647"), None);
     assert_eq!(binary_data::f64_to_f16_bits(1.0006), 0x3c01);
     assert_eq!(binary_data::f64_to_f16_bits(1.5 * 2f64.powi(-24)), 0x0002);
+}
+
+#[test]
+fn a_deferred_heap_refuses_to_collect_before_it_changes_anything() {
+    // A nursery of 4: the fifth allocation would normally run a minor collection.
+    let mut heap = Heap::new(HeapConfig {
+        nursery_capacity: 4,
+        major_threshold_bytes: usize::MAX,
+        max_heap_bytes: usize::MAX,
+    })
+    .unwrap();
+    let kept: Vec<ObjectId> = (0..4).map(|_| heap.alloc_object(None).unwrap()).collect();
+    heap.set_collection_deferred(true);
+    let before = heap.stats();
+    assert_eq!(heap.alloc_object(None), Err(HeapError::CollectionDeferred));
+    let after = heap.stats();
+    assert_eq!(
+        after.minor_collections, before.minor_collections,
+        "nothing was collected"
+    );
+    assert_eq!(
+        after.nursery_objects, before.nursery_objects,
+        "and nothing was allocated"
+    );
+    for id in &kept {
+        assert!(
+            heap.is_extensible(*id).is_ok(),
+            "every earlier object is still there"
+        );
+    }
+    // Once allowed again the same allocation collects and succeeds.
+    heap.set_collection_deferred(false);
+    assert!(heap.alloc_object(None).is_ok());
+}
+
+#[test]
+fn a_deferred_heap_still_allocates_and_sets_when_nothing_needs_collecting() {
+    let mut heap = Heap::default();
+    heap.set_collection_deferred(true);
+    let object = heap.alloc_object(None).unwrap();
+    heap.set(object, "k", Value::Number(1.0)).unwrap();
+    assert_eq!(heap.get(object, "k"), Ok(Value::Number(1.0)));
+    assert_eq!(heap.stats().minor_collections, 0);
+}
+
+#[test]
+fn a_deferred_heap_refuses_a_major_collection_the_byte_budget_asks_for() {
+    let mut heap = Heap::new(HeapConfig {
+        nursery_capacity: usize::MAX,
+        major_threshold_bytes: 2048,
+        max_heap_bytes: usize::MAX,
+    })
+    .unwrap();
+    let object = heap.alloc_object(None).unwrap();
+    heap.set_collection_deferred(true);
+    let big = Value::String("x".repeat(4096).into());
+    let majors = heap.stats().major_collections;
+    assert_eq!(
+        heap.set(object, "big", big),
+        Err(HeapError::CollectionDeferred)
+    );
+    assert_eq!(heap.stats().major_collections, majors);
+    assert_eq!(
+        heap.get(object, "big"),
+        Ok(Value::Undefined),
+        "the failed set left no property"
+    );
 }

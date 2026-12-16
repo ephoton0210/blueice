@@ -14,7 +14,9 @@ use crate::JsString;
 use num_bigint::BigInt;
 use std::sync::Arc;
 
+mod mentions;
 mod retained_payload;
+pub(crate) use mentions::{function_mentions, Mentions};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Program {
@@ -96,6 +98,8 @@ impl ModuleType {
     /// Source Text Module keeps its plain resolved path; every synthetic
     /// module gets a distinct key, so one resource imported under two types
     /// (or a module importing itself as text) yields two module records.
+    /// Retained as a fixture helper; runtime producers use admitted buffers.
+    #[cfg(any(test, coverage))]
     pub(crate) fn module_key(self, resolved_path: &str) -> String {
         match self.key_suffix() {
             None => resolved_path.to_string(),
@@ -103,8 +107,8 @@ impl ModuleType {
         }
     }
 
-    /// Splits a registry key made by [`Self::module_key`] back into the
-    /// resource path the host knows it by and its module type.
+    /// Splits a type-qualified registry key into the resource path the host
+    /// knows it by and its module type.
     pub(crate) fn split_module_key(key: &str) -> (&str, ModuleType) {
         for module_type in [ModuleType::Json, ModuleType::Text, ModuleType::Bytes] {
             let suffix = module_type
@@ -253,6 +257,20 @@ pub struct SourceText {
 }
 
 impl SourceText {
+    pub(crate) fn allocation(&self) -> Option<&Arc<str>> {
+        self.text.as_ref()
+    }
+
+    pub(crate) fn same_source_range(&self, other: &Self) -> bool {
+        self.start == other.start
+            && self.end == other.end
+            && match (&self.text, &other.text) {
+                (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+
     /// The range `start..end` (byte offsets on character boundaries) of
     /// `text`. Offsets larger than `u32::MAX` have no representable range:
     /// they yield the default, textless value before checking text boundaries.

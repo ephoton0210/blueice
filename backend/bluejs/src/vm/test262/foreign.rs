@@ -2,11 +2,40 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use super::super::realm_reentrancy::register_active;
+use super::super::host_scheduling::SharedSchedulingCharge;
+use super::super::property_definition_storage::{
+    definition_bytes, retain_definition_storage, PropertyDefinitionInput,
+};
+use super::super::realm_call_storage::{RealmCallInput, RealmCallRoots};
+use super::super::realm_reentrancy::{prepare_active_registration, ActiveRegistration};
+use super::super::transport_buffer_storage::{BufferSnapshot, TransportVector};
 use super::*;
 use crate::heap::TypedArrayKind;
 
 impl Vm {
+    pub(in super::super) fn test262_realm_handle(
+        &self,
+        realm_id: ObjectId,
+    ) -> Result<realm_cells::RealmHandle, RuntimeError> {
+        self.test262_realms
+            .get(&realm_id)
+            .map(|realm| realm.vm.clone())
+            .ok_or_else(|| {
+                RuntimeError::TypeError("foreign Test262 realm is no longer available".into())
+            })
+    }
+
+    fn test262_realm_native(
+        &self,
+        realm_id: ObjectId,
+        target: ObjectId,
+    ) -> Result<Option<NativeFunction>, RuntimeError> {
+        self.test262_realm_handle(realm_id)?
+            .read(self.object_prototype.heap, |vm| {
+                vm.heap.native_function(target).map_err(Into::into)
+            })
+    }
+
     pub(in super::super) fn test262_foreign_reference(
         &self,
         wrapper: ObjectId,
@@ -34,13 +63,12 @@ impl Vm {
         let Some((realm_id, target, _, _)) = self.test262_foreign_reference(wrapper) else {
             return Ok(false);
         };
-        let realm = self
-            .test262_realms
-            .get_mut(&realm_id)
-            .expect("foreign realm remains live");
-        realm.vm.remaining_instructions = realm.vm.config.instruction_budget;
-        let intrinsic = realm.vm.global(intrinsic)?.object_id();
-        Ok(intrinsic == Some(target))
+        self.test262_realm_handle(realm_id)?
+            .edit(self.object_prototype.heap, |vm| {
+                vm.remaining_instructions = vm.config.instruction_budget;
+                let intrinsic = vm.global(intrinsic)?.object_id();
+                Ok(intrinsic == Some(target))
+            })
     }
 
     /// Return a facade's child-VM builtin tag without invoking it. Internal
@@ -54,15 +82,7 @@ impl Vm {
         let Some((realm_id, target, _, _)) = self.test262_foreign_reference(wrapper) else {
             return Ok(None);
         };
-        self.test262_realms
-            .get(&realm_id)
-            .ok_or_else(|| {
-                RuntimeError::TypeError("foreign Test262 realm is no longer available".into())
-            })?
-            .vm
-            .heap
-            .native_function(target)
-            .map_err(Into::into)
+        self.test262_realm_native(realm_id, target)
     }
 
     pub(in super::super) fn test262_foreign_regexp_data(
@@ -72,15 +92,14 @@ impl Vm {
         let Some((realm_id, target, _, _)) = self.test262_foreign_reference(wrapper) else {
             return Ok(None);
         };
-        let realm = self.test262_realms.get(&realm_id).ok_or_else(|| {
-            RuntimeError::TypeError("foreign Test262 realm is no longer available".into())
-        })?;
-        Ok(realm
-            .vm
-            .heap
-            .regexp(target)
-            .expect("the membrane owns a root for its live foreign target")
-            .map(|regexp| (regexp.source.clone(), regexp.flags.clone())))
+        self.test262_realm_handle(realm_id)?
+            .edit(self.object_prototype.heap, |vm| {
+                Ok(vm
+                    .heap
+                    .regexp(target)
+                    .expect("the membrane owns a root for its live foreign target")
+                    .map(|regexp| (regexp.source.clone(), regexp.flags.clone())))
+            })
     }
 
     /// The [[DateValue]] of a Date that lives in another Test262 Realm, or
@@ -92,10 +111,10 @@ impl Vm {
         let Some((realm_id, target, _, _)) = self.test262_foreign_reference(wrapper) else {
             return Ok(None);
         };
-        let realm = self.test262_realms.get(&realm_id).ok_or_else(|| {
-            RuntimeError::TypeError("foreign Test262 realm is no longer available".into())
-        })?;
-        Ok(realm.vm.heap.date_value(target).ok())
+        self.test262_realm_handle(realm_id)?
+            .edit(self.object_prototype.heap, |vm| {
+                Ok(vm.heap.date_value(target).ok())
+            })
     }
 
     pub(in super::super) fn test262_foreign_boxed_primitive(
@@ -105,10 +124,10 @@ impl Vm {
         let Some((realm_id, target, _, _)) = self.test262_foreign_reference(wrapper) else {
             return Ok(None);
         };
-        let realm = self.test262_realms.get(&realm_id).ok_or_else(|| {
-            RuntimeError::TypeError("foreign Test262 realm is no longer available".into())
-        })?;
-        realm.vm.heap.boxed_primitive(target).map_err(Into::into)
+        self.test262_realm_handle(realm_id)?
+            .edit(self.object_prototype.heap, |vm| {
+                vm.heap.boxed_primitive(target).map_err(Into::into)
+            })
     }
 
     pub(in super::super) fn test262_import_foreign_value(
@@ -133,14 +152,12 @@ impl Vm {
         {
             return Ok(Value::Object(*wrapper));
         }
-        let (callable, constructible, proxy_parts, target_root) = {
-            let realm = self.test262_realms.get_mut(&realm_id).ok_or_else(|| {
-                RuntimeError::TypeError("foreign Test262 realm is no longer available".into())
-            })?;
+        let child = self.test262_realm_handle(realm_id)?;
+        let caller = self.object_prototype.heap;
+        let (callable, constructible, proxy_parts, target_root) = child.edit(caller, |vm| {
             let value = Value::Object(target);
-            let callable = realm.vm.is_callable(&value)?;
-            let constructible = realm
-                .vm
+            let callable = vm.is_callable(&value)?;
+            let constructible = vm
                 .is_constructor(&value)
                 .expect("the preceding callability check validated this live child-heap value");
             // A live foreign Proxy needs a local exotic facade, rather than
@@ -151,10 +168,10 @@ impl Vm {
             // in the child Realm, leaking that Realm through those objects.
             // A revoked proxy remains an ordinary foreign facade: observing
             // it immediately throws and there are no live slots to mirror.
-            let proxy_parts = realm.vm.heap.proxy(target).ok().flatten();
-            let root = realm.vm.heap.root(target)?;
-            (callable, constructible, proxy_parts, root)
-        };
+            let proxy_parts = vm.heap.proxy(target).ok().flatten();
+            let root = vm.heap.root(target)?;
+            Ok((callable, constructible, proxy_parts, root))
+        })?;
         let prototype = self.object_prototype;
         let wrapper = match (|| {
             if let Some((target, handler)) = proxy_parts {
@@ -175,34 +192,57 @@ impl Vm {
         })() {
             Ok(wrapper) => wrapper,
             Err(error) => {
-                self.test262_realms
-                    .get_mut(&realm_id)
-                    .expect("foreign realm remains live")
-                    .vm
-                    .heap
-                    .unroot(target_root)
-                    .expect("this failed membrane construction still owns its target root");
+                child.edit(caller, |vm| {
+                    vm.heap
+                        .unroot(target_root)
+                        .expect("this failed membrane construction still owns its target root");
+                    Ok(())
+                })?;
                 return Err(error);
             }
         };
         let wrapper_root = match self.heap.root(wrapper) {
             Ok(root) => root,
             Err(error) => {
-                self.test262_realms
-                    .get_mut(&realm_id)
-                    .expect("foreign realm remains live")
-                    .vm
-                    .heap
-                    .unroot(target_root)
-                    .expect("this failed membrane construction still owns its target root");
+                child.edit(caller, |vm| {
+                    vm.heap
+                        .unroot(target_root)
+                        .expect("this failed membrane construction still owns its target root");
+                    Ok(())
+                })?;
                 return Err(error.into());
             }
         };
-        self.test262_realms
+        let prepared = (|| {
+            let wrappers = self
+                .test262_realms
+                .get_mut(&realm_id)
+                .expect("foreign realm remains live")
+                .wrappers
+                .prepare_insert(self.host_scheduling.as_ref())?;
+            let values = self
+                .test262_foreign_values
+                .prepare_insert(self.host_scheduling.as_ref())?;
+            Ok::<_, RuntimeError>((wrappers, values))
+        })();
+        let (wrappers, values) = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.release_root(wrapper_root);
+                child.edit(caller, |vm| {
+                    vm.release_root(target_root);
+                    Ok(())
+                })?;
+                return Err(error);
+            }
+        };
+        let realm = self
+            .test262_realms
             .get_mut(&realm_id)
-            .expect("foreign realm remains live")
-            .wrappers
-            .insert(target, wrapper);
+            .expect("foreign realm remains live");
+        realm.wrappers.commit(wrappers);
+        self.test262_foreign_values.commit(values);
+        realm.wrappers.insert(target, wrapper);
         self.test262_foreign_values.insert(
             wrapper,
             Test262ForeignValue {
@@ -246,14 +286,8 @@ impl Vm {
         if override_prototype.is_some() {
             return Ok(override_prototype);
         }
-        let prototype = {
-            let realm = self
-                .test262_realms
-                .get_mut(&realm_id)
-                .expect("foreign realm remains live");
-            realm.vm.remaining_instructions = realm.vm.config.instruction_budget;
-            realm.vm.object_get_prototype(target)?
-        };
+        let prototype =
+            self.test262_with_foreign_vm(realm_id, |vm| vm.object_get_prototype(target))?;
         prototype
             .map(|prototype| self.test262_import_foreign_value(realm_id, Value::Object(prototype)))
             .transpose()
@@ -268,13 +302,11 @@ impl Vm {
         realm_id: ObjectId,
         intrinsic: &str,
     ) -> Result<ObjectId, RuntimeError> {
-        let prototype = {
-            let realm = self
-                .test262_realms
-                .get_mut(&realm_id)
-                .expect("foreign realm remains live");
-            realm.vm.intrinsic_prototype(intrinsic)?
-        };
+        let prototype = self
+            .test262_realm_handle(realm_id)?
+            .edit(self.object_prototype.heap, |vm| {
+                vm.intrinsic_prototype(intrinsic)
+            })?;
         // Callers name a standard intrinsic. Its cached constructor identity
         // survives replacement of the corresponding global property, and its
         // own prototype property is a non-writable, non-configurable object.
@@ -293,6 +325,19 @@ impl Vm {
             .get_mut(&wrapper)
             .expect("foreign result has a membrane record")
             .prototype_override = Some(prototype);
+    }
+
+    /// An owned primitive crosses without allocating another backing buffer.
+    fn test262_export_foreign_value_owned(
+        &mut self,
+        realm_id: ObjectId,
+        value: Value,
+    ) -> Result<Value, RuntimeError> {
+        if value.object_id().is_some() {
+            self.test262_export_foreign_value(realm_id, &value)
+        } else {
+            Ok(value)
+        }
     }
 
     pub(in super::super) fn test262_export_foreign_value(
@@ -349,9 +394,10 @@ impl Vm {
         realm_id: ObjectId,
     ) -> Result<Option<Value>, RuntimeError> {
         let Some(source_record) = self
-            .test262_realms
-            .get(&source_realm_id)
-            .and_then(|realm| realm.vm.shadow_realm_record(target))
+            .test262_realm_handle(source_realm_id)?
+            .read(self.object_prototype.heap, |vm| {
+                Ok(vm.shadow_realm_record(target))
+            })?
         else {
             return Ok(None);
         };
@@ -365,16 +411,44 @@ impl Vm {
         {
             return Ok(Some(Value::Object(existing)));
         }
-        let destination = self
+        // Intrinsic setup can allocate and collect. Prepare only after it has
+        // finished, while the unpublished instance has an explicit root.
+        let child = self.test262_realm_handle(realm_id)?;
+        let caller = self.object_prototype.heap;
+        let (instance, root) = child.edit(caller, |vm| {
+            let default = vm.shadow_realm_prototype()?;
+            let instance = vm.with_roots(|heap| heap.alloc_object(Some(default)))?;
+            let root = vm.heap.root(instance)?;
+            Ok((instance, root))
+        })?;
+        let prepared = self
             .test262_realms
             .get_mut(&realm_id)
-            .expect("foreign realm remains live");
-        let default = destination.vm.shadow_realm_prototype()?;
-        let instance = destination
-            .vm
-            .with_roots(|heap| heap.alloc_object(Some(default)))?;
-        destination.vm.adopt_shadow_realm(instance, source_record);
-        destination.shadow_realm_reexports.insert(target, instance);
+            .expect("foreign realm remains live")
+            .shadow_realm_reexports
+            .prepare_insert(self.host_scheduling.as_ref());
+        let prepared = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                child.edit(caller, |vm| {
+                    vm.release_root(root);
+                    Ok(())
+                })?;
+                return Err(error);
+            }
+        };
+        child.edit(caller, |vm| {
+            let adopted = vm.adopt_shadow_realm(instance, source_record);
+            vm.release_root(root);
+            adopted
+        })?;
+        let cache = &mut self
+            .test262_realms
+            .get_mut(&realm_id)
+            .expect("foreign realm remains live")
+            .shadow_realm_reexports;
+        cache.commit(prepared);
+        cache.insert(target, instance);
         Ok(Some(Value::Object(instance)))
     }
 
@@ -404,109 +478,47 @@ impl Vm {
         {
             return Ok(Value::Object(*target));
         }
-        let array_values = if self.heap.is_array(source)? {
-            self.array_like_values(&value)?
-                .iter()
-                .map(|value| self.test262_export_foreign_value(realm_id, value))
-                .collect::<Result<Vec<_>, _>>()
-                .map(Some)?
+        if self.heap.is_array(source)? {
+            self.with_array_like_values(&value, |vm, mut values| {
+                for slot in &mut values.values {
+                    let item = std::mem::replace(slot, Value::Undefined);
+                    *slot = vm.test262_export_foreign_value_owned(realm_id, item)?;
+                }
+                vm.test262_transport_prepared_value(realm_id, Value::Object(source), Some(values))
+            })
+        } else {
+            self.test262_transport_prepared_value(realm_id, value, None)
+        }
+    }
+
+    fn test262_transport_prepared_value(
+        &mut self,
+        realm_id: ObjectId,
+        value: Value,
+        array_values: Option<argument_list_storage::ArgumentValues>,
+    ) -> Result<Value, RuntimeError> {
+        let source = value.object_id().expect("transport input is an object");
+        let owner = self.transport_realm_owner(realm_id)?;
+        let typed_array_values = if self.heap.is_typed_array(source)? {
+            Some(TransportVector::typed_values(
+                self,
+                source,
+                owner.as_ref(),
+                "TypedArray source is detached or out of bounds",
+            )?)
         } else {
             None
         };
-        let typed_array_values =
-            if self
-                .heap
-                .is_typed_array(source)
-                .expect("the source was validated before the array snapshot")
-            {
-                let (buffer, _, length, kind) = self.heap.typed_array_info(source).expect(
-                    "validated transport metadata is read without JavaScript or collection",
-                );
-                if self
-                    .heap
-                    .buffer_is_detached(buffer)
-                    .expect("validated transport metadata is read without JavaScript or collection")
-                    || self.heap.typed_array_is_out_of_bounds(source).expect(
-                        "validated transport metadata is read without JavaScript or collection",
-                    )
-                {
-                    return Err(RuntimeError::TypeError(
-                        "TypedArray source is detached or out of bounds".into(),
-                    ));
-                }
-                let values = (0..length)
-                    .map(|index| {
-                        // This snapshot runs no JavaScript and does not collect.
-                        // The validated buffer cannot shrink between these reads;
-                        // a shared backing may only grow on another agent.
-                        self.heap
-                            .typed_array_index_value(source, index)
-                            .expect("the validated TypedArray remains live during its snapshot")
-                            .expect("each snapshot index is below the validated array length")
-                    })
-                    .collect::<Vec<_>>();
-                Some((kind, values))
-            } else {
-                None
-            };
-        // A child heap cannot retain a parent ArrayBuffer object identity.
-        // Allocate an equivalent child buffer and remember the pair so
-        // direct indexed writes and host detachment remain observable in
-        // both realms. Shared buffers may retain their Arc backing directly;
-        // ordinary buffers use a synchronized byte mirror.
-        let buffer_transport =
-            if self
-                .heap
-                .is_buffer(source)
-                .expect("the source kind cannot change during membrane transport")
-            {
-                let shared = self.heap.buffer_is_shared(source).expect(
-                    "validated transport metadata is read without JavaScript or collection",
-                );
-                let detached = self.heap.buffer_is_detached(source).expect(
-                    "validated transport metadata is read without JavaScript or collection",
-                );
-                let byte_length = self.heap.buffer_byte_length(source).expect(
-                    "validated transport metadata is read without JavaScript or collection",
-                );
-                let maximum = self.heap.buffer_max_byte_length(source).expect(
-                    "validated transport metadata is read without JavaScript or collection",
-                );
-                let flexible = self.heap.buffer_resizable(source).expect(
-                    "validated transport metadata is read without JavaScript or collection",
-                ) || self.heap.buffer_growable(source).expect(
-                    "validated transport metadata is read without JavaScript or collection",
-                );
-                let bytes = (!shared && !detached).then(|| {
-                    self.heap.array_buffer_copy(source, 0, byte_length).expect(
-                        "the snapshot copies the validated live buffer within its current length",
-                    )
-                });
-                let backing = shared.then(|| {
-                    self.heap
-                        .shared_buffer_backing(source)
-                        .expect("the validated shared buffer retains its backing")
-                });
-                Some((
-                    shared,
-                    detached,
-                    byte_length,
-                    maximum,
-                    flexible,
-                    bytes,
-                    backing,
-                ))
-            } else {
-                None
-            };
+        // Shared buffers retain their backing; ordinary buffers own one
+        // admitted byte snapshot until the destination has consumed it.
+        let buffer_transport = if self.heap.is_buffer(source)? {
+            Some(BufferSnapshot::capture(self, source, owner.as_ref())?)
+        } else {
+            None
+        };
         let ordinary_buffer = buffer_transport
             .as_ref()
-            .is_some_and(|(shared, ..)| !shared);
-        let immutable_buffer = ordinary_buffer
-            && self
-                .heap
-                .buffer_is_immutable(source)
-                .expect("validated transport metadata is read without JavaScript or collection");
+            .is_some_and(BufferSnapshot::is_ordinary);
         // Only opaque ordinary objects receive write-back support. Arrays,
         // TypedArrays, and buffers have purpose-built transport snapshots or
         // backing-store mirrors, whose indexed state must not be mistaken for
@@ -528,6 +540,7 @@ impl Vm {
         let constructible = self
             .is_constructor(&Value::Object(source))
             .expect("the transport source was validated without running JavaScript");
+        let child = self.test262_realm_handle(realm_id)?;
         let home_heap = self.object_prototype.heap;
         let source_root = self.heap.root(source)?;
         // A second, independent root for the same `source` object, held by
@@ -545,109 +558,98 @@ impl Vm {
                 self.release_root(source_root);
                 RuntimeError::from(error)
             })?;
-        let result = (|| {
+        let result = child.edit(self.object_prototype.heap, |vm| {
+            let target = if let Some(snapshot) = buffer_transport {
+                snapshot.into_buffer(vm)?
+            } else if let Some(values) = array_values {
+                values
+                    .into_array(vm)?
+                    .object_id()
+                    .expect("array construction returns an object")
+            } else if let Some((kind, values)) = typed_array_values {
+                let constructor = vm.global(kind.name())?;
+                let arguments = argument_list_storage::ArgumentValues::single(
+                    vm,
+                    Value::Number(values.len() as f64),
+                    owner.as_ref(),
+                )?;
+                let target = arguments
+                    .call_native(vm, constructor, Value::Undefined, true)?
+                    .object_id()
+                    .expect("TypedArray construction returns an object");
+                for (index, value) in values.iter().enumerate() {
+                    vm.heap
+                        .typed_array_set_index(target, index, value)
+                        .expect("the intrinsic snapshot has the source kind and length");
+                }
+                values.validate_owner()?;
+                target
+            } else {
+                let prototype = vm.object_prototype;
+                vm.with_roots(|heap| heap.alloc_object(Some(prototype)))?
+            };
+            let target_root = vm.heap.root(target)?;
+            let wrapper_root = if property_forwarding {
+                Some(vm.heap.root(target).map_err(|error| {
+                    vm.release_root(target_root);
+                    RuntimeError::from(error)
+                })?)
+            } else {
+                None
+            };
+            // All guest constructors and heap allocation have finished. Admit
+            // every table in both heaps before publishing either root pair.
+            let prepared = (|| {
+                let realm = self
+                    .test262_realms
+                    .get_mut(&realm_id)
+                    .expect("foreign realm remains live");
+                let sources = realm
+                    .imported_sources
+                    .prepare_insert(self.host_scheduling.as_ref())?;
+                let values = realm
+                    .imported_values
+                    .prepare_insert(self.host_scheduling.as_ref())?;
+                let mirrors = if ordinary_buffer {
+                    Some(
+                        self.test262_foreign_buffer_mirrors
+                            .prepare_insert(self.host_scheduling.as_ref())?,
+                    )
+                } else {
+                    None
+                };
+                let reverse = if property_forwarding {
+                    Some(
+                        vm.test262_reverse_values
+                            .prepare_insert(vm.host_scheduling.as_ref())?,
+                    )
+                } else {
+                    None
+                };
+                Ok::<_, RuntimeError>((sources, values, mirrors, reverse))
+            })();
+            let (sources, values, mirrors, reverse) = match prepared {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    vm.release_root(target_root);
+                    if let Some(root) = wrapper_root {
+                        vm.release_root(root);
+                    }
+                    return Err(error);
+                }
+            };
             let realm = self
                 .test262_realms
                 .get_mut(&realm_id)
                 .expect("foreign realm remains live");
-            let target = if let Some((
-                shared,
-                detached,
-                byte_length,
-                maximum,
-                flexible,
-                bytes,
-                backing,
-            )) = &buffer_transport
-            {
-                let prototype = if *shared {
-                    realm.vm.buffer_prototype("SharedArrayBuffer")?
-                } else {
-                    realm.vm.buffer_prototype("ArrayBuffer")?
-                };
-                let buffer = if let Some(backing) = backing.clone() {
-                    realm.vm.with_roots(|heap| {
-                        heap.alloc_shared_array_buffer_backing(
-                            backing,
-                            flexible.then_some(*maximum),
-                            Some(prototype),
-                        )
-                    })?
-                } else if immutable_buffer {
-                    // An immutable buffer stays immutable in the child realm;
-                    // its bytes are supplied once, at allocation.
-                    let bytes = bytes.clone().unwrap_or_default();
-                    realm.vm.with_roots(|heap| {
-                        heap.alloc_immutable_array_buffer(bytes, Some(prototype))
-                    })?
-                } else if *flexible {
-                    realm.vm.with_roots(|heap| {
-                        heap.alloc_resizable_array_buffer(*byte_length, *maximum, Some(prototype))
-                    })?
-                } else {
-                    realm
-                        .vm
-                        .with_roots(|heap| heap.alloc_array_buffer(*byte_length, Some(prototype)))?
-                };
-                if *detached {
-                    realm
-                        .vm
-                        .heap
-                        .detach_array_buffer(buffer)
-                        .expect("the fresh ordinary snapshot has not been exposed to JavaScript");
-                } else if let (Some(bytes), false) = (bytes, immutable_buffer) {
-                    realm
-                        .vm
-                        .heap
-                        .array_buffer_write(buffer, 0, bytes)
-                        .expect("the fresh writable snapshot has exactly the copied byte length");
-                }
-                buffer
-            } else if let Some(values) = array_values {
-                realm
-                    .vm
-                    .array_from(values)?
-                    .object_id()
-                    .expect("array construction returns an object")
-            } else if let Some((kind, values)) = typed_array_values {
-                let constructor = realm.vm.global(kind.name())?;
-                let target = realm
-                    .vm
-                    .call_native(
-                        constructor,
-                        Value::Undefined,
-                        vec![Value::Number(values.len() as f64)],
-                        true,
-                    )?
-                    .object_id()
-                    .expect("TypedArray construction returns an object");
-                for (index, value) in values.iter().enumerate() {
-                    realm
-                            .vm
-                            .heap.typed_array_set_index(target, index, value).expect("the original intrinsic allocated the exact snapshot kind and length from a primitive length");
-                }
-                target
-            } else {
-                let prototype = realm.vm.object_prototype;
-                realm
-                    .vm
-                    .with_roots(|heap| heap.alloc_object(Some(prototype)))?
-            };
-            let target_root = realm.vm.heap.root(target)?;
-            if property_forwarding {
-                // The opaque, "everything else" case: rather than leaving
-                // `target` a permanently empty, non-callable stand-in (the
-                // old behavior), register it as a live reverse-membrane
-                // facade so property access, [[Call]]/[[Construct]], and
-                // prototype-chain walks reaching it from *this* (child)
-                // realm's own code dispatch back to the real `source`
-                // object in the parent -- see `test262::reverse` for the
-                // forwarding functions this makes reachable.
-                let wrapper_root = realm.vm.heap.root(target).map_err(|error| {
-                    realm.vm.release_root(target_root);
-                    RuntimeError::from(error)
-                })?;
-                realm.vm.test262_reverse_values.insert(
+            realm.imported_sources.commit(sources);
+            realm.imported_values.commit(values);
+            if let Some(prepared) = mirrors {
+                self.test262_foreign_buffer_mirrors.commit(prepared);
+            }
+            if let Some(prepared) = reverse {
+                vm.test262_reverse_values.commit(prepared);
+                vm.test262_reverse_values.insert(
                     target,
                     Test262ReverseValue {
                         home_heap,
@@ -655,10 +657,8 @@ impl Vm {
                         callable,
                         constructible,
                         prototype_override: None,
-                        _wrapper_root: wrapper_root,
-                        _target_root: reverse_target_root.expect(
-                            "reverse_target_root is rooted whenever property_forwarding is true",
-                        ),
+                        _wrapper_root: wrapper_root.expect("forwarding facade owns its root"),
+                        _target_root: reverse_target_root.expect("forwarding source owns its root"),
                     },
                 );
             }
@@ -671,25 +671,7 @@ impl Vm {
                     _target_root: target_root,
                 },
             );
-            Ok(Value::Object(target))
-        })();
-        match result.as_ref() {
-            Err(_) => {
-                self.release_root(source_root);
-                // `reverse_target_root` is `Copy` (`RootId` is `Copy`), so
-                // capturing it into the now-finished closure above did not
-                // move it away from this binding; if the closure never
-                // reached the `property_forwarding` branch that consumes
-                // it, it is still exactly this root and must be released
-                // here like `source_root` above.
-                if let Some(root) = reverse_target_root {
-                    self.release_root(root);
-                }
-            }
-            Ok(value) if ordinary_buffer => {
-                let target = value
-                    .object_id()
-                    .expect("successful transport returns a child object");
+            if ordinary_buffer {
                 self.test262_foreign_buffer_mirrors.insert(
                     (source, realm_id),
                     Test262ForeignBufferMirror {
@@ -700,7 +682,16 @@ impl Vm {
                     },
                 );
             }
-            Ok(_) => {}
+            Ok(Value::Object(target))
+        });
+        if result.is_err() {
+            self.release_root(source_root);
+            if let Some(root) = reverse_target_root {
+                self.release_root(root);
+            }
+        }
+        if let Some(owner) = owner {
+            owner.reserve_peer(0)?;
         }
         result
     }
@@ -732,34 +723,51 @@ impl Vm {
         wrapper: ObjectId,
         key: PropertyName,
         mut descriptor: PropertyDescriptor,
+        storage: &mut Option<SharedSchedulingCharge>,
     ) -> Result<bool, RuntimeError> {
-        let (realm_id, target, _, _) = self
-            .test262_foreign_reference(wrapper)
-            .expect("foreign defineOwnProperty has a membrane record");
-        let typed_buffer = self
-            .test262_realms
-            .get(&realm_id)
-            .and_then(|realm| realm.vm.heap.typed_array_info(target).ok())
-            .map(|(buffer, _, _, _)| buffer);
-        if typed_buffer.is_some() {
-            self.test262_sync_foreign_buffer_mirrors(realm_id);
-        }
-        for field in [
-            &mut descriptor.value,
-            &mut descriptor.get,
-            &mut descriptor.set,
-        ] {
-            if let Some(value) = field.take() {
-                *field = Some(self.test262_export_foreign_value(realm_id, &value)?);
+        let original = retain_definition_storage(self, &key, &descriptor, storage)?;
+        let result = (|| {
+            let (realm_id, target, _, _) = self
+                .test262_foreign_reference(wrapper)
+                .expect("foreign defineOwnProperty has a membrane record");
+            let typed_buffer = self
+                .test262_realm_handle(realm_id)?
+                .read(self.object_prototype.heap, |vm| {
+                    Ok(vm.heap.typed_array_info(target).ok())
+                })?
+                .map(|(buffer, _, _, _)| buffer);
+            if typed_buffer.is_some() {
+                self.test262_sync_foreign_buffer_mirrors(realm_id)?;
             }
+            for index in 0..3 {
+                let field = match index {
+                    0 => &mut descriptor.value,
+                    1 => &mut descriptor.get,
+                    _ => &mut descriptor.set,
+                };
+                if let Some(value) = field.take() {
+                    *field = Some(self.test262_export_foreign_value_owned(realm_id, value)?);
+                }
+                if let Some(storage) = storage {
+                    storage.resize(definition_bytes(&key, &descriptor))?;
+                }
+            }
+            // Move the same lease into the destination entry. Re-admitting
+            // this descriptor while its source guard remained live would pay
+            // for the same buffers twice and lose neutral ownership hints.
+            let result = self.test262_with_foreign_vm(realm_id, |vm| {
+                PropertyDefinitionInput::from_retained(key, descriptor, storage.take())
+                    .define(vm, target)
+            });
+            if let Some(buffer) = typed_buffer {
+                self.test262_refresh_foreign_buffer_mirrors(realm_id, buffer)?;
+            }
+            self.test262_foreign_completion(realm_id, result)
+        })();
+        if let Some(owner) = original {
+            owner.reserve_peer(0)?;
         }
-        let result = self.test262_with_foreign_vm(realm_id, |vm| {
-            vm.object_define_own_property(target, key, descriptor)
-        });
-        if let Some(buffer) = typed_buffer {
-            self.test262_refresh_foreign_buffer_mirrors(realm_id, buffer)?;
-        }
-        self.test262_foreign_completion(realm_id, result)
+        result
     }
 
     /// Forwards a foreign facade's [[OwnPropertyKeys]] into its Realm. Keys
@@ -815,14 +823,22 @@ impl Vm {
             return Ok(error);
         }
         let error = self
-            .test262_realms
-            .get_mut(&realm_id)
-            .expect("foreign realm remains live")
-            .vm
-            .error_value(error)?;
+            .test262_realm_handle(realm_id)?
+            .edit(self.object_prototype.heap, |vm| vm.error_value(error))?;
         Ok(RuntimeError::Thrown(
             self.test262_import_foreign_value(realm_id, error)?,
         ))
+    }
+
+    fn prepare_foreign_active_registration(
+        &mut self,
+        realm_id: ObjectId,
+    ) -> Result<ActiveRegistration, RuntimeError> {
+        let child = self.test262_realm_handle(realm_id)?;
+        let owner = child.read(self.object_prototype.heap, |vm| {
+            Ok(vm.host_scheduling.as_ref().map(SchedulingScope::child))
+        })?;
+        prepare_active_registration(self, owner.as_ref())
     }
 
     /// Internal methods can execute accessors, coercions and Proxy traps.
@@ -833,20 +849,34 @@ impl Vm {
         realm_id: ObjectId,
         operation: impl FnOnce(&mut Vm) -> Result<T, RuntimeError>,
     ) -> Result<T, RuntimeError> {
-        let child: *mut Vm = &mut *self
-            .test262_realms
-            .get_mut(&realm_id)
-            .expect("foreign realm remains live")
-            .vm;
-        let guard = register_active(self);
-        // SAFETY: the map borrow ended when `child` was obtained. The boxed
-        // VM remains live during the call; parent callbacks are nested inside
-        // it, following test262_foreign_call's reentrancy discipline. Nothing
-        // here accesses the parent again until the operation returns.
-        let result = unsafe {
-            (*child).remaining_instructions = (*child).config.instruction_budget;
-            operation(&mut *child)
-        };
+        self.test262_with_foreign_vm_mode(realm_id, true, operation)
+    }
+
+    /// Host task delivery establishes ancestor reentrancy without changing fuel.
+    pub(in super::super) fn test262_with_host_realm<T>(
+        &mut self,
+        realm_id: ObjectId,
+        operation: impl FnOnce(&mut Vm) -> Result<T, RuntimeError>,
+    ) -> Result<T, RuntimeError> {
+        self.test262_with_foreign_vm_mode(realm_id, false, operation)
+    }
+
+    fn test262_with_foreign_vm_mode<T>(
+        &mut self,
+        realm_id: ObjectId,
+        reset_fuel: bool,
+        operation: impl FnOnce(&mut Vm) -> Result<T, RuntimeError>,
+    ) -> Result<T, RuntimeError> {
+        let registration = self.prepare_foreign_active_registration(realm_id)?;
+        let child = self.test262_realm_handle(realm_id)?;
+        let caller = self.object_prototype.heap;
+        let guard = registration.publish(self)?;
+        let result = child.edit(caller, |vm| {
+            if reset_fuel {
+                vm.remaining_instructions = vm.config.instruction_budget;
+            }
+            operation(vm)
+        });
         drop(guard);
         result
     }
@@ -994,12 +1024,13 @@ impl Vm {
             .test262_foreign_reference(wrapper)
             .expect("foreign set has a membrane record");
         let typed_buffer = self
-            .test262_realms
-            .get(&realm_id)
-            .and_then(|realm| realm.vm.heap.typed_array_info(target).ok())
+            .test262_realm_handle(realm_id)?
+            .read(self.object_prototype.heap, |vm| {
+                Ok(vm.heap.typed_array_info(target).ok())
+            })?
             .map(|(buffer, _, _, _)| buffer);
         if typed_buffer.is_some() {
-            self.test262_sync_foreign_buffer_mirrors(realm_id);
+            self.test262_sync_foreign_buffer_mirrors(realm_id)?;
         }
         // Test262 harness helpers are installed independently in every
         // Realm. A fixture may explicitly copy (for example)
@@ -1060,51 +1091,29 @@ impl Vm {
             .test262_foreign_reference(wrapper)
             .expect("foreign TypedArray receiver has a membrane record");
         let source_buffer = self
-            .test262_realms
-            .get(&realm_id)
-            .expect("foreign realm remains live")
-            .vm
-            .heap
-            .typed_array_info(target)?
-            .0;
-        self.test262_sync_foreign_buffer_mirrors(realm_id);
+            .test262_realm_handle(realm_id)?
+            .read(self.object_prototype.heap, |vm| {
+                Ok(vm.heap.typed_array_info(target)?.0)
+            })?;
+        let registration = self.prepare_foreign_active_registration(realm_id)?;
+        self.test262_sync_foreign_buffer_mirrors(realm_id)?;
         let args = args
             .iter()
             .map(|value| self.test262_export_foreign_value(realm_id, value))
             .collect::<Result<Vec<_>, _>>()?;
-        // The native function runs *in* the child Realm and may itself call
-        // back into `self` through a reverse-membrane facade (e.g. a
-        // species constructor reached off `receiver.constructor`, per
-        // `typed_array_slice`) -- the same reentrancy concern
-        // `test262_foreign_call` documents and guards against. Mirror its
-        // raw-pointer/`register_active` discipline rather than holding a
-        // `self.test262_realms`-derived `realm` borrow across the call.
-        let child: *mut Vm = {
-            let realm = self
-                .test262_realms
-                .get_mut(&realm_id)
-                .expect("foreign realm remains live");
-            &mut *realm.vm
-        };
-        let _guard = register_active(self);
-        // SAFETY: `child` was derived from a `&mut` borrow of
-        // `self.test262_realms` whose only use was to produce this pointer
-        // (the block above); that borrow has already ended, and nothing
-        // between there and here re-borrows `self.test262_realms`, so this
-        // dereference does not alias any reference `self` itself is
-        // holding. `self` is registered active (above) for exactly this
-        // call's dynamic extent, matching `test262_foreign_call`'s
-        // identical pattern.
-        let result = unsafe {
-            (*child).remaining_instructions = (*child).config.instruction_budget;
-            let result = (*child).native_call(function, Value::Object(target), args, construct);
+        let child = self.test262_realm_handle(realm_id)?;
+        let caller = self.object_prototype.heap;
+        let _guard = registration.publish(self)?;
+        let result = child.edit(caller, |child| {
+            child.remaining_instructions = child.config.instruction_budget;
+            let result = child.native_call(function, Value::Object(target), args, construct);
             match result {
                 Ok(value) => Ok(value),
-                Err(error) => (*child)
+                Err(error) => child
                     .error_value(error)
                     .and_then(|error| Err(RuntimeError::Thrown(error))),
             }
-        };
+        });
         drop(_guard);
         self.test262_refresh_foreign_buffer_mirrors(realm_id, source_buffer)?;
         self.test262_import_foreign_result(realm_id, result)
@@ -1136,40 +1145,30 @@ impl Vm {
         let (realm_id, target, _, _) = self
             .test262_foreign_reference(wrapper)
             .expect("foreign ArrayBuffer receiver has a membrane record");
+        let registration = self.prepare_foreign_active_registration(realm_id)?;
         // A local TypedArray may have been constructed over this same
         // ArrayBuffer's mirror (`test262_foreign_buffer_clone`); flush any
         // bytes written through it before `slice` reads from the owning
         // Realm's real target, exactly as the TypedArray-method path above
         // does before re-entering that Realm.
-        self.test262_sync_foreign_buffer_mirrors(realm_id);
+        self.test262_sync_foreign_buffer_mirrors(realm_id)?;
         let args = args
             .iter()
             .map(|value| self.test262_export_foreign_value(realm_id, value))
             .collect::<Result<Vec<_>, _>>()?;
-        // Same reentrancy concern as `test262_foreign_typed_array_native_
-        // call` above (a species constructor reached off the real receiver
-        // can itself be a reverse-membrane facade calling back into
-        // `self`): mirror its raw-pointer/`register_active` discipline.
-        let child: *mut Vm = {
-            let realm = self
-                .test262_realms
-                .get_mut(&realm_id)
-                .expect("foreign realm remains live");
-            &mut *realm.vm
-        };
-        let _guard = register_active(self);
-        // SAFETY: see `test262_foreign_typed_array_native_call`'s identical
-        // reasoning above.
-        let result = unsafe {
-            (*child).remaining_instructions = (*child).config.instruction_budget;
-            let result = (*child).native_call(function, Value::Object(target), args, construct);
+        let child = self.test262_realm_handle(realm_id)?;
+        let caller = self.object_prototype.heap;
+        let _guard = registration.publish(self)?;
+        let result = child.edit(caller, |child| {
+            child.remaining_instructions = child.config.instruction_budget;
+            let result = child.native_call(function, Value::Object(target), args, construct);
             match result {
                 Ok(value) => Ok(value),
-                Err(error) => (*child)
+                Err(error) => child
                     .error_value(error)
                     .and_then(|error| Err(RuntimeError::Thrown(error))),
             }
-        };
+        });
         drop(_guard);
         // None of this family mutates its source buffer's bytes (`slice`
         // and `sliceToImmutable` only read from `target` and allocate a new
@@ -1202,23 +1201,16 @@ impl Vm {
         let Some((realm_id, target, _, _)) = self.test262_foreign_reference(wrapper) else {
             return Ok(None);
         };
-        let source_buffer = {
-            let heap = &self
-                .test262_realms
-                .get(&realm_id)
-                .expect("foreign realm remains live")
-                .vm
-                .heap;
-            if !heap.is_typed_array(target).expect(
-                "the retained membrane record owns this live target and its immutable brand",
-            ) {
-                return Ok(None);
-            }
-            heap.typed_array_info(target)
-                .expect(
-                    "the retained membrane record owns this live target and its immutable brand",
-                )
-                .0
+        let Some(source_buffer) =
+            self.test262_realm_handle(realm_id)?
+                .read(self.object_prototype.heap, |vm| {
+                    if !vm.heap.is_typed_array(target)? {
+                        return Ok(None);
+                    }
+                    Ok(Some(vm.heap.typed_array_info(target)?.0))
+                })?
+        else {
+            return Ok(None);
         };
         // The index, value and timeout arguments are always converted with
         // ToPrimitive(number) (via ToIndex, ToNumber or ToBigInt), which runs
@@ -1230,26 +1222,16 @@ impl Vm {
         for value in &args[1..] {
             converted.push(self.coerce_primitive(value, "number")?);
         }
-        self.test262_sync_foreign_buffer_mirrors(realm_id);
+        self.test262_sync_foreign_buffer_mirrors(realm_id)?;
         let args = converted
             .iter()
             .map(|value| self.test262_export_foreign_value(realm_id, value))
             .collect::<Result<Vec<_>, _>>()
             .expect("the first argument already belongs to this realm; coercion made every other argument primitive");
-        let result = {
-            let realm = self
-                .test262_realms
-                .get_mut(&realm_id)
-                .expect("foreign realm remains live");
-            realm.vm.remaining_instructions = realm.vm.config.instruction_budget;
-            realm
-                .vm
-                .native_call(function, Value::Undefined, args, false)
-        };
-        self.test262_refresh_foreign_buffer_mirrors(realm_id, source_buffer)
-            .expect(
-                "Atomics retains a validated shared backing, which has no mutable ordinary mirrors",
-            );
+        let result = self.test262_with_foreign_vm(realm_id, |vm| {
+            vm.native_call(function, Value::Undefined, args, false)
+        });
+        self.test262_refresh_foreign_buffer_mirrors(realm_id, source_buffer)?;
         self.test262_import_foreign_result(realm_id, result)
             .map(Some)
     }
@@ -1261,50 +1243,27 @@ impl Vm {
     pub(in super::super) fn test262_foreign_typed_array_values(
         &mut self,
         wrapper: ObjectId,
-    ) -> Result<Option<Vec<Value>>, RuntimeError> {
+    ) -> Result<Option<TransportVector<Value>>, RuntimeError> {
         let Some((realm_id, target, _, _)) = self.test262_foreign_reference(wrapper) else {
             return Ok(None);
         };
-        let realm = self
-            .test262_realms
-            .get_mut(&realm_id)
-            .expect("foreign realm remains live");
-        if !realm
-            .vm
-            .heap
-            .is_typed_array(target)
-            .expect("the retained membrane record owns this live target and its immutable brand")
-        {
-            return Ok(None);
-        }
-        realm.vm.remaining_instructions = realm.vm.config.instruction_budget;
-        if realm
-            .vm
-            .heap
-            .typed_array_is_out_of_bounds(target)
-            .expect("the foreign TypedArray brand was checked without allocation")
-        {
-            return Err(RuntimeError::TypeError(
-                "foreign TypedArray is detached or out of bounds".into(),
-            ));
-        }
-        let (_, _, length, _) = realm
-            .vm
-            .heap
-            .typed_array_info(target)
-            .expect("the foreign TypedArray remains live during this pure snapshot");
-        Ok(Some(
-            (0..length)
-                .map(|index| {
-                    realm
-                        .vm
-                        .heap
-                        .typed_array_index_value(target, index)
-                        .expect("the validated foreign TypedArray remains live during its snapshot")
-                        .expect("a snapshot without JavaScript cannot invalidate a checked index")
-                })
-                .collect::<Vec<_>>(),
-        ))
+        let owner = self.transport_realm_owner(realm_id)?;
+        self.test262_realm_handle(realm_id)?
+            .edit(self.object_prototype.heap, |vm| {
+                if !vm.heap.is_typed_array(target).expect(
+                    "the retained membrane record owns this live target and its immutable brand",
+                ) {
+                    return Ok(None);
+                }
+                vm.remaining_instructions = vm.config.instruction_budget;
+                let (_, values) = TransportVector::typed_values(
+                    vm,
+                    target,
+                    owner.as_ref(),
+                    "foreign TypedArray is detached or out of bounds",
+                )?;
+                Ok(Some(values))
+            })
     }
 
     /// Creates a local backing buffer for a foreign ArrayBuffer supplied to a
@@ -1332,103 +1291,38 @@ impl Vm {
         {
             return Ok(Some(buffer));
         }
-        let (shared, detached, byte_length, maximum, flexible, bytes, backing) = {
-            let realm = self
-                .test262_realms
-                .get_mut(&realm_id)
-                .expect("foreign realm remains live");
-            if !realm.vm.heap.is_buffer(target).expect(
-                "the retained membrane record owns this live target and its immutable brand",
-            ) {
-                return Ok(None);
-            }
-            let shared = realm.vm.heap.buffer_is_shared(target).expect(
-                "the retained membrane record owns this live target and its immutable brand",
-            );
-            let detached = realm.vm.heap.buffer_is_detached(target).expect(
-                "the retained membrane record owns this live target and its immutable brand",
-            );
-            let byte_length = realm.vm.heap.buffer_byte_length(target).expect(
-                "the retained membrane record owns this live target and its immutable brand",
-            );
-            let maximum = realm.vm.heap.buffer_max_byte_length(target).expect(
-                "the retained membrane record owns this live target and its immutable brand",
-            );
-            let flexible = realm.vm.heap.buffer_resizable(target).expect(
-                "the retained membrane record owns this live target and its immutable brand",
-            ) || realm.vm.heap.buffer_growable(target).expect(
-                "the retained membrane record owns this live target and its immutable brand",
-            );
-            let bytes = (!shared && !detached).then(|| {
-                realm
-                    .vm
-                    .heap
-                    .array_buffer_copy(target, 0, byte_length)
-                    .expect(
-                        "the rooted buffer snapshot uses the checked byte range without JavaScript",
-                    )
-            });
-            let backing = shared.then(|| {
-                realm.vm.heap.shared_buffer_backing(target).expect(
-                    "the rooted buffer snapshot uses the checked byte range without JavaScript",
-                )
-            });
-            (
-                shared,
-                detached,
-                byte_length,
-                maximum,
-                flexible,
-                bytes,
-                backing,
-            )
-        };
-        let immutable = !shared
-            && self
-                .test262_realms
-                .get(&realm_id)
-                .expect("foreign realm remains live")
-                .vm
-                .heap
-                .buffer_is_immutable(target)
-                .expect(
+        let owner = self.transport_realm_owner(realm_id)?;
+        let Some(snapshot) =
+            self.test262_realm_handle(realm_id)?
+                .read(self.object_prototype.heap, |vm| {
+                    if !vm.heap.is_buffer(target).expect(
                     "the retained membrane record owns this live target and its immutable brand",
-                );
-        let prototype = if shared {
-            self.buffer_prototype("SharedArrayBuffer")?
-        } else {
-            self.buffer_prototype("ArrayBuffer")?
+                ) {
+                    return Ok(None);
+                }
+                    BufferSnapshot::capture(vm, target, owner.as_ref()).map(Some)
+                })?
+        else {
+            return Ok(None);
         };
-        let buffer = if let Some(backing) = backing {
-            self.with_roots(|heap| {
-                heap.alloc_shared_array_buffer_backing(
-                    backing,
-                    flexible.then_some(maximum),
-                    Some(prototype),
-                )
-            })?
-        } else if immutable {
-            let bytes = bytes.clone().unwrap_or_default();
-            self.with_roots(|heap| heap.alloc_immutable_array_buffer(bytes, Some(prototype)))?
-        } else if flexible {
-            self.with_roots(|heap| {
-                heap.alloc_resizable_array_buffer(byte_length, maximum, Some(prototype))
-            })?
-        } else {
-            self.with_roots(|heap| heap.alloc_array_buffer(byte_length, Some(prototype)))?
-        };
-        if detached {
-            self.heap
-                .detach_array_buffer(buffer)
-                .expect("the newly allocated local mirror is an ordinary buffer");
+        let needs_mirror = snapshot.needs_local_mirror();
+        let buffer = snapshot.into_buffer(self)?;
+        if let Some(owner) = owner {
+            owner.reserve_peer(0)?;
         }
-        if let Some(bytes) = bytes {
-            if !immutable {
-                self.heap
-                    .array_buffer_write(buffer, 0, &bytes)
-                    .expect("the fresh mutable mirror has the exact snapshotted byte length");
-            }
+        if needs_mirror {
             let buffer_root = self.heap.root(buffer)?;
+            let prepared = match self
+                .test262_foreign_buffer_mirrors
+                .prepare_insert(self.host_scheduling.as_ref())
+            {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    self.release_root(buffer_root);
+                    return Err(error);
+                }
+            };
+            self.test262_foreign_buffer_mirrors.commit(prepared);
             self.test262_foreign_buffer_mirrors.insert(
                 (buffer, realm_id),
                 Test262ForeignBufferMirror {
@@ -1463,15 +1357,20 @@ impl Vm {
     /// TypedArray operation re-enters the owner Realm. This keeps direct
     /// indexed writes through a locally-created cross-Realm view observable
     /// to the next operation on the foreign TypedArray.
-    pub(in super::super) fn test262_sync_foreign_buffer_mirrors(&mut self, realm_id: ObjectId) {
-        let mirrors = self
-            .test262_foreign_buffer_mirrors
-            .iter()
-            .filter_map(|((buffer, _), mirror)| {
-                (mirror.realm == realm_id).then_some((*buffer, mirror.target))
-            })
-            .collect::<Vec<_>>();
-        for (buffer, target) in mirrors {
+    pub(in super::super) fn test262_sync_foreign_buffer_mirrors(
+        &mut self,
+        realm_id: ObjectId,
+    ) -> Result<(), RuntimeError> {
+        let owner = self.transport_realm_owner(realm_id)?;
+        let mirrors = TransportVector::capture(
+            self.test262_foreign_buffer_mirrors
+                .iter()
+                .filter_map(|((buffer, _), mirror)| {
+                    (mirror.realm == realm_id).then_some((*buffer, mirror.target))
+                }),
+            owner.as_ref(),
+        )?;
+        for &(buffer, target) in mirrors.iter() {
             // Imported transport records retain the parent source and child
             // target; child-to-parent mirrors retain their local buffer root.
             if self
@@ -1487,30 +1386,25 @@ impl Vm {
             let byte_length = self.heap.buffer_byte_length(buffer).expect(
                 "the retained membrane mirror owns this live buffer and checked byte range",
             );
-            let bytes = self.heap.array_buffer_copy(buffer, 0, byte_length).expect(
-                "the retained membrane mirror owns this live buffer and checked byte range",
-            );
-            let realm = self
-                .test262_realms
-                .get_mut(&realm_id)
-                .expect("foreign realm remains live");
-            if !realm
-                .vm
-                .heap
-                .buffer_is_detached(target)
-                .expect("the retained membrane mirror owns this live buffer and checked byte range")
-                && !realm.vm.heap.buffer_is_immutable(target).expect(
-                    "the retained membrane mirror owns this live buffer and checked byte range",
-                )
-                && realm.vm.heap.buffer_byte_length(target).expect(
-                    "the retained membrane mirror owns this live buffer and checked byte range",
-                ) == byte_length
-            {
-                realm.vm.heap.array_buffer_write(target, 0, &bytes).expect(
+            let bytes = TransportVector::buffer_bytes(self, buffer, byte_length, owner.as_ref())?;
+            self.test262_realm_handle(realm_id)?
+                .edit(self.object_prototype.heap, |vm| {
+                    if !vm.heap.buffer_is_detached(target).expect(
+                        "the retained membrane mirror owns this live buffer and checked byte range",
+                    ) && !vm.heap.buffer_is_immutable(target).expect(
+                        "the retained membrane mirror owns this live buffer and checked byte range",
+                    ) && vm.heap.buffer_byte_length(target).expect(
+                        "the retained membrane mirror owns this live buffer and checked byte range",
+                    ) == byte_length
+                    {
+                        vm.heap.array_buffer_write(target, 0, &bytes).expect(
                     "the retained membrane mirror owns this live buffer and checked byte range",
                 );
-            }
+                    }
+                    Ok(())
+                })?;
         }
+        mirrors.validate_owner()
     }
 
     /// Reads a foreign TypedArray's unobservable shape from its owning heap.
@@ -1523,35 +1417,29 @@ impl Vm {
         let Some((realm_id, target, _, _)) = self.test262_foreign_reference(wrapper) else {
             return Ok(None);
         };
-        let realm = self
-            .test262_realms
-            .get_mut(&realm_id)
-            .expect("foreign realm remains live");
-        if !realm
-            .vm
-            .heap
-            .is_typed_array(target)
-            .expect("the retained membrane record owns this live target and its immutable brand")
-        {
-            return Ok(None);
-        }
-        realm.vm.remaining_instructions = realm.vm.config.instruction_budget;
-        if realm
-            .vm
-            .heap
-            .typed_array_is_out_of_bounds(target)
-            .expect("the foreign TypedArray brand was checked without allocation")
-        {
-            return Err(RuntimeError::TypeError(
-                "foreign TypedArray is detached or out of bounds".into(),
-            ));
-        }
-        let (_, _, length, kind) = realm
-            .vm
-            .heap
-            .typed_array_info(target)
-            .expect("the foreign TypedArray remains live during this pure snapshot");
-        Ok(Some((length, kind)))
+        self.test262_realm_handle(realm_id)?
+            .edit(self.object_prototype.heap, |vm| {
+                if !vm.heap.is_typed_array(target).expect(
+                    "the retained membrane record owns this live target and its immutable brand",
+                ) {
+                    return Ok(None);
+                }
+                vm.remaining_instructions = vm.config.instruction_budget;
+                if vm
+                    .heap
+                    .typed_array_is_out_of_bounds(target)
+                    .expect("the foreign TypedArray brand was checked without allocation")
+                {
+                    return Err(RuntimeError::TypeError(
+                        "foreign TypedArray is detached or out of bounds".into(),
+                    ));
+                }
+                let (_, _, length, kind) = vm
+                    .heap
+                    .typed_array_info(target)
+                    .expect("the foreign TypedArray remains live during this pure snapshot");
+                Ok(Some((length, kind)))
+            })
     }
 
     pub(in super::super) fn test262_detach_foreign_buffer_mirrors(
@@ -1559,14 +1447,16 @@ impl Vm {
         realm_id: ObjectId,
         target: ObjectId,
     ) -> Result<(), RuntimeError> {
-        let mirrors = self
-            .test262_foreign_buffer_mirrors
-            .iter()
-            .filter_map(|((buffer, _), mirror)| {
-                (mirror.realm == realm_id && mirror.target == target).then_some(*buffer)
-            })
-            .collect::<Vec<_>>();
-        for buffer in mirrors {
+        let owner = self.transport_realm_owner(realm_id)?;
+        let mirrors = TransportVector::capture(
+            self.test262_foreign_buffer_mirrors
+                .iter()
+                .filter_map(|((buffer, _), mirror)| {
+                    (mirror.realm == realm_id && mirror.target == target).then_some(*buffer)
+                }),
+            owner.as_ref(),
+        )?;
+        for &buffer in mirrors.iter() {
             // Weak mirror metadata may outlive a collected local object.
             // Validate membership first; all following queries are pure.
             if self.heap.contains(buffer)
@@ -1584,7 +1474,7 @@ impl Vm {
                     .expect("ordinary buffer mirrors support detachment without allocation");
             }
         }
-        Ok(())
+        mirrors.validate_owner()
     }
 
     /// Propagates a parent-side host detach to all child buffers that mirror
@@ -1595,33 +1485,31 @@ impl Vm {
         &mut self,
         buffer: ObjectId,
     ) -> Result<(), RuntimeError> {
-        let dependencies = self
-            .test262_foreign_buffer_mirrors
-            .iter()
-            .filter_map(|((local, realm), mirror)| {
-                (*local == buffer).then_some((*realm, mirror.target))
-            })
-            .collect::<Vec<_>>();
-        for (realm_id, target) in dependencies {
-            let realm = self
-                .test262_realms
-                .get_mut(&realm_id)
-                .expect("foreign realm remains live");
-            if realm
-                .vm
-                .heap
-                .is_buffer(target)
-                .expect("the retained membrane mirror owns this live buffer and checked byte range")
-                && !realm.vm.heap.buffer_is_detached(target).expect(
-                    "the retained membrane mirror owns this live buffer and checked byte range",
-                )
-            {
-                // Host detachment also reaches immutable buffers. Liveness
-                // and brand do not make their legitimate refusal infallible.
-                realm.vm.heap.detach_array_buffer(target)?;
-            }
+        let owner = self.argument_list_owner()?;
+        let dependencies = TransportVector::capture(
+            self.test262_foreign_buffer_mirrors
+                .iter()
+                .filter_map(|((local, realm), mirror)| {
+                    (*local == buffer).then_some((*realm, mirror.target))
+                }),
+            owner.as_ref(),
+        )?;
+        for &(realm_id, target) in dependencies.iter() {
+            self.test262_realm_handle(realm_id)?
+                .edit(self.object_prototype.heap, |vm| {
+                    if vm.heap.is_buffer(target).expect(
+                        "the retained membrane mirror owns this live buffer and checked byte range",
+                    ) && !vm.heap.buffer_is_detached(target).expect(
+                        "the retained membrane mirror owns this live buffer and checked byte range",
+                    ) {
+                        // Host detachment also reaches immutable buffers. Liveness
+                        // and brand do not make their legitimate refusal infallible.
+                        vm.heap.detach_array_buffer(target)?;
+                    }
+                    Ok(())
+                })?;
         }
-        Ok(())
+        dependencies.validate_owner()
     }
 
     /// Pull bytes back after an operation performed through a foreign
@@ -1633,48 +1521,46 @@ impl Vm {
         target: ObjectId,
     ) -> Result<(), RuntimeError> {
         let detached = self
-            .test262_realms
-            .get(&realm_id)
-            .expect("foreign realm remains live")
-            .vm
-            .heap
-            // Direct native callers can supply a non-buffer receiver. Keep
-            // its brand failure catchable rather than turning it into panic.
-            .buffer_is_detached(target)?;
+            .test262_realm_handle(realm_id)?
+            .read(self.object_prototype.heap, |vm| {
+                vm.heap.buffer_is_detached(target).map_err(Into::into)
+            })?;
         if detached {
             return self.test262_detach_foreign_buffer_mirrors(realm_id, target);
         }
-        let (byte_length, bytes) =
-            {
-                let realm = self
-                    .test262_realms
-                    .get_mut(&realm_id)
-                    .expect("foreign realm remains live");
-                if realm.vm.heap.buffer_is_immutable(target).expect(
-                    "the retained membrane mirror owns this live buffer and checked byte range",
-                ) {
-                    return Ok(());
-                }
-                let byte_length = realm.vm.heap.buffer_byte_length(target).expect(
-                    "the retained membrane mirror owns this live buffer and checked byte range",
-                );
-                let bytes = realm
-                    .vm
-                    .heap
-                    .array_buffer_copy(target, 0, byte_length)
-                    .expect(
+        let owner = self.transport_realm_owner(realm_id)?;
+        let mirrors = TransportVector::capture(
+            self.test262_foreign_buffer_mirrors
+                .iter()
+                .filter_map(|((buffer, _), mirror)| {
+                    (mirror.realm == realm_id && mirror.target == target).then_some(*buffer)
+                }),
+            owner.as_ref(),
+        )?;
+        // A shared backing or an unmirrored buffer has no local byte
+        // consumer. Do not allocate/admit a scratch copy for an empty plan.
+        if mirrors.is_empty() {
+            return mirrors.validate_owner();
+        }
+        let Some((byte_length, bytes)) =
+            self.test262_realm_handle(realm_id)?
+                .read(self.object_prototype.heap, |vm| {
+                    if vm.heap.buffer_is_immutable(target).expect(
+                        "the retained membrane mirror owns this live buffer and checked byte range",
+                    ) {
+                        return Ok(None);
+                    }
+                    let byte_length = vm.heap.buffer_byte_length(target).expect(
                         "the retained membrane mirror owns this live buffer and checked byte range",
                     );
-                (byte_length, bytes)
-            };
-        let mirrors = self
-            .test262_foreign_buffer_mirrors
-            .iter()
-            .filter_map(|((buffer, _), mirror)| {
-                (mirror.realm == realm_id && mirror.target == target).then_some(*buffer)
-            })
-            .collect::<Vec<_>>();
-        for buffer in mirrors {
+                    let bytes =
+                        TransportVector::buffer_bytes(vm, target, byte_length, owner.as_ref())?;
+                    Ok(Some((byte_length, bytes)))
+                })?
+        else {
+            return Ok(());
+        };
+        for &buffer in mirrors.iter() {
             if !self
                 .heap
                 .buffer_is_detached(buffer)
@@ -1698,15 +1584,29 @@ impl Vm {
                     .expect("the mutable mirror has the checked matching byte length");
             }
         }
-        Ok(())
+        bytes.validate_owner()?;
+        mirrors.validate_owner()
     }
 
+    #[cfg(any(test, coverage))]
     pub(in super::super) fn test262_foreign_call(
         &mut self,
         wrapper: ObjectId,
         receiver: Value,
         args: Vec<Value>,
         construct: bool,
+    ) -> Result<Value, RuntimeError> {
+        let entry = self.call_entry_charge(&Value::Object(wrapper), &receiver, &args);
+        self.test262_foreign_call_owned(wrapper, receiver, args, construct, entry)
+    }
+
+    pub(in super::super) fn test262_foreign_call_owned(
+        &mut self,
+        wrapper: ObjectId,
+        receiver: Value,
+        mut args: Vec<Value>,
+        construct: bool,
+        entry: execution_payload::CallEntryCharge,
     ) -> Result<Value, RuntimeError> {
         let (realm_id, target, _, constructible) = self
             .test262_foreign_reference(wrapper)
@@ -1723,14 +1623,7 @@ impl Vm {
         // into an isolated Test262 child heap. Create the record locally so
         // its traps, revocation, callability, and construction all retain the
         // caller's real objects.
-        let foreign_native = self
-            .test262_realms
-            .get(&realm_id)
-            .expect("foreign realm remains live")
-            .vm
-            .heap
-            .native_function(target)
-            .expect("the retained membrane record owns this live target and its immutable brand");
+        let foreign_native = self.test262_realm_native(realm_id, target)?;
         if matches!(
             foreign_native,
             Some(
@@ -1746,7 +1639,7 @@ impl Vm {
                     | NativeFunction::TypedArrayMethod(_)
             )
         ) {
-            self.test262_sync_foreign_buffer_mirrors(realm_id);
+            self.test262_sync_foreign_buffer_mirrors(realm_id)?;
         }
         // `%ArrayIteratorPrototype%.next` is generic across Realms: the
         // function's Realm must not decide where the receiver's
@@ -1774,13 +1667,15 @@ impl Vm {
             {
                 // The host hook accepts a buffer from any live Realm. Its
                 // function's Realm does not own the receiver's buffer slots.
-                let realm = self
-                    .test262_realms
-                    .get_mut(&buffer_realm)
-                    .expect("a foreign buffer facade retains its owning realm");
-                realm.vm.heap.detach_array_buffer(buffer_target)?;
-                self.test262_detach_foreign_buffer_mirrors(buffer_realm, buffer_target)
-                    .expect("detaching foreign buffer mirrors checks weak membership and cannot allocate");
+                self.test262_realm_handle(buffer_realm)?.edit(
+                    self.object_prototype.heap,
+                    |vm| {
+                        vm.heap
+                            .detach_array_buffer(buffer_target)
+                            .map_err(Into::into)
+                    },
+                )?;
+                self.test262_detach_foreign_buffer_mirrors(buffer_realm, buffer_target)?;
                 return Ok(Value::Undefined);
             }
             if let Some(buffer) = args.first().and_then(Value::object_id).filter(|buffer| {
@@ -1792,8 +1687,7 @@ impl Vm {
                 // and its parent identity together, exactly as a shared
                 // cross-Realm ArrayBuffer reference would behave.
                 self.test262_detach_local_buffer_mirrors(buffer)?;
-                self.with_roots(|heap| heap.detach_array_buffer(buffer))
-                    .expect("the retained local mirror has the same buffer mutability as its successfully detached child");
+                self.with_roots(|heap| heap.detach_array_buffer(buffer))?;
                 return Ok(Value::Undefined);
             }
         }
@@ -1807,16 +1701,9 @@ impl Vm {
             .object_id()
             .and_then(|receiver| self.test262_foreign_reference(receiver))
             .filter(|(receiver_realm, _, _, _)| *receiver_realm == realm_id)
-            .and_then(|(_, receiver, _, _)| {
-                self.test262_realms
-                    .get(&realm_id)
-                    .expect("foreign realm remains live")
-                    .vm
-                    .heap
-                    .native_function(receiver)
-                    .ok()
-                    .flatten()
-            });
+            .map(|(_, receiver, _, _)| self.test262_realm_native(realm_id, receiver))
+            .transpose()?
+            .flatten();
         // A built-in that only reads and writes its operands through ordinary
         // property access and shared internal slots (an Array method, an
         // Iterator helper, the `stack` accessors) applied to an object that
@@ -1842,12 +1729,12 @@ impl Vm {
                 call_target_native.map(|method| {
                     (
                         method,
-                        args.first().cloned().unwrap_or(Value::Undefined),
-                        args.get(1..).unwrap_or_default().to_vec(),
+                        native::argument(&args, 0),
+                        args.get(1..).unwrap_or_default(),
                     )
                 })
             } else {
-                foreign_native.map(|method| (method, receiver.clone(), args.clone()))
+                foreign_native.map(|method| (method, &receiver, args.as_slice()))
             };
             if let Some((method, this_value, arguments)) = method_call {
                 let foreign_to_callee = |vm: &Self, value: &Value| {
@@ -1858,16 +1745,29 @@ impl Vm {
                 };
                 let runs_here = match runs_where_its_operands_live(method) {
                     None => false,
-                    Some(OperandPolicy::Receiver) => foreign_to_callee(self, &this_value),
+                    Some(OperandPolicy::LocalReceiver) => this_value
+                        .object_id()
+                        .is_none_or(|object| self.test262_foreign_reference(object).is_none()),
+                    Some(OperandPolicy::Receiver) => foreign_to_callee(self, this_value),
                     Some(OperandPolicy::FirstArgument) => arguments
                         .first()
                         .is_some_and(|value| foreign_to_callee(self, value)),
                     Some(OperandPolicy::AnyOperand) => {
-                        foreign_to_callee(self, &this_value)
+                        foreign_to_callee(self, this_value)
                             || arguments.iter().any(|value| foreign_to_callee(self, value))
                     }
                 };
                 if runs_here {
+                    let (this_value, arguments) = if foreign_native == Some(NativeFunction::Call) {
+                        let this_value = if args.is_empty() {
+                            Value::Undefined
+                        } else {
+                            args.remove(0)
+                        };
+                        (this_value, args)
+                    } else {
+                        (receiver, args)
+                    };
                     return self
                         .test262_run_native_for_realm(realm_id, method, this_value, arguments);
                 }
@@ -1897,10 +1797,15 @@ impl Vm {
                 )
             )
         {
+            let this_value = if args.is_empty() {
+                Value::Undefined
+            } else {
+                args.remove(0)
+            };
             return self.native_call(
                 call_target_native.expect("matched TypedArray native function"),
-                args.first().cloned().unwrap_or(Value::Undefined),
-                args.get(1..).unwrap_or_default().to_vec(),
+                this_value,
+                args,
                 false,
             );
         }
@@ -2004,16 +1909,9 @@ impl Vm {
             .object_id()
             .and_then(|receiver| self.test262_foreign_reference(receiver))
             .filter(|(receiver_realm, _, _, _)| *receiver_realm == realm_id)
-            .and_then(|(_, receiver, _, _)| {
-                self.test262_realms
-                    .get(&realm_id)
-                    .expect("foreign realm remains live")
-                    .vm
-                    .heap
-                    .native_function(receiver)
-                    .ok()
-                    .flatten()
-            });
+            .map(|(_, receiver, _, _)| self.test262_realm_native(realm_id, receiver))
+            .transpose()?
+            .flatten();
         if foreign_native == Some(NativeFunction::Call)
             && receiver_foreign_native == Some(NativeFunction::Bind)
         {
@@ -2031,113 +1929,130 @@ impl Vm {
             .object_id()
             .and_then(|receiver| self.test262_foreign_reference(receiver))
             .filter(|(receiver_realm, _, _, _)| *receiver_realm == realm_id)
-            .is_some_and(|(_, receiver, _, _)| {
-                self.test262_realms
-                    .get(&realm_id)
-                    .expect("foreign realm remains live")
-                    .vm
-                    .heap
-                    .native_function(receiver)
-                    .ok()
-                    == Some(Some(NativeFunction::Apply))
-            });
+            .map(|(_, receiver, _, _)| self.test262_realm_native(realm_id, receiver))
+            .transpose()?
+            .flatten()
+            == Some(NativeFunction::Apply);
         if foreign_native == Some(NativeFunction::Call)
             && receiver_is_foreign_apply
             && !self.is_callable(args.first().unwrap_or(&Value::Undefined))?
         {
             let error = self
-                .test262_realms
-                .get_mut(&realm_id)
-                .expect("foreign realm remains live")
-                .vm
-                .error_value(RuntimeError::TypeError("apply requires a callable".into()))?;
+                .test262_realm_handle(realm_id)?
+                .edit(self.object_prototype.heap, |vm| {
+                    vm.error_value(RuntimeError::TypeError("apply requires a callable".into()))
+                })?;
             return Err(RuntimeError::Thrown(
                 self.test262_import_foreign_value(realm_id, error)?,
             ));
         }
+        let child = self.test262_realm_handle(realm_id)?;
+        let owner = child.read(self.object_prototype.heap, |child| {
+            self.realm_call_native_owner(child)
+        })?;
+        let mut input = RealmCallInput {
+            callee: Value::Object(wrapper),
+            receiver,
+            arguments: args,
+            entry,
+        };
+        input.entry.retain_native(
+            self,
+            &input.callee,
+            &input.receiver,
+            &input.arguments,
+            owner.as_ref(),
+        )?;
+        let roots = RealmCallRoots::new(input.objects().count(), owner.as_ref())?;
+        input
+            .objects()
+            .try_for_each(|id| roots.push(&self.heap, id))?;
+        // Original source operands keep their conditional membrane edges live
+        // while conversion creates destination objects. No active VM window moves.
+        let result = self.with_realm_call_roots(roots, |source| {
+            source.test262_foreign_call_input(
+                realm_id,
+                target,
+                wrapper,
+                foreign_native,
+                input,
+                construct,
+            )
+        });
+        if let Some(owner) = owner {
+            owner.reserve_peer(0)?;
+        }
+        result
+    }
+
+    fn test262_foreign_call_input(
+        &mut self,
+        realm_id: ObjectId,
+        target: ObjectId,
+        wrapper: ObjectId,
+        foreign_native: Option<NativeFunction>,
+        mut input: RealmCallInput,
+        construct: bool,
+    ) -> Result<Value, RuntimeError> {
+        let registration = self.prepare_foreign_active_registration(realm_id)?;
         // Any foreign function can mutate or transfer a mirrored buffer,
         // including closures and Function.prototype.call/apply. Flush before
         // entry rather than relying on the outer function's native identity.
-        self.test262_sync_foreign_buffer_mirrors(realm_id);
-        let receiver = self.test262_export_foreign_value(realm_id, &receiver)?;
-        let args = args
-            .iter()
-            .map(|value| self.test262_export_foreign_value(realm_id, value))
-            .collect::<Result<Vec<_>, _>>()?;
-        // This call is where the child Realm actually *executes* -- the one
-        // place in the forward direction where child code can, through a
-        // reverse-membrane facade, call back into `self`. Do not hold a
-        // `self.test262_realms`-derived borrow (`realm`, as an ordinary safe
-        // reference) alive across it: `Test262Realm` owns its child directly
-        // (`Box<Vm>`, not `Rc<RefCell<Vm>>` the way `ShadowRealmRecord`
-        // does), so nothing here provides a runtime check against a second,
-        // overlapping mutable borrow of that map the way `shadow_call_
-        // wrapped`'s `RefCell::try_borrow_mut` does for `ShadowRealm`. If a
-        // reentrant call back into this exact child Realm happened while
-        // `realm` were still alive (even unused), it would conflict with
-        // that borrow.  Instead, extract a raw pointer to the child `Vm`
-        // and let the map borrow that produced it end immediately -- the
-        // same "cast to a raw pointer, dereference later" discipline
-        // `realm_reentrancy::register_active`/`resolve_active` already rely
-        // on for the exact same reason.
-        let child: *mut Vm = {
-            let realm = self
-                .test262_realms
-                .get_mut(&realm_id)
-                .expect("foreign realm remains live");
-            &mut *realm.vm
-        };
-        let _guard = register_active(self);
-        // SAFETY: `child` was derived from a `&mut` borrow of
-        // `self.test262_realms` whose only use was to produce this pointer
-        // (the block above); that borrow has already ended, and nothing
-        // between there and here re-borrows `self.test262_realms`, so this
-        // dereference does not alias any reference `self` itself is
-        // holding. `self` is registered active (above) for exactly this
-        // call's dynamic extent, and is not itself touched again until
-        // after it returns, matching `shadow_call_across`'s identical
-        // pattern.
-        let result = unsafe {
-            (*child).remaining_instructions = (*child).config.instruction_budget;
-            (*child).construct_completion_check_failed = false;
-            (*child).call_native(Value::Object(target), receiver, args, construct)
-        };
-        let result = match result {
-            Ok(value) => Ok(value),
-            // [[Construct]]'s completion checks (a derived constructor's
-            // return value and `this` binding) run after the callee's
-            // execution context is removed, so their error is created in
-            // this Realm: leave it unmaterialized for the caller.
-            // SAFETY: see above; `child` remains the sole live reference to
-            // the child Vm at this point.
-            Err(error @ (RuntimeError::TypeError(_) | RuntimeError::ReferenceError(_)))
-                if construct
-                    && unsafe { (*child).construct_completion_check_failed }
-                    && matches!(unsafe { (*child).heap.closure(target) }, Ok(Some(_))) =>
-            {
-                Err(error)
+        self.test262_sync_foreign_buffer_mirrors(realm_id)?;
+        input.receiver = self.test262_export_foreign_value_owned(
+            realm_id,
+            std::mem::replace(&mut input.receiver, Value::Undefined),
+        )?;
+        for slot in &mut input.arguments {
+            let value = std::mem::replace(slot, Value::Undefined);
+            *slot = self.test262_export_foreign_value_owned(realm_id, value)?;
+        }
+        let child = self.test262_realm_handle(realm_id)?;
+        let caller = self.object_prototype.heap;
+        let _guard = registration.publish(self)?;
+        let result = child.edit(caller, |child| {
+            child.remaining_instructions = child.config.instruction_budget;
+            child.construct_completion_check_failed = false;
+            let result = input.invoke(child, target, construct);
+            match result {
+                Ok(value) => Ok(value),
+                // [[Construct]]'s completion checks (a derived constructor's
+                // return value and `this` binding) run after the callee's
+                // execution context is removed, so their error is created in
+                // this Realm: leave it unmaterialized for the caller.
+                Err(error @ (RuntimeError::TypeError(_) | RuntimeError::ReferenceError(_)))
+                    if construct
+                        && child.construct_completion_check_failed
+                        && matches!(child.heap.closure(target), Ok(Some(_))) =>
+                {
+                    Err(error)
+                }
+                // RuntimeError represents spec throws until they cross a VM
+                // boundary. Materialize every ordinary abrupt completion in the
+                // child before import so a foreign closure, Proxy, or builtin
+                // exposes the Error object from the Realm that created it.
+                Err(error) => match child.error_value(error) {
+                    Ok(error) => Err(RuntimeError::Thrown(error)),
+                    Err(error) => Err(error),
+                },
             }
-            // RuntimeError represents spec throws until they cross a VM
-            // boundary. Materialize every ordinary abrupt completion in the
-            // child before import so a foreign closure, Proxy, or builtin
-            // exposes the Error object from the Realm that created it.
-            // SAFETY: see above; `child` remains the sole live reference to
-            // the child Vm at this point.
-            Err(error) => match unsafe { (*child).error_value(error) } {
-                Ok(error) => Err(RuntimeError::Thrown(error)),
-                Err(error) => Err(error),
-            },
-        };
+        });
         drop(_guard);
-        let buffers = self
-            .test262_foreign_buffer_mirrors
-            .values()
-            .filter(|mirror| mirror.realm == realm_id)
-            .map(|mirror| mirror.target)
-            .collect::<HashSet<_>>();
-        for buffer in buffers {
+        let owner = self.transport_realm_owner(realm_id)?;
+        let mut buffers = TransportVector::capture(
+            self.test262_foreign_buffer_mirrors
+                .values()
+                .filter(|mirror| mirror.realm == realm_id)
+                .map(|mirror| mirror.target),
+            owner.as_ref(),
+        )?;
+        buffers.sort_unstable_by_key(|buffer| (buffer.heap, buffer.serial));
+        buffers.dedup();
+        for &buffer in buffers.iter() {
             self.test262_refresh_foreign_buffer_mirrors(realm_id, buffer)?;
         }
+        buffers.validate_owner()?;
+        drop(buffers);
         let result = self.test262_import_foreign_result(realm_id, result)?;
         // OrdinaryCreateFromConstructor consulted `newTarget` only through
         // its `prototype`, and the child ran with the callee itself as
@@ -2155,12 +2070,18 @@ impl Vm {
             ) {
                 // `default` is this Realm's intrinsic of the same name: the
                 // right fallback when the new target belongs to this Realm.
-                let default = self
-                    .intrinsic_prototype(intrinsic)?
-                    .object_id()
-                    .expect("intrinsic prototype is an object");
-                let prototype = self.constructor_prototype_for(default, Some(intrinsic))?;
-                self.test262_set_foreign_prototype_override(created, prototype);
+                // The returned facade is still a Rust temporary. A prototype
+                // getter can collect the whole agent before the caller stores it.
+                let root = self.heap.root(created)?;
+                let prototype = (|| {
+                    let default = self
+                        .intrinsic_prototype(intrinsic)?
+                        .object_id()
+                        .expect("intrinsic prototype is an object");
+                    self.constructor_prototype_for(default, Some(intrinsic))
+                })();
+                self.release_root(root);
+                self.test262_set_foreign_prototype_override(created, prototype?);
             }
         }
         Ok(result)
@@ -2209,39 +2130,20 @@ impl Vm {
         let (realm_id, target, _, _) = self
             .test262_foreign_reference(wrapper)
             .expect("foreign next has a membrane record");
+        let registration = self.prepare_foreign_active_registration(realm_id)?;
         let args = args
             .iter()
             .map(|value| self.test262_export_foreign_value(realm_id, value))
             .collect::<Result<Vec<_>, _>>()?;
-        // This call runs the child Realm's own `next`/`return`, which may
-        // itself call back into `self` through a reverse-membrane facade
-        // (e.g. a wrapped iterator whose underlying methods are parent
-        // closures) -- the same reentrancy concern `test262_foreign_call`
-        // documents and guards against. Mirror its raw-pointer/
-        // `register_active` discipline rather than holding a `self.
-        // test262_realms`-derived `realm` borrow across the call.
-        let child: *mut Vm = {
-            let realm = self
-                .test262_realms
-                .get_mut(&realm_id)
-                .expect("foreign realm remains live");
-            &mut *realm.vm
-        };
-        let _guard = register_active(self);
-        // SAFETY: `child` was derived from a `&mut` borrow of
-        // `self.test262_realms` whose only use was to produce this pointer
-        // (the block above); that borrow has already ended, and nothing
-        // between there and here re-borrows `self.test262_realms`, so this
-        // dereference does not alias any reference `self` itself is
-        // holding. `self` is registered active (above) for exactly this
-        // call's dynamic extent, matching `test262_foreign_call`'s
-        // identical pattern.
-        let result = unsafe {
-            (*child).remaining_instructions = (*child).config.instruction_budget;
+        let child = self.test262_realm_handle(realm_id)?;
+        let caller = self.object_prototype.heap;
+        let _guard = registration.publish(self)?;
+        let result = child.edit(caller, |child| {
+            child.remaining_instructions = child.config.instruction_budget;
             let receiver = Value::Object(target);
-            let method = (*child).get_property(&receiver, &property.into())?;
-            (*child).call_native(method, receiver, args, false)
-        };
+            let method = child.get_property(&receiver, &property.into())?;
+            child.call_native(method, receiver, args, false)
+        });
         drop(_guard);
         // This is the local `next` applied to a foreign receiver, so its own
         // errors belong to this Realm: they are imported but not recreated.
@@ -2253,42 +2155,55 @@ impl Vm {
     /// function tagged with its realm identity rather than borrowing the
     /// caller's current global environment.
     pub(in super::super) fn test262_create_realm(&mut self) -> Result<Value, RuntimeError> {
-        let mut realm = Box::new(Vm::new(self.config)?);
+        let mut realm = Vm::new(self.config)?;
         // Realms created by one Test262 host execute in the same agent. The
         // GlobalSymbolRegistry is agent-wide even though every Realm keeps
         // its own global object and intrinsics.
         realm.symbol_registry = Rc::clone(&self.symbol_registry);
+        realm.inherit_document_policy(self)?;
         // A Test262 realm exposes the same host interface as its creator.
         // In particular, the record returned by createRealm must provide an
         // evalScript function that evaluates in this child Realm.
         realm.install_test262_harness()?;
+        realm.synchronize_scheduling_usage()?;
+        let realm = realm_cells::RealmHandle::new(realm)?;
         let prototype = self.object_prototype;
         let base = self.stack.len();
         let mut published_realm = None;
         let result = (|| {
             let global = self.with_roots(|heap| heap.alloc_object(Some(prototype)))?;
             self.stack.push(Value::Object(global));
-            let foreign_global = *realm.globals.get("globalThis").expect(
+            let foreign_global = *realm.borrow().globals.get("globalThis").expect(
                 "install_test262_harness initialized and retained this fresh realm's global",
             );
-            let target_root = realm.heap.root(foreign_global).expect(
-                "the unexposed fresh realm has consumed only the finite harness root registrations",
-            );
+            let target_root = realm.borrow_mut().heap.root(foreign_global)?;
 
             let record = self.with_roots(|heap| heap.alloc_object(Some(prototype)))?;
             self.stack.push(Value::Object(record));
             self.define_data(record, "global", Value::Object(global), true, true, true)?;
+            let mut wrappers = MembraneMap::default();
+            let wrapper_slot = wrappers.prepare_insert(self.host_scheduling.as_ref())?;
+            let realm_slot = self
+                .test262_realms
+                .prepare_insert(self.host_scheduling.as_ref())?;
+            let value_slot = self
+                .test262_foreign_values
+                .prepare_insert(self.host_scheduling.as_ref())?;
             // Acquire the parent root immediately before publication. Earlier
             // allocations can fail while both objects are still stack roots.
             let wrapper_root = self.heap.root(global)?;
+            wrappers.commit(wrapper_slot);
+            wrappers.insert(foreign_global, global);
+            self.test262_realms.commit(realm_slot);
+            self.test262_foreign_values.commit(value_slot);
             self.test262_realms.insert(
                 global,
                 Test262Realm {
                     vm: realm,
-                    wrappers: HashMap::from([(foreign_global, global)]),
-                    imported_sources: HashMap::new(),
-                    imported_values: HashMap::new(),
-                    shadow_realm_reexports: HashMap::new(),
+                    wrappers,
+                    imported_sources: MembraneMap::default(),
+                    imported_values: MembraneMap::default(),
+                    shadow_realm_reexports: MembraneMap::default(),
                 },
             );
             published_realm = Some(global);
@@ -2326,6 +2241,8 @@ impl Vm {
                 // Every child root belongs to this private heap. No user code
                 // has received the failed realm or one of its facades.
                 self.test262_realms.remove(&realm_id);
+                self.test262_realms.release_empty();
+                self.test262_foreign_values.release_empty();
             }
         }
         self.stack.truncate(base);
@@ -2391,6 +2308,9 @@ fn foreign_constructor_intrinsic(function: NativeFunction) -> Option<&'static st
 /// Which operands of a built-in of another Realm decide that it must run in
 /// the calling Realm's `Vm` (see `runs_where_its_operands_live`).
 enum OperandPolicy {
+    /// A branded getter can inspect a local receiver's slots without transport.
+    /// Foreign facades keep their existing owning-realm transport path.
+    LocalReceiver,
     /// The function checks its receiver's internal slots or accessors, so it
     /// runs here only when the receiver is not the callee Realm's own.
     Receiver,
@@ -2411,6 +2331,17 @@ enum OperandPolicy {
 fn runs_where_its_operands_live(function: NativeFunction) -> Option<OperandPolicy> {
     Some(match function {
         NativeFunction::Atomics(_) => OperandPolicy::FirstArgument,
+        // These getters never read indexed properties or copy buffer bytes.
+        // Snapshotting a local Array before its brand check would execute its
+        // getters, possibly re-entering the accessor currently being called.
+        NativeFunction::ArrayBufferByteLength
+        | NativeFunction::ArrayBufferDetached
+        | NativeFunction::ArrayBufferMaxByteLength
+        | NativeFunction::ArrayBufferResizable
+        | NativeFunction::ArrayBufferImmutable
+        | NativeFunction::SharedArrayBufferByteLength
+        | NativeFunction::SharedArrayBufferMaxByteLength
+        | NativeFunction::SharedArrayBufferGrowable => OperandPolicy::LocalReceiver,
         NativeFunction::ArrayAt
         | NativeFunction::ArrayFill
         | NativeFunction::ArrayCopyWithin

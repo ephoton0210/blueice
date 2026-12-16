@@ -35,7 +35,8 @@ use debugger_support::{
     PendingDebuggerExecution,
 };
 pub use debugger_support::{
-    JavaScriptPageDebuggerBreakpoint, JavaScriptPageDebuggerError,
+    JavaScriptPageDebuggerBreakpoint, JavaScriptPageDebuggerEmittedOriginalPosition,
+    JavaScriptPageDebuggerEmittedPausedRootLocation, JavaScriptPageDebuggerError,
     JavaScriptPageDebuggerExceptionLocation, JavaScriptPageDebuggerExceptionLocationTarget,
     JavaScriptPageDebuggerExecutionState, JavaScriptPageDebuggerFrame,
     JavaScriptPageDebuggerLinkedExecutionState, JavaScriptPageDebuggerLinkedScopeSnapshot,
@@ -68,8 +69,9 @@ pub use debugger_support::{
     JavaScriptPageDebuggerStaticMetadataSymbolTypeTarget,
     JavaScriptPageDebuggerStaticMetadataTypeDisplay, JavaScriptPageDebuggerStaticMetadataTypeId,
     JavaScriptPageDebuggerStaticMetadataTypeTarget, JavaScriptPageDebuggerStaticScopeRelation,
-    JavaScriptPageDebuggerStaticScopeTarget, JavaScriptPageDebuggerValuePreview,
-    JavaScriptPageDebuggerValueTarget,
+    JavaScriptPageDebuggerStaticScopeTarget, JavaScriptPageDebuggerSystemStackFrame,
+    JavaScriptPageDebuggerSystemStackLocations, JavaScriptPageDebuggerSystemStackSnapshot,
+    JavaScriptPageDebuggerValuePreview, JavaScriptPageDebuggerValueTarget,
 };
 
 mod debugger_locations;
@@ -168,6 +170,33 @@ pub enum BlueTsPageExecutionReport {
 /// executor may both implement it, but a session selects at most one owner for
 /// a page at a time.
 pub trait PageJavaScriptExecutor {
+    /// Reads bounded copied diagnostics; never resumes page execution.
+    fn drain_console(
+        &mut self,
+        _tabs: &TabManager,
+        _tab: TabId,
+    ) -> io::Result<blueice_ipc::console::ConsoleMessages> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Page console is unavailable",
+        ))
+    }
+    /// Earliest runnable page task, in Core's monotonic clock. A child
+    /// supplies a relative delay rather than sharing its clock epoch.
+    fn next_task_wake(&self) -> Option<std::time::Instant> {
+        None
+    }
+
+    /// A distinct frame-scheduled script entry, called before the session's
+    /// dirty layout/paint publication. It does not drain ordinary task sources.
+    fn run_render_opportunities_serving_script(
+        &mut self,
+        _tabs: &mut TabManager,
+        _script_requests: Option<&ScriptRequestReceiver>,
+    ) -> io::Result<()> {
+        Ok(())
+    }
+
     /// Synchronizes current tab/document state and records bounded source-free
     /// execution results.
     fn synchronize_and_execute(&mut self, tabs: &TabManager) -> io::Result<()>;

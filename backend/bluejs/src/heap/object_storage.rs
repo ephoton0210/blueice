@@ -286,8 +286,11 @@ impl Heap {
         }
         obj.attributes.insert(key.clone(), merged);
         obj.bytes = obj.bytes - old_property - old_attributes + new_property + new_attributes;
-        self.managed_bytes =
-            self.managed_bytes - old_property - old_attributes + new_property + new_attributes;
+        self.managed_bytes.set(
+            self.managed_bytes.get() - old_property - old_attributes
+                + new_property
+                + new_attributes,
+        );
         let mapped_update = if length_failed || descriptor_is_accessor {
             None
         } else {
@@ -381,10 +384,14 @@ impl Heap {
             .next_object
             .checked_add(1)
             .ok_or(HeapError::IdExhausted)?;
-        let mut protected = None;
+        if let Some(error) = &self.collection_error {
+            return Err(*error);
+        }
         if self.nursery.len() >= self.config.nursery_capacity {
-            protected = Some(allocation_references(&kind, prototype));
-            self.minor_gc(protected.as_deref().expect("allocated above"));
+            if self.collection_deferred {
+                return Err(HeapError::CollectionDeferred);
+            }
+            self.minor_gc(ProtectedRoots::Allocation(&kind, prototype))?;
         }
         let bytes = OBJECT_BYTES
             + match &kind {
@@ -392,7 +399,9 @@ impl Heap {
                 | ObjectKind::StringIterator { string, .. }
                 | ObjectKind::RegExpIterator { string, .. } => string.byte_len(),
                 ObjectKind::ArrayBuffer { bytes, .. } => bytes.len(),
-                ObjectKind::WebFileList(files) => files.len().saturating_mul(size_of::<ObjectId>()),
+                ObjectKind::WebFileList(files) => {
+                    files.capacity().saturating_mul(size_of::<ObjectId>())
+                }
                 ObjectKind::WebDataTransfer(store) => store.bytes(),
                 ObjectKind::WebDragEvent(state) => state.bytes(),
                 ObjectKind::WebEventTarget(state) => state.bytes(),
@@ -404,11 +413,7 @@ impl Heap {
                 ObjectKind::WebAbortSignal(state) => state.bytes(),
                 ObjectKind::WebAbortController(_) => 0,
                 ObjectKind::WebUrl(url) => size_of::<url::Url>() + url.as_str().len(),
-                ObjectKind::WebBlob(blob) => blob
-                    .bytes
-                    .len()
-                    .saturating_add(blob.media_type.byte_len())
-                    .saturating_add(blob.file.as_ref().map_or(0, |(name, _)| name.byte_len())),
+                ObjectKind::WebBlob(blob) => blob.owned_buffer_bytes(),
                 ObjectKind::RegExp(regexp) => exotic::regexp_bytes(regexp),
                 ObjectKind::Collator { data, .. } => data.bytes(),
                 ObjectKind::NumberFormat { data, .. } => data.bytes(),
@@ -440,25 +445,19 @@ impl Heap {
                 ObjectKind::Arguments { parameter_map } => {
                     parameter_map.len() * size_of::<(PropertyName, ObjectId)>()
                 }
-                ObjectKind::ModuleNamespace { exports } => {
-                    let mut bytes = 0;
-                    for (name, _) in exports {
-                        bytes += name.byte_len() + size_of::<(JsString, ObjectId)>();
-                    }
-                    bytes
-                }
+                ObjectKind::ModuleNamespace { exports } => namespace_export_bytes(exports),
                 _ => 0,
             };
         // Below the major-collection trigger (which never exceeds the heap
         // limit) there is nothing to collect and nothing to refuse.
         if self
             .managed_bytes
+            .get()
             .checked_add(bytes)
             .is_none_or(|total| total >= self.next_major_bytes)
+            || self.managed_bytes.would_exceed(bytes)
         {
-            let protected =
-                protected.get_or_insert_with(|| allocation_references(&kind, prototype));
-            self.ensure_room(bytes, protected)?;
+            self.ensure_room_protected(bytes, ProtectedRoots::Allocation(&kind, prototype))?;
         }
         let id = ObjectId {
             heap: self.identity,
@@ -470,9 +469,9 @@ impl Heap {
             Object {
                 kind,
                 is_html_dda: false,
-                properties: HashMap::new(),
+                properties: Default::default(),
                 order: Vec::new(),
-                attributes: HashMap::new(),
+                attributes: Default::default(),
                 private: None,
                 extensible: true,
                 prototype,
@@ -481,7 +480,7 @@ impl Heap {
             },
         );
         self.nursery.push(id);
-        self.managed_bytes += bytes;
+        self.managed_bytes.add(bytes);
         Ok(id)
     }
 
@@ -498,6 +497,7 @@ impl Heap {
             .next_root
             .checked_add(1)
             .ok_or(HeapError::IdExhausted)?;
+        self.roots.prepare_registration()?;
         let id = RootId {
             heap: self.identity,
             serial: self.next_root,
@@ -542,6 +542,23 @@ impl Heap {
                 .ok_or(HeapError::UninitializedModuleExport);
         }
         Ok(self.objects[&object].own_property(&key))
+    }
+
+    /// Borrows an own string data property without allocating a key or a
+    /// copy of the value; diagnostics use it for `name`/`message` text.
+    pub(crate) fn own_string_property_ref(
+        &self,
+        object: ObjectId,
+        name: &str,
+    ) -> Result<Option<&JsString>, HeapError> {
+        Ok(self
+            .object(object)?
+            .properties
+            .iter()
+            .find_map(|(key, value)| match (key, value) {
+                (key, Value::String(text)) if key == name => Some(text),
+                _ => None,
+            }))
     }
 
     /// Ordinary data-property lookup through the prototype chain.
@@ -681,11 +698,36 @@ impl Heap {
             obj.properties.insert(key, value);
             obj.bytes = obj.bytes - old_bytes + new_bytes;
         }
-        self.managed_bytes = self.managed_bytes - old_bytes + new_bytes;
+        self.managed_bytes
+            .set(self.managed_bytes.get() - old_bytes + new_bytes);
         if let (Some(cell), Some(value)) = (mapped_cell, mapped_value) {
             self.set(cell, "value", value)?;
         }
         Ok(())
+    }
+
+    /// Undo publication into the private eval environment after a failed
+    /// batch. Both old/new values are cell IDs, so replacement changes no
+    /// managed bytes and must also work after a document budget is latched.
+    pub(crate) fn restore_eval_environment_cell(
+        &mut self,
+        env: ObjectId,
+        name: &str,
+        previous: Option<ObjectId>,
+    ) {
+        if let Some(cell) = previous {
+            self.write_barrier(env, Some(cell));
+            let object = self.objects.get_mut(&env).expect("rooted eval environment");
+            let value = object
+                .properties
+                .get_mut(&name.into())
+                .expect("published eval cell");
+            debug_assert!(matches!(value, Value::Object(_)));
+            *value = Value::Object(cell);
+        } else {
+            self.delete(env, name)
+                .expect("ordinary eval environment deletion cannot allocate");
+        }
     }
 
     /// Deleting a missing property succeeds, as it does for JS ordinary
@@ -760,7 +802,7 @@ impl Heap {
             let bytes = property_bytes(&key, &value) + removed_attributes;
             obj.order.retain(|name| name != &key);
             obj.bytes -= bytes;
-            self.managed_bytes -= bytes;
+            self.managed_bytes.sub(bytes);
             self.structure_epoch += 1;
         }
         if mapped_cell.is_some() {
@@ -814,12 +856,15 @@ impl Heap {
         Ok(ordered_stored_property_keys(&obj.order, indices, strings))
     }
 
-    /// Ascending canonical integer-index keys (`"0"`, `"1"`, ...) of every own
+    /// Borrowed canonical integer-index keys (`"0"`, `"1"`, ...) of every own
     /// string property stored on `object`, or `None` when an index can exist
     /// without being stored (Proxy traps, String and TypedArray elements,
     /// module namespace exports) and the stored keys therefore say nothing
     /// about which indices an `[[HasProperty]]` probe could find.
-    pub(crate) fn own_integer_keys(&self, object: ObjectId) -> Result<Option<Vec<u64>>, HeapError> {
+    pub(crate) fn own_integer_keys_view(
+        &self,
+        object: ObjectId,
+    ) -> Result<Option<impl Iterator<Item = u64> + Clone + '_>, HeapError> {
         let obj = self.object(object)?;
         if self.drag_index_count(object)?.is_some() {
             return Ok(None);
@@ -833,13 +878,22 @@ impl Heap {
         ) {
             return Ok(None);
         }
-        let mut keys: Vec<u64> = obj
-            .order
-            .iter()
-            .filter_map(|key| key.index().map(|index| index as u64))
-            .collect();
-        keys.sort_unstable();
-        Ok(Some(keys))
+        Ok(Some(
+            obj.order
+                .iter()
+                .filter_map(|key| key.index().map(|index| index as u64)),
+        ))
+    }
+
+    // Preserve sorted owned enumeration for existing heap/coverage contracts;
+    // the runtime scanner consumes the borrowed view without this allocation.
+    #[cfg(any(test, coverage))]
+    pub(crate) fn own_integer_keys(&self, object: ObjectId) -> Result<Option<Vec<u64>>, HeapError> {
+        Ok(self.own_integer_keys_view(object)?.map(|keys| {
+            let mut keys: Vec<_> = keys.collect();
+            keys.sort_unstable();
+            keys
+        }))
     }
 
     pub(crate) fn structure_epoch(&self) -> u64 {
@@ -1336,7 +1390,7 @@ mod coverage_tests {
             let mut heap = heap();
             let (arguments, cell) = arguments_object(&mut heap);
             let value = Value::String("x".repeat(200).into());
-            heap.config.max_heap_bytes = heap.managed_bytes + extra;
+            heap.config.max_heap_bytes = heap.managed_bytes.get() + extra;
             let write = heap.set_key(arguments, "0".into(), value.clone());
             let define = heap.define_own_property_key(
                 arguments,
