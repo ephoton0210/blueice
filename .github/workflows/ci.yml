@@ -161,7 +161,13 @@ jobs:
           for dir in /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin; do
             echo "$dir" >> "$GITHUB_PATH"
           done
+      # Keep space for the test executables by omitting historical evidence archives.
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/development/browser_core/phase-18-bluets/**/*.tar.gz
       # Container steps run as root against a runner-owned workspace. Checkout
       # grants trust only in the action's temporary HOME; Git-based inventory
       # tests need the same exact repository in the job's persistent config.
@@ -284,6 +290,9 @@ jobs:
         run: >-
           node --test development/browser_core/phase-18-bluets/tools/ci_inventory_checkout.test.cjs
           .github/scripts/ensure-bluets-inventory-source.test.cjs
+      - name: Report macOS build disk space
+        if: runner.os == 'macOS'
+        run: df -Pk . "$RUNNER_TEMP"
       - name: Build
         run: cargo build --workspace --all-targets
       - name: Test
@@ -351,12 +360,20 @@ jobs:
         if: matrix.scope == 'workspace'
         run: |
           df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
-          # The checkout includes large oracle evidence archives. Reclaim space
-          # from SDKs unused by Rust, Node, and LLVM on this disposable runner.
+          # Reserve space for the instrumented executables and profiles by
+          # removing SDKs unused by Rust, Node, and LLVM on this disposable runner.
           sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc \
             /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
           df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
       - uses: actions/checkout@v4
+        if: matrix.scope == 'workspace'
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/development/browser_core/phase-18-bluets/**/*.tar.gz
+      - uses: actions/checkout@v4
+        if: matrix.scope == 'bluejs'
       # `cargo llvm-cov --workspace` compiles BlueJS integration tests whose
       # fixtures are embedded with `include_str!`; use the same immutable
       # corpus as the cross-platform build-and-test job.
