@@ -320,34 +320,35 @@ jobs:
       - name: Report Windows symlink exclusions
         if: runner.os == 'Windows' && always()
         run: node development/browser_core/phase-18-bluets/tools/report_windows_symlink_tests.cjs
+      # The shorter BlueTS shard also runs the additional checks on Intel.
       - name: NumberFormat Node differential matrix
-        if: matrix.workspace_shard != 'bluets-ge'
+        if: matrix.workspace_shard != 'workspace'
         run: >-
           cargo test --workspace --test node_differential
           number_format_matrix_matches_node -- --exact --ignored --test-threads=2
       - name: NumberFormat interval Node differential matrix
-        if: matrix.workspace_shard != 'bluets-ge'
+        if: matrix.workspace_shard != 'workspace'
         run: >-
           cargo test --workspace --test node_differential
           number_format_range_matrix_matches_node -- --exact --ignored --test-threads=2
       - name: Intl locale-data Node differential matrix
-        if: matrix.workspace_shard != 'bluets-ge'
+        if: matrix.workspace_shard != 'workspace'
         run: >-
           cargo test --workspace --test node_differential
           intl_locale_data_matrix_matches_node -- --exact --ignored --test-threads=2
       - name: Phase 6 human-evidence verifier
-        if: matrix.workspace_shard != 'bluets-ge'
+        if: matrix.workspace_shard != 'workspace'
         run: python3 -m unittest discover -s development/browser_core/phase-6-ai-agent-integration-demo -p test_verify_human_evidence.py
       - name: Clippy
-        if: matrix.workspace_shard != 'bluets-ge'
+        if: matrix.workspace_shard != 'workspace'
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Rustfmt
-        if: runner.os != 'Windows' && matrix.workspace_shard != 'bluets-ge'
+        if: runner.os != 'Windows' && matrix.workspace_shard != 'workspace'
         run: cargo fmt --all -- --check
       # The in-process `candle` backend is behind a cargo feature that no
       # default build enables, so it is built, linted, and tested explicitly.
       - name: candle backend (feature build)
-        if: matrix.workspace_shard != 'bluets-ge'
+        if: matrix.workspace_shard != 'workspace'
         run: |
           cargo clippy -p blueice-ai-assistant --features candle --all-targets -- -D warnings
           cargo test -p blueice-ai-assistant --features candle
