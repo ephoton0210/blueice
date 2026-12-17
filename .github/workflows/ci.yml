@@ -504,10 +504,12 @@ jobs:
         os: [windows-2025, windows-11-arm]
         shard: [core, checker, project, ge2, ge5-1, ge5-2, ge5-3, other, unit]
         include:
-          - { os: ubuntu-24.04, shard: ubuntu-ge5-1-and-2, ubuntu_shards: 'ge5-1 ge5-2' }
-          - { os: ubuntu-24.04, shard: ubuntu-ge5-3, ubuntu_shards: 'ge5-3' }
-          - { os: ubuntu-24.04, shard: ubuntu-remaining, ubuntu_shards: 'other core checker project ge2 unit' }
-          - { os: macos-15, shard: full }
+          - { os: ubuntu-24.04, shard: ubuntu-ge5-1-and-2, unix_shards: 'ge5-1 ge5-2' }
+          - { os: ubuntu-24.04, shard: ubuntu-ge5-3, unix_shards: 'ge5-3' }
+          - { os: ubuntu-24.04, shard: ubuntu-remaining, unix_shards: 'other core checker project ge2 unit' }
+          - { os: macos-15, shard: macos-ge5-1-and-2, unix_shards: 'ge5-1 ge5-2' }
+          - { os: macos-15, shard: macos-ge5-3, unix_shards: 'ge5-3' }
+          - { os: macos-15, shard: macos-remaining, unix_shards: 'other core checker project ge2 unit' }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -531,12 +533,12 @@ jobs:
       - name: Select pinned oracle commands
         run: >-
           node development/browser_core/phase-18-bluets/tools/select_oracle_commands.cjs
-          ${{ (matrix.shard == 'full' || matrix.ubuntu_shards != '') && '--ge5' || ((matrix.shard == 'other' || startsWith(matrix.shard, 'ge5-')) && '--ge5-bluets-only' || '') }}
+          ${{ matrix.unix_shards != '' && '--ge5' || ((matrix.shard == 'other' || startsWith(matrix.shard, 'ge5-')) && '--ge5-bluets-only' || '') }}
       - name: Pin the selected compiler before Windows shard builds
         if: matrix.shard == 'other' || startsWith(matrix.shard, 'ge5-')
         run: node .github/scripts/pin-ge5-compiler.cjs
-      - name: Pin the selected compiler before Ubuntu shard builds
-        if: matrix.ubuntu_shards != ''
+      - name: Pin the selected compiler before ${{ matrix.os == 'ubuntu-24.04' && 'Ubuntu' || 'macOS' }} shard builds
+        if: matrix.unix_shards != ''
         run: node .github/scripts/pin-ge5-compiler.cjs
       - name: Verify cross-platform oracle support
         run: >-
@@ -552,31 +554,21 @@ jobs:
           development/browser_core/phase-18-bluets/tools/virtual_compiler_host.test.cjs
           development/browser_core/phase-18-bluets/tools/select_oracle_commands.test.cjs
           .github/scripts/measure-compatibility-cases.test.cjs
-      - name: Run every pinned TypeScript 5.9.3 oracle of BlueTSC and its direct bridge
-        if: matrix.shard == 'full'
-        # Every `#[ignore]` test of the two crates is a differential suite against
-        # the pinned compiler (accepted/rejected matrices, emitted JavaScript run
-        # under Node, declarations, option combinations, direct-runtime parity), so
-        # none may be skipped: one that fails fails the job.
-        env:
-          FORCE_COLOR: "0"
-        run: cargo test -p blueice-bluets -p blueice-bluets-bluejs --no-fail-fast -- --ignored --test-threads=2
       - name: Verify Windows Oracle shard coverage
-        if: matrix.shard != 'full'
         run: node --test .github/scripts/windows-oracle-shards.test.cjs .github/scripts/pin-ge5-compiler.test.cjs
       - name: Run pinned TypeScript 5.9.3 Windows Oracle shard
-        if: matrix.shard != 'full' && matrix.ubuntu_shards == ''
+        if: matrix.unix_shards == ''
         env:
           FORCE_COLOR: "0"
         run: node .github/scripts/windows-oracle-shards.cjs ${{ matrix.shard }}
-      - name: Run pinned TypeScript 5.9.3 Ubuntu Oracle shards
-        if: matrix.ubuntu_shards != ''
+      - name: Run pinned TypeScript 5.9.3 ${{ matrix.os == 'ubuntu-24.04' && 'Ubuntu' || 'macOS' }} Oracle shards
+        if: matrix.unix_shards != ''
         env:
           FORCE_COLOR: "0"
           RUST_TEST_THREADS: "2"
-          UBUNTU_ORACLE_SHARDS: ${{ matrix.ubuntu_shards }}
+          UNIX_ORACLE_SHARDS: ${{ matrix.unix_shards }}
         run: |
-          read -r -a shards <<< "$UBUNTU_ORACLE_SHARDS"
+          read -r -a shards <<< "$UNIX_ORACLE_SHARDS"
           failed=0
           for shard in "${shards[@]}"; do
             node .github/scripts/windows-oracle-shards.cjs "$shard" || failed=1
