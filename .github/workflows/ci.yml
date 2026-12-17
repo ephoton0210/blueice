@@ -167,6 +167,7 @@ jobs:
           done
       # Keep space for the test executables by omitting historical evidence archives.
       - uses: actions/checkout@v4
+        id: source_checkout
         with:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -318,7 +319,7 @@ jobs:
         if: runner.os == 'Windows'
         run: node --test development/browser_core/phase-18-bluets/tools/report_windows_symlink_tests.test.cjs
       - name: Report Windows symlink exclusions
-        if: runner.os == 'Windows' && always()
+        if: runner.os == 'Windows' && !cancelled() && steps.source_checkout.outcome == 'success'
         run: node development/browser_core/phase-18-bluets/tools/report_windows_symlink_tests.cjs
       # The shorter BlueTS shard also runs the additional checks on Intel.
       - name: NumberFormat Node differential matrix
@@ -536,6 +537,7 @@ jobs:
           - { os: macos-15, shard: macos-remaining, unix_shards: 'other core checker project ge2 unit' }
     steps:
       - uses: actions/checkout@v4
+        id: source_checkout
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-node@v4
         with:
@@ -599,7 +601,7 @@ jobs:
           done
           exit "$failed"
       - name: Report Windows symlink exclusions
-        if: runner.os == 'Windows' && always()
+        if: runner.os == 'Windows' && !cancelled() && steps.source_checkout.outcome == 'success'
         run: node development/browser_core/phase-18-bluets/tools/report_windows_symlink_tests.cjs
 
 
