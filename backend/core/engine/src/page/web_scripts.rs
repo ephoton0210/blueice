@@ -1398,27 +1398,45 @@ mod tests {
 
     #[test]
     fn large_binary_data_crosses_into_the_native_side_without_walking_it_in_script() {
-        // 1 MiB through a WebGL buffer and a 2D canvas read-back. With the script-side
-        // base64 (one character at a time, re-reading a long string each step) this took
-        // minutes; natively it is milliseconds, so a generous bound separates them.
+        // Count the native Base64 calls so the 1 MiB transfers can detect the
+        // per-byte script fallback even on a slow or coverage-instrumented runner.
         let mut page = page(
             "<body><canvas id=c width=512 height=512></canvas><script>\
+             const size = 512 * 512 * 4;\
+             const encoded = [], decoded = [];\
+             const toBase64 = Uint8Array.prototype.toBase64;\
+             const fromBase64 = Uint8Array.fromBase64;\
+             Uint8Array.prototype.toBase64 = function() {\
+                 encoded.push(this.length); return toBase64.call(this);\
+             };\
+             Uint8Array.fromBase64 = function(text) {\
+                 const bytes = fromBase64(text); decoded.push(bytes.length); return bytes;\
+             };\
              const gl = document.getElementById('c').getContext('webgl');\
-             const data = new Uint8Array(1 << 20); for (let i = 0; i < data.length; i++) data[i] = i & 255;\
-             const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);\
-             const t0 = performance.now();\
-             gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);\
-             const pixels = new Uint8Array(512 * 512 * 4);\
+             const buffer = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buffer);\
+             gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(size), gl.STATIC_DRAW);\
+             gl.clearColor(1, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);\
+             const pixels = new Uint8Array(size);\
              gl.readPixels(0, 0, 512, 512, gl.RGBA, gl.UNSIGNED_BYTE, pixels);\
              const g2 = document.createElement('canvas'); g2.width = 512; g2.height = 512;\
-             const c2 = g2.getContext('2d'); const img = c2.getImageData(0, 0, 512, 512);\
-             c2.putImageData(img, 0, 0);\
-             console.log('RESULT ' + (performance.now() - t0 < 5000) + ' ' + g2.toDataURL().length);\
+             const c2 = g2.getContext('2d');\
+             c2.fillStyle = '#00ff00'; c2.fillRect(511, 511, 1, 1);\
+             const img = c2.getImageData(0, 0, 512, 512);\
+             c2.clearRect(0, 0, 512, 512); c2.putImageData(img, 0, 0);\
+             const restored = c2.getImageData(511, 511, 1, 1).data;\
+             console.log('RESULT ' + [encoded.join(','), decoded.join(','),\
+                 pixels.subarray(0, 4).join(','), pixels.subarray(size - 4).join(','),\
+                 restored.join(',')].join(' '));\
              </script></body>",
         );
         page.settle();
         let log = page.web_console().join("\n");
-        assert!(log.contains("RESULT true "), "{log}");
+        assert!(
+            log.contains(
+                "RESULT 1048576,1048576 1048576,1048576,4 255,0,0,255 255,0,0,255 0,255,0,255"
+            ),
+            "{log}"
+        );
     }
 
     #[test]
