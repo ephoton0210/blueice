@@ -98,9 +98,13 @@ jobs:
           - { label: "Windows 11 VS2026 arm64", os: windows-11-vs2026-arm }
           # --- Native runners: macOS ---
           - { label: "macOS 26 arm64", os: macos-26 }
-          - { label: "macOS 26 x86_64", os: macos-26-intel }
+          # The full Intel suite exceeds the six-hour hosted runner limit.
+          # Each pair runs the same workspace build with complementary tests.
+          - { label: "macOS 26 x86_64", os: macos-26-intel, workspace_shard: workspace }
+          - { label: "macOS 26 x86_64 / BlueTS GE and diagnostics", os: macos-26-intel, workspace_shard: bluets-ge, cache_key: "macOS 26 x86_64" }
           - { label: "macOS 15 arm64", os: macos-15 }
-          - { label: "macOS 15 x86_64", os: macos-15-intel }
+          - { label: "macOS 15 x86_64", os: macos-15-intel, workspace_shard: workspace }
+          - { label: "macOS 15 x86_64 / BlueTS GE and diagnostics", os: macos-15-intel, workspace_shard: bluets-ge, cache_key: "macOS 15 x86_64" }
           # --- Red Hat and SUSE ---
           # GitHub offers no RHEL or SUSE runner, so these run in the
           # vendors' own userland images on an Ubuntu runner of the matching
@@ -269,12 +273,11 @@ jobs:
             $cldr/cldr-json $cldr/locale_information_data.verify.b64
           node $tools/compare_cldr_payloads.mjs \
             $data/locale_information_data.b64 $cldr/locale_information_data.verify.b64
-      # Keyed per matrix leg: the distro legs share one runner OS/arch, and
-      # a `target/` (build scripts, C objects) built against one distro's
-      # glibc must never be restored into another's.
+      # Keep distro caches separate even when they share a runner OS/arch.
+      # The two test shards on each Intel runner build the same workspace.
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.label }}
+          key: ${{ matrix.cache_key || matrix.label }}
       # `backend/core/html/tests/wpt_corpus.rs`'s WPT tree-construction
       # gate (see `testing/TEST_PLAN.md`) needs this checked out or it
       # just skips itself -- a sparse partial clone of the one
@@ -296,7 +299,21 @@ jobs:
       - name: Build
         run: cargo build --workspace --all-targets
       - name: Test
+        if: matrix.workspace_shard == ''
         run: cargo test --workspace -- --test-threads=2
+      - name: Test macOS Intel workspace shard
+        if: matrix.workspace_shard != ''
+        shell: bash
+        env:
+          WORKSPACE_SHARD: ${{ matrix.workspace_shard }}
+        run: |
+          node --test .github/scripts/run-workspace-test-shard.test.cjs
+          runner=$(node -p 'JSON.stringify([process.execPath, process.argv[1], process.argv[2]])' \
+            "$GITHUB_WORKSPACE/.github/scripts/run-workspace-test-shard.cjs" "$WORKSPACE_SHARD")
+          cargo test --workspace --tests --config "target.x86_64-apple-darwin.runner=$runner" -- --test-threads=2
+      - name: Test macOS Intel workspace documentation
+        if: matrix.workspace_shard == 'workspace'
+        run: cargo test --workspace --doc -- --test-threads=2
       - name: Verify Windows symlink exclusion inventory
         if: runner.os == 'Windows'
         run: node --test development/browser_core/phase-18-bluets/tools/report_windows_symlink_tests.test.cjs
@@ -304,27 +321,33 @@ jobs:
         if: runner.os == 'Windows' && always()
         run: node development/browser_core/phase-18-bluets/tools/report_windows_symlink_tests.cjs
       - name: NumberFormat Node differential matrix
+        if: matrix.workspace_shard != 'bluets-ge'
         run: >-
           cargo test --workspace --test node_differential
           number_format_matrix_matches_node -- --exact --ignored --test-threads=2
       - name: NumberFormat interval Node differential matrix
+        if: matrix.workspace_shard != 'bluets-ge'
         run: >-
           cargo test --workspace --test node_differential
           number_format_range_matrix_matches_node -- --exact --ignored --test-threads=2
       - name: Intl locale-data Node differential matrix
+        if: matrix.workspace_shard != 'bluets-ge'
         run: >-
           cargo test --workspace --test node_differential
           intl_locale_data_matrix_matches_node -- --exact --ignored --test-threads=2
       - name: Phase 6 human-evidence verifier
+        if: matrix.workspace_shard != 'bluets-ge'
         run: python3 -m unittest discover -s development/browser_core/phase-6-ai-agent-integration-demo -p test_verify_human_evidence.py
       - name: Clippy
+        if: matrix.workspace_shard != 'bluets-ge'
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Rustfmt
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && matrix.workspace_shard != 'bluets-ge'
         run: cargo fmt --all -- --check
       # The in-process `candle` backend is behind a cargo feature that no
       # default build enables, so it is built, linted, and tested explicitly.
       - name: candle backend (feature build)
+        if: matrix.workspace_shard != 'bluets-ge'
         run: |
           cargo clippy -p blueice-ai-assistant --features candle --all-targets -- -D warnings
           cargo test -p blueice-ai-assistant --features candle
