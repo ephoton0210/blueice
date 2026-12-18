@@ -50,6 +50,23 @@ function projectCheckoutIoTool(contract, correction, actual) {
     return Buffer.from(correction.beforeText);
 }
 
+function projectGeneratorSwitchOracleTool(contract, correction, actual) {
+    const name = 'verify_ge5_generator_switch_roles.cjs';
+    assert.equal(correction.schemaVersion, 1);
+    assert.equal(correction.path, 'development/browser_core/phase-18-bluets/tools/' + name);
+    assert.equal(correction.baseContractSha256, '962d5b8062eddf41fba8d5ee74c98b2ab80d9d5f8f87e59a4554161b9200e461');
+    assert.equal(correction.kind, 'bounded-generator-switch-verifier-host-correction');
+    assert.equal(correction.beforeSha256, contract.preservation.originalToolHashes[name]);
+    assert.equal(sha(correction.beforeText), correction.beforeSha256);
+    assert.equal(correction.afterSha256, 'bbc54f3f18c070930a9491dc1effbc92826c424615e1cc6cf1bab3c7d28030de');
+    assert.equal(sha(actual), correction.afterSha256, 'exact bounded generator-switch verifier');
+    for (const key of ['fixtureChanges','nativeExpectedOutputChanges','compilerChanges'])
+        assert.deepEqual(correction[key], []);
+    assert.equal(correction.regressionRequirementsUnchanged, true);
+    // Project the exact host repair back to the immutable historical tool.
+    return Buffer.from(correction.beforeText);
+}
+
 function validateOracleHostCorrections(contract, record, readTool) {
     const prefix = 'development/browser_core/phase-18-bluets/tools/';
     const names = ['record_gt4_overload_chains.cjs', 'record_gt8_return_context.cjs'];
@@ -115,10 +132,12 @@ function oracleHostCorrections(contract) {
     assert.equal(digest, '1a76a2c91a3b31cab75ae67075d12e5e32b2ecf378037f4e5a205d7a65a650fd');
     const checkoutPath = path.join(phase,'ERASED_TYPE_REGIONS_CHECKOUT_IO_CORRECTION.json');
     const checkout = fs.existsSync(checkoutPath) ? JSON.parse(fs.readFileSync(checkoutPath)) : null;
+    const generatorSwitch = JSON.parse(fs.readFileSync(path.join(phase, 'GE5_GENERATOR_SWITCH_ORACLE_HOST_CORRECTION.json')));
     validateOracleHostCorrections(contract, JSON.parse(bytes), name => {
         const actual = fs.readFileSync(path.join(phase,'tools',name));
-        return checkout && name === 'ci_inventory_checkout.test.cjs'
-            ? projectCheckoutIoTool(contract,checkout,actual) : actual;
+        if (checkout && name === 'ci_inventory_checkout.test.cjs') return projectCheckoutIoTool(contract,checkout,actual);
+        if (name === 'verify_ge5_generator_switch_roles.cjs') return projectGeneratorSwitchOracleTool(contract,generatorSwitch,actual);
+        return actual;
     });
     return digest;
 }
@@ -210,4 +229,4 @@ function toolHashes() {
         'assertion_results/policy.test.cjs'].map(name => [name,sha(fs.readFileSync(path.join(phase,'tools',name)))]));
 }
 
-module.exports = {...base, fixture, phase, read, authorities, capture, completeMap, toolHashes, validateOracleHostCorrections, projectCheckoutIoTool};
+module.exports = {...base, fixture, phase, read, authorities, capture, completeMap, toolHashes, validateOracleHostCorrections, projectCheckoutIoTool, projectGeneratorSwitchOracleTool};

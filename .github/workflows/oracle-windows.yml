@@ -13,6 +13,7 @@ on:
     paths:
       - ".github/workflows/oracle-windows.yml"
       - ".github/scripts/windows-oracle-shards*.cjs"
+      - ".github/scripts/pin-ge5-compiler*.cjs"
       - ".github/scripts/measure-compatibility-cases.test.cjs"
       - "backend/bluets/tests/**"
       - "backend/bluets-bluejs/tests/**"
@@ -37,6 +38,7 @@ jobs:
         shard: [core, checker, project, ge2, ge5-1, ge5-2, ge5-3, other, unit]
     steps:
       - uses: actions/checkout@v4
+        id: source_checkout
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-node@v4
         with:
@@ -59,6 +61,9 @@ jobs:
         run: >-
           node development/browser_core/phase-18-bluets/tools/select_oracle_commands.cjs
           ${{ (matrix.shard == 'other' || startsWith(matrix.shard, 'ge5-')) && '--ge5-bluets-only' || '' }}
+      - name: Pin the selected compiler before Windows shard builds
+        if: matrix.shard == 'other' || startsWith(matrix.shard, 'ge5-')
+        run: node .github/scripts/pin-ge5-compiler.cjs
       - name: Verify cross-platform oracle support
         run: >-
           node --test --test-concurrency=2
@@ -74,11 +79,11 @@ jobs:
           development/browser_core/phase-18-bluets/tools/select_oracle_commands.test.cjs
           .github/scripts/measure-compatibility-cases.test.cjs
       - name: Verify shard assignment
-        run: node --test .github/scripts/windows-oracle-shards.test.cjs
+        run: node --test .github/scripts/windows-oracle-shards.test.cjs .github/scripts/pin-ge5-compiler.test.cjs
       - name: Run pinned TypeScript 5.9.3 oracle shard ${{ matrix.shard }}
         env:
           FORCE_COLOR: "0"
         run: node .github/scripts/windows-oracle-shards.cjs ${{ matrix.shard }}
       - name: Report Windows symlink exclusions
-        if: always()
+        if: runner.os == 'Windows' && !cancelled() && steps.source_checkout.outcome == 'success'
         run: node development/browser_core/phase-18-bluets/tools/report_windows_symlink_tests.cjs
