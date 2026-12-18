@@ -26,11 +26,15 @@ impl ModuleChecker<'_> {
                 }
             }
         }
-        match self.infer_expression(receiver, scope) {
+        let value = self.infer_expression(receiver, scope);
+        match value.semantic_type() {
             Type::Function { parameters, result } => Some(FunctionSignature {
-                parameters,
+                parameters: parameters.clone(),
                 type_parameters: Vec::new(),
-                return_type: *result,
+                return_type: result
+                    .as_ref()
+                    .clone()
+                    .with_runtime_qualifiers(value.runtime_qualifiers()),
             }),
             _ => None,
         }
@@ -48,7 +52,7 @@ impl ModuleChecker<'_> {
             return Some(Type::Any);
         }
         if member == "bind" {
-            let count = split_call_arguments(arguments)?.len().saturating_sub(1);
+            let count = self.call_arguments(arguments)?.len().saturating_sub(1);
             return Some(Type::Function {
                 parameters: signature
                     .parameters
@@ -74,7 +78,7 @@ impl ModuleChecker<'_> {
         let Some(signature) = self.method_signature(receiver, member, scope) else {
             return false;
         };
-        let Some(arguments) = split_call_arguments(arguments) else {
+        let Some(arguments) = self.call_arguments(arguments) else {
             return true;
         };
         if !self.checking.strict_bind_call_apply {
@@ -136,9 +140,19 @@ impl ModuleChecker<'_> {
                 return true;
             }
             let actual = self.infer_expression(arguments[0], scope);
-            match actual {
-                Type::Tuple(elements) => elements.into_iter().map(|e| e.annotation).collect(),
-                Type::Array(element) if parameters.iter().all(|p| p.rest) => vec![*element],
+            match actual.semantic_type() {
+                Type::Tuple(elements) => elements
+                    .iter()
+                    .map(|e| {
+                        e.annotation
+                            .clone()
+                            .with_runtime_qualifiers(actual.runtime_qualifiers())
+                    })
+                    .collect(),
+                Type::Array(element) if parameters.iter().all(|p| p.rest) => vec![element
+                    .as_ref()
+                    .clone()
+                    .with_runtime_qualifiers(actual.runtime_qualifiers())],
                 Type::Any => return true,
                 _ => {
                     let tokens = strip_outer_parentheses(arguments[0]);
@@ -147,7 +161,7 @@ impl ModuleChecker<'_> {
                     {
                         let mut items = tokens[1..].to_vec();
                         items.last_mut().expect("array has closing bracket").text = ")".to_string();
-                        split_call_arguments(&items)
+                        self.call_arguments(&items)
                             .unwrap_or_default()
                             .iter()
                             .map(|a| self.infer_expression(a, scope))
@@ -162,6 +176,22 @@ impl ModuleChecker<'_> {
                     }
                 }
             }
+        } else if member == "call"
+            && arguments
+                .iter()
+                .any(|argument| argument.first().is_some_and(|token| token.is("...")))
+        {
+            let mut callable = signature.clone();
+            callable
+                .parameters
+                .retain(|parameter| parameter.name != "this");
+            self.expanded_call_argument_types_for(arguments, scope, &[callable])
+                .unwrap_or_else(|()| {
+                    arguments
+                        .iter()
+                        .map(|argument| self.infer_expression(argument, scope))
+                        .collect()
+                })
         } else {
             arguments
                 .iter()

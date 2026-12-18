@@ -8,13 +8,61 @@ use super::*;
 use blueice_bluets::{Diagnostic, Project};
 use serde_json::Value;
 mod args;
+mod declaration_diagnostics;
+mod explanations;
 mod output;
-mod presentation;
+mod program;
+use program::compile_project;
+pub(crate) mod presentation;
 mod source_maps;
 mod statistics;
 use args::Args;
 
+#[derive(Default)]
+pub(super) struct BuildObservation {
+    pub(super) emitted_outputs: Vec<PathBuf>,
+    pub(super) emitted_declarations: BTreeMap<PathBuf, PathBuf>,
+    pub(super) emitted_runtimes: BTreeMap<PathBuf, PathBuf>,
+    pub(super) resolution_inputs: Vec<PathBuf>,
+    pub(super) publication_refused: bool,
+}
+
+fn refuse_publication(observations: &mut Option<&mut BuildObservation>) {
+    if let Some(observation) = observations.as_deref_mut() {
+        observation.publication_refused = true;
+    }
+}
+
 pub(super) fn run(arguments: Vec<String>) -> ExitCode {
+    run_with_mode(arguments, false, &BTreeMap::new(), None)
+}
+
+pub(super) fn show_build_config(project: &Path, diagnostics_json: bool) -> ExitCode {
+    let mut arguments = vec![
+        "--project".into(),
+        project.to_string_lossy().into_owned(),
+        "--showConfig".into(),
+    ];
+    if diagnostics_json {
+        arguments.push("--diagnostics-json".into());
+    }
+    run_with_mode(arguments, true, &BTreeMap::new(), None)
+}
+
+pub(super) fn run_build_project(
+    arguments: Vec<String>,
+    references: &BTreeMap<PathBuf, file_loader::ReferencedOutput>,
+    observations: &mut BuildObservation,
+) -> ExitCode {
+    run_with_mode(arguments, true, references, Some(observations))
+}
+
+fn run_with_mode(
+    arguments: Vec<String>,
+    allow_references: bool,
+    references: &BTreeMap<PathBuf, file_loader::ReferencedOutput>,
+    mut observations: Option<&mut BuildObservation>,
+) -> ExitCode {
     let started = std::time::Instant::now();
     let empty_command = arguments.is_empty();
     let diagnostics_json = arguments
@@ -36,16 +84,45 @@ pub(super) fn run(arguments: Vec<String>) -> ExitCode {
             eprintln!("bluetsc: a command is required\n\n{}", usage());
             return ExitCode::FAILURE;
         }
-        Err(error) => return failure(&error, pretty, diagnostics_json, args::diagnostic(&error)),
+        Err(error) => {
+            let diagnostics = args::diagnostics(&error);
+            if diagnostics.is_empty() {
+                return failure(&error, pretty, diagnostics_json, None);
+            }
+            if diagnostics_json {
+                for diagnostic in diagnostics {
+                    eprintln!("{}", diagnostic.to_json());
+                }
+            } else {
+                print!(
+                    "{}",
+                    presentation::format(&diagnostics, &BTreeMap::new(), pretty)
+                );
+            }
+            return ExitCode::FAILURE;
+        }
     };
+    let show_config = args
+        .flags
+        .remove("showConfig")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    args.flags.remove("diagnostics-json");
+    let source_mode = !args.source_files.is_empty();
     let mut config_diagnostic = None;
     let mut config_sources = BTreeMap::new();
     let project_path = args.project.clone();
-    let mut invocation = match resolve_config_with_sources(
-        args.project,
-        &mut config_diagnostic,
-        &mut config_sources,
-    ) {
+    let resolved = if source_mode {
+        tsconfig::resolve_source_files(args.source_files, args.flags.clone())
+    } else {
+        resolve_config_with_sources(
+            args.project,
+            &mut config_diagnostic,
+            &mut config_sources,
+            allow_references,
+        )
+    };
+    let mut invocation = match resolved {
         Ok(invocation) => invocation,
         Err(error) => {
             let pretty = args
@@ -70,12 +147,6 @@ pub(super) fn run(arguments: Vec<String>) -> ExitCode {
             return failure(&error, pretty, diagnostics_json, config_diagnostic);
         }
     };
-    let show_config = args
-        .flags
-        .remove("showConfig")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    args.flags.remove("diagnostics-json");
     if let Err(error) = tsconfig::apply_output_flags(&mut invocation, args.flags) {
         return fail(&error, pretty);
     }
@@ -94,6 +165,7 @@ pub(super) fn run(arguments: Vec<String>) -> ExitCode {
     let no_emit_on_error = enabled("noEmitOnError");
     let show_diagnostics = enabled("diagnostics") && !diagnostics_json;
     let list_files = enabled("listFiles");
+    let explain_files = enabled("explainFiles");
     let list_emitted = enabled("listEmittedFiles");
     if show_config {
         let mut shown = project.show();
@@ -117,32 +189,105 @@ pub(super) fn run(arguments: Vec<String>) -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
+    let mut missing = Vec::new();
+    if source_mode {
+        invocation.entries.retain(|file| {
+            if file.is_file(){return true;}
+            let name=tsconfig::relative_text(&invocation.root,file);
+            let mut diagnostic=Diagnostic::error(blueice_bluets::DiagnosticCode::ModuleNotFound,SourceSpan::new("",0,0),"missing source file")
+                .with_typescript(6053,vec![name]);
+            if let Some(counterpart)=&mut diagnostic.typescript {
+                counterpart.message.push_str("\n  The file is in the program because:\n    Root file specified for compilation");
+            }
+            missing.push(diagnostic);false
+        });
+    }
+    if source_mode && invocation.entries.is_empty() && !missing.is_empty() {
+        // No program was selected. Preserve Native's missing-root diagnostics
+        // and exit status without compiling an empty root set or publishing.
+        if diagnostics_json {
+            for diagnostic in &missing {
+                eprintln!("{}", diagnostic.to_json());
+            }
+        } else {
+            print!(
+                "{}",
+                presentation::format(&missing, &BTreeMap::new(), pretty)
+            );
+        }
+        return ExitCode::from(if no_emit_on_error && !no_emit { 1 } else { 2 });
+    }
     if let Err(error) = tsconfig::prepare(&mut invocation) {
         let source = project_path
             .file_name()
             .and_then(|name| name.to_str())
             .and_then(|name| config_sources.get(name));
-        let diagnostic = tsconfig::diagnostics::error(
+        let diagnostics = tsconfig::diagnostics::errors(
             &error,
             &project_path,
             source.map(|source| source.as_bytes()),
         );
-        return failure(&error, pretty, diagnostics_json, diagnostic);
+        if diagnostics.is_empty() {
+            return failure(&error, pretty, diagnostics_json, None);
+        }
+        if diagnostics_json {
+            for diagnostic in diagnostics {
+                eprintln!("{}", diagnostic.to_json());
+            }
+        } else {
+            print!(
+                "{}",
+                presentation::format(&diagnostics, &config_sources, pretty)
+            );
+        }
+        return ExitCode::FAILURE;
     }
-    let loader = match loader(&invocation) {
+    let loader = match loader(&invocation, references) {
         Ok(loader) => loader,
         Err(error) => return fail(&error, pretty),
     };
     let CompiledProject {
         mut summary,
         files,
-        diagnostics,
+        mut diagnostics,
         sources,
         emit_blocked,
         mut statistics,
+        explanations,
     } = compile_project(&invocation, &loader, !no_emit && !no_emit_on_error);
+    summary.has_errors |= !missing.is_empty();
+    diagnostics.extend(missing);
+    // Counterpart locations can be narrower than the internal BTS span.
+    // Native presentation orders the final counterpart span and diagnostic code.
+    diagnostics.sort_by_key(|diagnostic| {
+        let (span, code) = diagnostic
+            .typescript
+            .as_ref()
+            .map_or((&diagnostic.span, u32::MAX), |ts| (&ts.span, ts.code));
+        (span.module.clone(), span.start, span.end, code)
+    });
+    if let Some(observation) = observations.as_deref_mut() {
+        let inputs = &mut observation.resolution_inputs;
+        inputs.extend(files.iter().cloned());
+        inputs.extend(loader.relative.observed_paths());
+        if let Some(packages) = &loader.packages {
+            inputs.extend(packages.observed_paths());
+        }
+        inputs.sort();
+        inputs.dedup();
+    }
     for diagnostic in &diagnostics {
         if diagnostics_json {
+            let mut diagnostic = diagnostic.clone();
+            if allow_references && !diagnostic.span.module.is_empty() {
+                if let Ok(path) = loader.source_path(&diagnostic.span.module) {
+                    let name = path.to_string_lossy().replace('\\', "/");
+                    diagnostic.span.module = name.clone();
+                    if let Some(counterpart) = &mut diagnostic.typescript {
+                        counterpart.span.module = name;
+                    }
+                }
+            }
             eprintln!("{}", diagnostic.to_json());
         }
     }
@@ -154,6 +299,12 @@ pub(super) fn run(arguments: Vec<String>) -> ExitCode {
             println!("{}", file.display());
         }
     }
+    if explain_files {
+        print!("{explanations}");
+    }
+    if emit_blocked {
+        refuse_publication(&mut observations);
+    }
     if summary.has_errors && ((!no_emit && no_emit_on_error) || emit_blocked) {
         if show_diagnostics {
             print!("{}", statistics.display(started.elapsed()));
@@ -161,6 +312,7 @@ pub(super) fn run(arguments: Vec<String>) -> ExitCode {
         return ExitCode::from(1);
     }
     if let Err(error) = tsconfig::prepare_output(&mut invocation, &mut summary) {
+        refuse_publication(&mut observations);
         return fail(&error, pretty);
     }
     if no_emit {
@@ -172,16 +324,42 @@ pub(super) fn run(arguments: Vec<String>) -> ExitCode {
     if invocation.options.runtime_policy == RuntimePolicy::StrictRuntime
         && invocation.options.strict_runtime_boundaries.is_empty()
     {
+        refuse_publication(&mut observations);
         return fail(
             "strict-runtime build requires owner-selected strictBoundaries in config",
             pretty,
         );
     }
-    let write_started = std::time::Instant::now();
-    let emitted = match output::publish(&invocation, &summary, &loader, &files) {
-        Ok(emitted) => emitted,
-        Err(error) => return fail(&error.to_string(), pretty),
+    // Ordinary graph builds retain their established conservative cleanup.
+    // Only this internal call path may release modified obsolete regular files;
+    // explicit incremental, direct project and owner publications remain strict.
+    let retirement = if observations.is_some()
+        && invocation
+            .project_config
+            .as_ref()
+            .is_some_and(|project| project.options.get("incremental") != Some(&Value::Bool(true)))
+    {
+        publication_ownership::RetirementPolicy::PreserveModified
+    } else {
+        publication_ownership::RetirementPolicy::Strict
     };
+    let write_started = std::time::Instant::now();
+    let output::Published {
+        paths: emitted,
+        declarations,
+        runtimes,
+    } = match output::publish(&invocation, &summary, &loader, &files, retirement) {
+        Ok(emitted) => emitted,
+        Err(error) => {
+            refuse_publication(&mut observations);
+            return fail(&error.to_string(), pretty);
+        }
+    };
+    if let Some(observation) = observations {
+        observation.emitted_outputs.extend(emitted.iter().cloned());
+        observation.emitted_declarations.extend(declarations);
+        observation.emitted_runtimes.extend(runtimes);
+    }
     statistics.written(write_started.elapsed());
     if list_emitted {
         for file in emitted {
@@ -219,7 +397,10 @@ fn failure(message: &str, pretty: bool, json: bool, diagnostic: Option<Diagnosti
     }
     ExitCode::FAILURE
 }
-fn loader(invocation: &Invocation) -> Result<FileLoader, String> {
+fn loader(
+    invocation: &Invocation,
+    references: &BTreeMap<PathBuf, file_loader::ReferencedOutput>,
+) -> Result<FileLoader, String> {
     Ok(FileLoader {
         root: invocation.root.clone(),
         imports: invocation.imports.clone(),
@@ -239,6 +420,8 @@ fn loader(invocation: &Invocation) -> Result<FileLoader, String> {
         relative: relative_resolver(&invocation.root),
         resolve_json_module: invocation.options.resolve_json_module,
         allow_js: invocation.options.allow_js,
+        max_node_module_js_depth: invocation.max_node_module_js_depth,
+        javascript_depths: Default::default(),
         remote: match invocation.remote.as_ref() {
             Some(settings) => {
                 let cache = DeclarationCache::new(
@@ -257,6 +440,7 @@ fn loader(invocation: &Invocation) -> Result<FileLoader, String> {
         } else {
             ImportMode::Import
         },
+        references: references.clone(),
     })
 }
 struct CompiledProject {
@@ -266,115 +450,7 @@ struct CompiledProject {
     sources: BTreeMap<String, String>,
     emit_blocked: bool,
     statistics: statistics::Statistics,
-}
-fn compile_project(
-    invocation: &Invocation,
-    loader: &FileLoader,
-    emit_errors: bool,
-) -> CompiledProject {
-    let mut artifacts = BTreeMap::new();
-    let mut declaration_modules = BTreeMap::new();
-    let mut assets = BTreeMap::new();
-    let mut seen = BTreeSet::new();
-    let mut source_ids = Vec::new();
-    let mut fingerprints = Vec::new();
-    let mut diagnostics = Vec::new();
-    let mut has_errors = false;
-    let mut sources = BTreeMap::new();
-    let mut emit_blocked = false;
-    let mut statistics = statistics::Statistics::default();
-    let has_runtime_entries = invocation
-        .entries
-        .iter()
-        .any(|entry| !is_declaration_path(entry));
-    for entry in &invocation.entries {
-        let module = loader
-            .module_id(entry)
-            .expect("entry has an authorized identity");
-        let mut options = invocation.options.clone();
-        options
-            .ambient_declaration_modules
-            .retain(|source| source.id != module);
-        if is_declaration_path(entry) {
-            if options.runtime_policy == RuntimePolicy::StrictRuntime {
-                options.runtime_policy = RuntimePolicy::Checked;
-            }
-            options.strict_runtime_boundaries.clear();
-        }
-        let mut result = compile(&module, loader, options.clone());
-        statistics.add(&result);
-        if emit_errors && result.has_errors() && result.output.is_none() {
-            let emit_started = std::time::Instant::now();
-            match result.emit_for_native_cli(&options) {
-                Ok(Some(output)) => result.output = Some(output),
-                Ok(None) => emit_blocked = true,
-                Err(diagnostic) => {
-                    result.diagnostics.push(diagnostic);
-                    emit_blocked = true;
-                }
-            }
-            statistics.extra_emit(emit_started.elapsed());
-        }
-        for (id, module) in &result.project.modules {
-            sources
-                .entry(id.clone())
-                .or_insert_with(|| module.source.clone());
-        }
-        for diagnostic in &result.diagnostics {
-            if let Some(source) = result.project.source(&diagnostic.span.module) {
-                sources
-                    .entry(diagnostic.span.module.clone())
-                    .or_insert_with(|| source.into());
-            }
-        }
-        has_errors |= result.has_errors();
-        diagnostics.extend(result.diagnostics);
-        ordered_sources(
-            &result.project.entry,
-            &result.project,
-            &mut seen,
-            &mut source_ids,
-        );
-        if let Some(output) = result.output {
-            assets.extend(output.assets);
-            if !has_runtime_entries || !is_declaration_path(entry) {
-                fingerprints.push(output.fingerprint);
-            }
-            for (module, artifact) in output.artifacts {
-                artifacts.entry(module).or_insert(artifact);
-            }
-            for (module, source) in output.declaration_modules {
-                declaration_modules.entry(module).or_insert(source);
-            }
-        }
-    }
-    fingerprints.sort();
-    if fingerprints.is_empty() {
-        fingerprints.extend([
-            blueice_bluets::LANGUAGE_VERSION.to_string(),
-            blueice_bluets::standard_library::VERSION.to_string(),
-            invocation.options.resolver_fingerprint.clone(),
-        ]);
-    }
-    let files = source_ids
-        .iter()
-        .filter_map(|module| loader.source_path(module).ok())
-        .collect::<Vec<_>>();
-    CompiledProject {
-        summary: CompileSummary {
-            artifacts,
-            declaration_modules,
-            assets,
-            fingerprint: fingerprint_entries(&fingerprints),
-            module_count: seen.len(),
-            has_errors,
-        },
-        files,
-        diagnostics,
-        sources,
-        emit_blocked,
-        statistics,
-    }
+    explanations: String,
 }
 fn ordered_sources(
     module_id: &str,
@@ -392,15 +468,19 @@ fn ordered_sources(
         let edge = match declaration {
             blueice_bluets::Declaration::Import(import) => Some((
                 import.specifier.as_str(),
-                import
-                    .type_only
-                    .then(|| {
-                        import
-                            .attributes
-                            .as_ref()
-                            .and_then(blueice_bluets::ImportAttributes::resolution_mode)
-                    })
-                    .flatten(),
+                if import.equals_require {
+                    Some(ImportMode::Require)
+                } else {
+                    import
+                        .type_only
+                        .then(|| {
+                            import
+                                .attributes
+                                .as_ref()
+                                .and_then(blueice_bluets::ImportAttributes::resolution_mode)
+                        })
+                        .flatten()
+                },
             )),
             blueice_bluets::Declaration::TypeExport(export) => {
                 export.specifier.as_deref().map(|specifier| {
@@ -425,8 +505,14 @@ fn ordered_sources(
             ordered_sources(target, project, seen, ordered);
         }
     }
+    if let Some(provider) = project.resolved_module(module_id, "tslib") {
+        ordered_sources(provider, project, seen, ordered);
+    }
     if let Some(provider) = project.jsx_runtime_namespace_provider(module_id) {
         ordered_sources(provider, project, seen, ordered);
+    }
+    for (_, target) in project.resolved_import_queries(module_id) {
+        ordered_sources(target, project, seen, ordered);
     }
     ordered.push(module_id.to_string());
 }

@@ -38,6 +38,9 @@ impl ModuleChecker<'_> {
         if depth >= 128 || tokens.is_empty() {
             return Type::Unknown;
         }
+        if erased_assertion_operand(tokens).is_some() {
+            return self.infer_expression(tokens, scope);
+        }
         if let [literal] = tokens {
             if matches!(
                 literal.kind,
@@ -83,6 +86,9 @@ impl ModuleChecker<'_> {
         scope: &BTreeMap<String, Type>,
         span: &SourceSpan,
     ) -> bool {
+        if self.check_computed_assignment(tokens, scope, span) {
+            return true;
+        }
         let operand = strip_outer_parentheses(erased_assertion_operand(tokens).unwrap_or(tokens));
         let literal = match operand {
             [sign, literal, ..] if sign.is("-") || sign.is("+") => Some(literal),
@@ -103,7 +109,19 @@ impl ModuleChecker<'_> {
                 );
             }
         }
-        if let Some(operand) = erased_assertion_operand(tokens) {
+        // The nested checker visits an arrow body's assertion in its own
+        // lexical scope; the complete arrow is not the assertion's operand.
+        let complete_function = tokens.first().is_some_and(|first| {
+            self.module
+                .nested_functions
+                .get(&first.start)
+                .is_some_and(|function| {
+                    tokens
+                        .last()
+                        .is_some_and(|last| function.span.end == last.end)
+                })
+        });
+        if let Some(operand) = erased_assertion_operand(tokens).filter(|_| !complete_function) {
             let marker = &tokens[operand.len()];
             if let Some(annotation) = self.module.type_assertions.get(&marker.start).cloned() {
                 if annotation == Type::ConstAssertion {
@@ -132,32 +150,57 @@ impl ModuleChecker<'_> {
                         );
                         return true;
                     }
-                } else if marker.is("as") && matches!(annotation, Type::Literal(_)) {
-                    let actual = self.infer_expression(operand, scope);
+                } else if marker.is("as")
+                    && (matches!(annotation, Type::Literal(_))
+                        || self
+                            .assertion_parameter_constraint(&annotation, marker.start)
+                            .is_some())
+                {
+                    let mut actual = self.infer_expression(operand, scope);
+                    let parameter_constraint =
+                        self.assertion_parameter_constraint(&annotation, marker.start);
                     let mut budget = TypeExpansionBudget::new(self.max_type_expansions);
                     budget.checking = self.checking;
-                    let overlaps = is_assignable(
-                        &actual,
-                        &annotation,
-                        &self.types,
-                        &mut HashSet::new(),
-                        &mut budget,
-                    ) || is_assignable(
-                        &annotation,
-                        &actual,
-                        &self.types,
-                        &mut HashSet::new(),
-                        &mut budget,
+                    let overlaps = if let Some(constraint) = &parameter_constraint {
+                        actual = self.assertion_source_base_type(&actual, &mut budget);
+                        self.assertion_overlaps_constraint(&actual, constraint, &mut budget)
+                    } else {
+                        is_assignable(
+                            &actual,
+                            &annotation,
+                            &self.types,
+                            &mut HashSet::new(),
+                            &mut budget,
+                        ) || is_assignable(
+                            &annotation,
+                            &actual,
+                            &self.types,
+                            &mut HashSet::new(),
+                            &mut budget,
+                        )
+                    };
+                    let point = SourceSpan::new(
+                        &self.module.id,
+                        tokens.first().expect("assertion operand").start,
+                        tokens.last().expect("assertion target").end,
                     );
-                    if !overlaps && !budget.exhausted {
-                        let point = SourceSpan::new(
-                            &self.module.id,
-                            tokens.first().expect("assertion operand").start,
-                            tokens.last().expect("assertion target").end,
+                    if parameter_constraint.is_some() && budget.exhausted {
+                        self.blue_only_type_error(
+                            &point,
+                            "type assertion comparison exceeded the configured type-expansion budget".into(),
+                            DiagnosticCode::ResourceLimit,
+                            "An owner-selected BlueTSC resource budget was exhausted.",
                         );
+                        return true;
+                    }
+                    if !overlaps && !budget.exhausted {
                         self.typescript_type_error(
                             &point,
-                            "literal assertion types do not overlap".into(),
+                            if parameter_constraint.is_some() {
+                                "generic assertion types do not overlap".into()
+                            } else {
+                                "literal assertion types do not overlap".into()
+                            },
                             DiagnosticCode::TypeMismatch,
                             2352,
                             vec![
@@ -165,10 +208,28 @@ impl ModuleChecker<'_> {
                                 crate::diagnostic::type_text::render_in(&annotation, self.project),
                             ],
                         );
+                        if parameter_constraint.is_some() && self.enforce_types {
+                            let target =
+                                crate::diagnostic::type_text::render_in(&annotation, self.project);
+                            let source =
+                                crate::diagnostic::type_text::render_in(&actual, self.project);
+                            if let Some(counterpart) = self
+                                .diagnostics
+                                .last_mut()
+                                .and_then(|diagnostic| diagnostic.typescript.as_mut())
+                            {
+                                counterpart.message.push_str(&format!(
+                                    "\n  '{target}' could be instantiated with an arbitrary type which could be unrelated to '{source}'."
+                                ));
+                            }
+                        }
                         return true;
                     }
                 } else if marker.is("satisfies") {
                     self.check_type(&annotation, span);
+                    if self.literal_composition_error(operand, &annotation, scope, 0) {
+                        return true;
+                    }
                     let actual = self.infer_in_context(operand, scope, &annotation);
                     let mut budget = TypeExpansionBudget::new(self.max_type_expansions);
                     let expected = crate::checker::type_operators::expanded(
@@ -177,6 +238,45 @@ impl ModuleChecker<'_> {
                         &mut HashSet::new(),
                         &mut budget,
                     );
+                    if matches!(expected, Type::IndexedRecord { .. }) {
+                        if let Type::Record(fields) = &actual {
+                            for field in fields {
+                                let PropertyType::Found { value, .. } = property_type(
+                                    &expected,
+                                    &field.name,
+                                    &self.types,
+                                    &mut HashSet::new(),
+                                    &mut budget,
+                                ) else {
+                                    continue;
+                                };
+                                let point = SourceSpan::new(
+                                    &self.module.id,
+                                    field.span.start,
+                                    field.span.start + field.name.len(),
+                                );
+                                if !self.is_assignable_bounded(&field.value, &value, &point) {
+                                    self.typescript_type_error(
+                                        &point,
+                                        "satisfies indexed property is incompatible".into(),
+                                        DiagnosticCode::TypeMismatch,
+                                        2322,
+                                        vec![
+                                            crate::diagnostic::type_text::render_in(
+                                                &field.value,
+                                                self.project,
+                                            ),
+                                            crate::diagnostic::type_text::render_in(
+                                                &value,
+                                                self.project,
+                                            ),
+                                        ],
+                                    );
+                                    return true;
+                                }
+                            }
+                        }
+                    }
                     if let (Type::Record(actual), Type::Record(expected)) = (&actual, &expected) {
                         if let Some(field) = actual
                             .iter()
@@ -376,5 +476,19 @@ impl ModuleChecker<'_> {
             }
         }
         false
+    }
+
+    fn assertion_parameter_constraint(&self, value: &Type, offset: usize) -> Option<Type> {
+        let value = self.scopes.as_ref().map_or_else(
+            || value.clone(),
+            |scopes| scopes.parameter_type_at(value, offset),
+        );
+        let value = canonical_parameter_references(&value, &self.types);
+        let Type::Named { name, arguments } = value else {
+            return None;
+        };
+        let definition = self.types.get(&name)?;
+        (arguments.is_empty() && definition.kind == TypeDefinitionKind::Parameter)
+            .then(|| definition.value.clone())
     }
 }

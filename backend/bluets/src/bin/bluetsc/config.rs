@@ -41,6 +41,7 @@ pub(super) struct Invocation {
     pub(super) out_dir: Option<PathBuf>,
     pub(super) declaration_dir: Option<PathBuf>,
     pub(super) options: CompilerOptions,
+    pub(super) max_node_module_js_depth: usize,
     pub(super) inline_source_map: bool,
     pub(super) imports: BTreeMap<String, PathBuf>,
     pub(super) packages: Option<PackageSettings>,
@@ -76,6 +77,12 @@ pub(super) struct PackageSettings {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct BlueTscConfig {
+    #[serde(default)]
+    pub(super) no_emit: bool,
+    #[serde(default)]
+    pub(super) native_layout: bool,
+    #[serde(default)]
+    pub(super) always_strict: bool,
     #[serde(default)]
     pub(super) entries: Vec<String>,
     #[serde(default)]
@@ -136,6 +143,8 @@ pub(super) struct BlueTscConfig {
     pub(super) allow_js: bool,
     #[serde(default)]
     pub(super) check_js: bool,
+    #[serde(default)]
+    pub(super) max_node_module_js_depth: usize,
     #[serde(default)]
     pub(super) module: Option<String>,
     #[serde(default)]
@@ -260,7 +269,9 @@ pub(super) fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, Str
             "--experimental-decorators" => options.experimental_decorators = true,
             "--emit-decorator-metadata" => options.emit_decorator_metadata = true,
             "--lib" => {
-                options.libraries = Some(value()?.split(',').map(|name| parse_target(Some(name))).collect::<Result<Vec<_>, _>>()?);
+                let names = value()?;
+                options.symbol_metadata = names.split(',').any(|name| name.eq_ignore_ascii_case("esnext.decorators"));
+                options.libraries = Some(parse_libraries(names.split(','))?);
             }
             "--downlevel-iteration" => options.downlevel_iteration = true,
             "--import-helpers" => options.import_helpers = true,
@@ -378,6 +389,7 @@ pub(super) fn resolve_explicit_invocation(
         declaration_dir: None,
         options,
         inline_source_map: false,
+        max_node_module_js_depth: 0,
         imports: BTreeMap::new(),
         packages: None,
         remote: None,
@@ -389,17 +401,75 @@ pub(super) fn resolve_config_invocation(path: PathBuf) -> Result<Invocation, Str
     resolve_config_with_diagnostic(path, &mut None)
 }
 
+/// Select the project build entry before validating build-only options.
+/// Owner configurations retain their own policy/loader path.
+pub(super) fn direct_typescript_config(path: &Path) -> Result<bool, String> {
+    let path = absolute_existing_path(path).map_err(|error| error.to_string())?;
+    let text = fs::read_to_string(&path).map_err(|error| error.to_string())?;
+    if text.len() > 1024 * 1024 {
+        return Err("configuration resource limit exceeded".into());
+    }
+    let value = tsconfig::parse_jsonc(&text)?;
+    if !typescript_shape(&path, &value)
+        || value.get("entries").is_some()
+        || value.get("tsconfig").is_some()
+        || path
+            .parent()
+            .is_some_and(|directory| directory.join("bluetsc.json").is_file())
+    {
+        return Ok(false);
+    }
+    let build_options = |options: &serde_json::Map<String, serde_json::Value>| {
+        ["incremental", "composite", "tsBuildInfoFile"]
+            .iter()
+            .any(|name| options.contains_key(*name))
+    };
+    if value
+        .get("compilerOptions")
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(build_options)
+        || value.get("references").is_some_and(|references| {
+            references
+                .as_array()
+                .is_none_or(|references| !references.is_empty())
+        })
+    {
+        return Ok(true);
+    }
+    if value.get("extends").is_none() {
+        return Ok(false);
+    }
+    // Preserve ordinary publication, while inherited build-only options select
+    // the same stateful runner. That runner reports invalid inherited options.
+    match resolve_config_with_sources(path, &mut None, &mut BTreeMap::new(), true) {
+        Ok(invocation) => Ok(invocation
+            .project_config
+            .is_some_and(|project| build_options(&project.options))),
+        Err(_) => Ok(true),
+    }
+}
+
+fn typescript_shape(path: &Path, value: &serde_json::Value) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with("tsconfig"))
+        || ["compilerOptions", "files", "include", "exclude", "extends"]
+            .iter()
+            .any(|key| value.get(*key).is_some())
+}
+
 pub(super) fn resolve_config_with_diagnostic(
     path: PathBuf,
     report: &mut Option<blueice_bluets::Diagnostic>,
 ) -> Result<Invocation, String> {
-    resolve_config_with_sources(path, report, &mut BTreeMap::new())
+    resolve_config_with_sources(path, report, &mut BTreeMap::new(), false)
 }
 
 pub(super) fn resolve_config_with_sources(
     path: PathBuf,
     report: &mut Option<blueice_bluets::Diagnostic>,
     sources: &mut BTreeMap<String, String>,
+    allow_references: bool,
 ) -> Result<Invocation, String> {
     let config_path = absolute_existing_path(&path).map_err(|error| {
         let message = format!("cannot read config {}: {error}", path.display());
@@ -430,13 +500,7 @@ pub(super) fn resolve_config_with_sources(
     let config_directory = config_path
         .parent()
         .ok_or_else(|| "config has no parent directory".to_string())?;
-    let ts_shape = config_path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.starts_with("tsconfig"))
-        || ["compilerOptions", "files", "include", "exclude", "extends"]
-            .iter()
-            .any(|key| value.get(*key).is_some());
+    let ts_shape = typescript_shape(&config_path, &value);
     let owner = !ts_shape || value.get("entries").is_some() || value.get("tsconfig").is_some();
     if !owner {
         let owner_path = config_directory.join("bluetsc.json");
@@ -445,6 +509,7 @@ pub(super) fn resolve_config_with_sources(
             owner_path.is_file().then_some(owner_path.as_path()),
             report,
             sources,
+            allow_references,
         );
     }
     let selected = value
@@ -459,7 +524,13 @@ pub(super) fn resolve_config_with_sources(
         return Err("owner tsconfig requires a string path".to_string());
     }
     if value.get("tsconfig").is_some() || selected.is_file() {
-        return tsconfig::resolve(&selected, Some(&config_path), report, sources);
+        return tsconfig::resolve(
+            &selected,
+            Some(&config_path),
+            report,
+            sources,
+            allow_references,
+        );
     }
     if value.get("entries").is_none() {
         return Err(format!(
@@ -522,8 +593,8 @@ pub(super) fn resolve_config_document(
         }
         entries.push(entry);
     }
-    entries.sort();
-    entries.dedup();
+    let mut unique_entries = BTreeSet::new();
+    entries.retain(|entry| unique_entries.insert(entry.clone()));
     if !config.strict_boundaries.is_empty()
         && entries
             .iter()
@@ -593,9 +664,17 @@ pub(super) fn resolve_config_document(
     }
     let options_module_kind = parse_module_kind(config.module.as_deref())?;
     let options = CompilerOptions {
+        javascript_layout: if config.native_layout {
+            blueice_bluets::JavaScriptLayout::TypeScript
+        } else {
+            blueice_bluets::JavaScriptLayout::PreserveSource
+        },
+        always_strict: config.always_strict,
+        no_emit: config.no_emit,
         checking: None,
         target: parse_target(config.target.as_deref())?,
-        libraries: config.lib.map(|libraries| libraries.iter().map(|name| parse_target(Some(name))).collect::<Result<Vec<_>, _>>()).transpose()?,
+        symbol_metadata: config.lib.as_ref().is_some_and(|libraries| libraries.iter().any(|name| name.eq_ignore_ascii_case("esnext.decorators"))),
+        libraries: config.lib.map(|libraries| parse_libraries(libraries.iter().map(String::as_str))).transpose()?,
         downlevel_iteration: config.downlevel_iteration,
         import_helpers: config.import_helpers,
         no_emit_helpers: config.no_emit_helpers,
@@ -659,6 +738,7 @@ pub(super) fn resolve_config_document(
         // that verified a generated `lib.blueice.d.ts` may add ambient
         // declarations through the library API.
         ambient_declaration_modules: Vec::new(),
+        declaration_roots: Vec::new(),
         require_declared_global_calls: false,
         strict_runtime_boundaries,
         limits: CompilerLimits::default(),
@@ -670,6 +750,7 @@ pub(super) fn resolve_config_document(
         declaration_dir,
         options,
         inline_source_map: config.inline_source_map,
+        max_node_module_js_depth: config.max_node_module_js_depth,
         imports,
         packages,
         remote,
@@ -806,6 +887,30 @@ pub(super) fn parse_target(value: Option<&str>) -> Result<EcmaTarget, String> {
     EcmaTarget::parse(value).ok_or_else(|| {
         format!("unsupported target `{value}`; expected es5, es2015 through es2023, or esnext")
     })
+}
+
+fn parse_libraries<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+) -> Result<Vec<EcmaTarget>, String> {
+    let mut editions = Vec::new();
+    let mut decorators = false;
+    for name in names {
+        if name.eq_ignore_ascii_case("esnext.decorators") || name.eq_ignore_ascii_case("decorators")
+        {
+            decorators = true;
+        } else {
+            editions.push(parse_target(Some(name))?);
+        }
+    }
+    // This component has original declarations and source fingerprints in all
+    // existing edition profiles. A component-only library catalog is separate
+    // from those profiles and must not silently gain the base declarations.
+    if decorators && editions.is_empty() {
+        return Err(
+            "ESNext.Decorators requires an explicit supported edition library profile".into(),
+        );
+    }
+    Ok(editions)
 }
 
 pub(super) fn parse_runtime_policy(value: Option<&str>) -> Result<RuntimePolicy, String> {

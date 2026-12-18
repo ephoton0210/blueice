@@ -10,6 +10,18 @@
 use super::*;
 
 impl ModuleChecker<'_> {
+    pub(in crate::checker::module) fn runtime_origin_qualifiers(
+        &self,
+        value: &Type,
+        budget: &mut TypeExpansionBudget,
+    ) -> Result<crate::parser::RuntimeQualifiers, ()> {
+        let mut qualifiers = value.runtime_qualifiers();
+        qualifiers.opaque |= matches!(value.semantic_type(), Type::Unknown | Type::StrictUnknown);
+        qualifiers.may_readonly |= matches!(value.semantic_type(), Type::Readonly(_))
+            || deep_contains_readonly(value, &self.types, budget, 0)?;
+        Ok(qualifiers)
+    }
+
     pub(super) fn possible_readonly_computed_receiver(
         &self,
         receiver: &[Token],
@@ -33,7 +45,13 @@ impl ModuleChecker<'_> {
         scope: &BTreeMap<String, Type>,
     ) -> Result<bool, ()> {
         let inferred = self.infer_expression(receiver, scope);
-        if inferred != Type::Unknown && (self.explicit_checking || inferred != Type::StrictUnknown)
+        if inferred.runtime_qualifiers().may_readonly {
+            return Ok(true);
+        }
+        if !matches!(
+            inferred.semantic_type(),
+            Type::Unknown | Type::StrictUnknown
+        ) && !inferred.runtime_qualifiers().opaque
         {
             return Ok(false);
         }
@@ -152,7 +170,7 @@ fn expand_final_owner(
                 expand_final_owner(checker, part, result, budget, &mut visited.clone())?;
             }
         }
-        Type::Named { .. } => {
+        Type::Named { .. } | Type::InferenceBarrier(_) => {
             match instantiate_named(
                 &owner,
                 &checker.types,
@@ -214,7 +232,7 @@ fn access_candidates(
                 access_candidates(checker, part, property, index, result, budget)?;
             }
         }
-        Type::Named { .. } => {
+        Type::Named { .. } | Type::InferenceBarrier(_) => {
             let mut visited = HashSet::new();
             match instantiate_named(
                 &owner,
@@ -286,7 +304,7 @@ fn push_type(
     Ok(())
 }
 
-const MAX_READONLY_TAINT_DEPTH: usize = 16;
+pub(super) const MAX_READONLY_TAINT_DEPTH: usize = 16;
 
 /// Deep, bounded search for a readonly member anywhere reachable through
 /// arrays, tuples, records, unions and named types.
@@ -300,6 +318,12 @@ fn deep_contains_readonly(
         return Err(());
     }
     match value {
+        Type::Readonly(_) => Ok(true),
+        Type::RuntimeQualified {
+            semantic,
+            may_readonly,
+            ..
+        } => Ok(*may_readonly || deep_contains_readonly(semantic, aliases, budget, depth + 1)?),
         Type::Record(fields) => {
             for field in fields {
                 if field.readonly
@@ -327,7 +351,7 @@ fn deep_contains_readonly(
             }
             Ok(false)
         }
-        Type::Named { .. } => {
+        Type::Named { .. } | Type::InferenceBarrier(_) => {
             match instantiate_named(
                 value,
                 aliases,

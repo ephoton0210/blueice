@@ -21,10 +21,104 @@ impl Parser {
             && depth > 0
             && self.emitted_body_end.is_none_or(|end| self.index < end)
         {
+            if parentheses == 0
+                && brackets == 0
+                && self.peek("type")
+                && self
+                    .tokens
+                    .get(self.index + 1)
+                    .is_some_and(|token| token.kind == TokenKind::Identifier)
+            {
+                let start = self.current().start;
+                self.bump();
+                body.push(FunctionBodyItem::TypeAlias(Box::new(
+                    self.parse_type_alias_declaration(start, false),
+                )));
+                continue;
+            }
+            if parentheses == 0 && brackets == 0 && self.peek("class") {
+                if let Some(variable) = self.parse_body_class_declaration() {
+                    locals.push(variable.clone());
+                    body.push(FunctionBodyItem::Variable(variable));
+                    continue;
+                }
+            }
             self.diagnose_unsupported_opaque_syntax(
                 self.index,
                 self.index.saturating_add(2).min(self.tokens.len()),
             );
+            // The source checker owns its established token-level narrowing
+            // path. Only continuation parsing needs whole emitted controls.
+            if self.emitted_runtime
+                && parentheses == 0
+                && brackets == 0
+                && matches!(self.current().text.as_str(), "for" | "switch")
+            {
+                let start = self.index;
+                if self
+                    .tokens
+                    .get(start + 1)
+                    .is_some_and(|token| token.is("("))
+                {
+                    let limit = self.tokens.len() - 1;
+                    if let Some(close) =
+                        matching_closing_delimiter(&self.tokens, start + 1, limit, "(", ")")
+                    {
+                        if self
+                            .tokens
+                            .get(close + 1)
+                            .is_some_and(|token| token.is("{"))
+                        {
+                            if let Some(end) =
+                                matching_closing_delimiter(&self.tokens, close + 1, limit, "{", "}")
+                            {
+                                self.collect_statement_type_edits(start, end + 1);
+                                body.push(FunctionBodyItem::Opaque(SourceSpan::new(
+                                    &self.id,
+                                    self.tokens[start].start,
+                                    self.tokens[end].end,
+                                )));
+                                self.index = end + 1;
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+            if parentheses == 0
+                && brackets == 0
+                && !self.emitted_runtime
+                && self.peek("switch")
+                && self
+                    .tokens
+                    .get(self.index + 1)
+                    .is_some_and(|token| token.is("("))
+            {
+                let start = self.index;
+                if let Some(close) = matching_closing_delimiter(
+                    &self.tokens,
+                    start + 1,
+                    self.tokens.len() - 1,
+                    "(",
+                    ")",
+                ) {
+                    // Keep the source checker's token-level case/narrowing
+                    // path, but do not consume the body and following return
+                    // as one parenthesized expression statement.
+                    body.push(FunctionBodyItem::Opaque(self.tokens[start].span(&self.id)));
+                    self.collect_expression_type_edits(start + 1, close + 1);
+                    body.push(FunctionBodyItem::Expression {
+                        tokens: self.tokens[start + 1..=close].to_vec(),
+                        span: SourceSpan::new(
+                            &self.id,
+                            self.tokens[start + 1].start,
+                            self.tokens[close].end,
+                        ),
+                    });
+                    self.index = close + 1;
+                    continue;
+                }
+            }
             if parentheses == 0
                 && brackets == 0
                 && is_direct_braced_if_statement(&self.tokens, self.index)
@@ -79,27 +173,10 @@ impl Parser {
             }
             if self.consume("throw") {
                 let throw_token = self.previous().clone();
-                let line_terminator_after_throw = self
-                    .source
-                    .get(throw_token.end..self.current().start)
-                    .is_some_and(|gap| gap.contains('\n') || gap.contains('\r'));
+                self.diagnose_throw_operand(self.index - 1);
                 let expression_start = self.index;
                 let tokens = self.collect_until_function_statement_end();
                 self.collect_expression_type_edits(expression_start, self.index);
-                if line_terminator_after_throw {
-                    self.error_at(
-                        throw_token.span(&self.id),
-                        DiagnosticCode::ParseError,
-                        "a line terminator is not permitted after `throw`",
-                    );
-                }
-                if tokens.is_empty() {
-                    self.error_at(
-                        throw_token.span(&self.id),
-                        DiagnosticCode::ParseError,
-                        "expected an expression after `throw`",
-                    );
-                }
                 self.consume(";");
                 body.push(FunctionBodyItem::Throw {
                     tokens,
@@ -272,7 +349,7 @@ impl Parser {
             self.bump();
             let annotation_start = self.current().start;
             let annotation = if self.consume(":") {
-                let span_start = self.previous().start;
+                let span_start = self.current().start;
                 let value = self.parse_type_until(&[")"]);
                 let span_end = self.previous().end;
                 self.edits.push(TextEdit {

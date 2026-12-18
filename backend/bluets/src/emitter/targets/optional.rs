@@ -7,6 +7,8 @@
 //! keep await/yield and right-side effects in their original execution.
 
 use super::*;
+use crate::emitter::relocations;
+mod origins;
 
 const PROPERTY_HELPER: &str = include_str!("optional_helpers.v1.js");
 
@@ -68,20 +70,39 @@ pub(super) fn lower(
                 ));
             }
             let helper = unused_name(&emitted.javascript, "optional_property", &mut sequence);
+            let external = crate::emitter::helper_selection::external(options);
+            let temporary = unused_name(&emitted.javascript, "optional_receiver", &mut sequence);
             edits.push(TextEdit {
                 start: insertion,
                 end: insertion,
-                replacement: format!(
-                    "\n{}\n",
-                    PROPERTY_HELPER.replace("__blueice_target_optional_property", &helper)
-                ),
+                replacement: if external {
+                    format!("\nvar {temporary};\n")
+                } else {
+                    format!(
+                        "\n{}\n",
+                        PROPERTY_HELPER.replace("__blueice_target_optional_property", &helper)
+                    )
+                },
             });
-            let receiver = &emitted.javascript[tokens[start].start..tokens[operator - 1].end];
+            let receiver =
+                relocations::relocated_verbatim(tokens[start].start, tokens[operator - 1].end);
             let key = serde_json::to_string(&property.text).expect("property name is serializable");
             (
                 tokens[start].start,
                 property.end,
-                format!("{helper}({receiver}, {key})"),
+                origins::property(
+                    &receiver,
+                    &key,
+                    &temporary,
+                    &helper,
+                    external,
+                    (
+                        tokens[start].start,
+                        tokens[operator - 1].end,
+                        property.start,
+                        property.end,
+                    ),
+                ),
             )
         } else {
             let start = coalesce_start(&tokens, operator);
@@ -94,20 +115,38 @@ pub(super) fn lower(
             }
             let temporary = unused_name(&emitted.javascript, "coalesce_value", &mut sequence);
             let helper = unused_name(&emitted.javascript, "coalesce_nullish", &mut sequence);
+            let external = crate::emitter::helper_selection::external(options);
             edits.push(TextEdit {
                 start: insertion,
                 end: insertion,
-                replacement: format!(
-                    "\nvar {temporary};\n{}\n",
-                    TARGET_HELPER_V1_SOURCE.replace("__blueice_target_is_nullish", &helper)
-                ),
+                replacement: if external {
+                    format!("\nvar {temporary};\n")
+                } else {
+                    format!(
+                        "\nvar {temporary};\n{}\n",
+                        TARGET_HELPER_V1_SOURCE.replace("__blueice_target_is_nullish", &helper)
+                    )
+                },
             });
-            let left = &emitted.javascript[tokens[start].start..tokens[operator - 1].end];
-            let right = &emitted.javascript[tokens[operator + 1].start..tokens[end - 1].end];
+            let left =
+                relocations::relocated_verbatim(tokens[start].start, tokens[operator - 1].end);
+            let right =
+                relocations::relocated_verbatim(tokens[operator + 1].start, tokens[end - 1].end);
             (
                 tokens[start].start,
                 tokens[end - 1].end,
-                format!("({temporary} = {left}, {helper}({temporary}) ? ({right}) : {temporary})"),
+                origins::coalesce(
+                    &left,
+                    &right,
+                    &temporary,
+                    &helper,
+                    external,
+                    (
+                        tokens[start].start,
+                        tokens[operator - 1].end,
+                        tokens[end - 1].end,
+                    ),
+                ),
             )
         };
         edits.push(TextEdit {

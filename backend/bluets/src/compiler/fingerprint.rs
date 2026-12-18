@@ -18,20 +18,37 @@ pub(crate) fn fingerprint(project: &Project, options: &CompilerOptions) -> Strin
     };
     add(LANGUAGE_VERSION);
     add(crate::diagnostic::DIAGNOSTICS_VERSION);
+    add(super::isolated_declarations::VERSION);
+    add(crate::emitter::DECLARATION_MAP_VERSION);
+    add("bluets-javascript-provenance/49");
     add(crate::checker::FLOW_VERSION);
+    add(crate::checker::inference::VERSION);
+    add(crate::symbol_keys::VERSION);
+    add(crate::type_operator_profiles::VERSION);
+    add(crate::emitter::STRING_LITERAL_LOWERING_VERSION);
+    add(crate::emitter::ES5_OBJECT_LOWERING_VERSION);
     add(crate::checker::CLASS_SURFACE_VERSION);
     add(crate::checker::MODULE_EXPORTS_VERSION);
+    add(crate::checker::STRUCTURAL_BOUNDARIES_VERSION);
+    add(crate::checker::OVERLOAD_CHAINS_VERSION);
+    add(crate::checker::RETURN_CONTEXT_VERSION);
+    add(crate::checker::ERASED_TYPE_REGIONS_VERSION);
     add(crate::checker::VALUE_BOUNDARIES_VERSION);
     add(crate::standard_library::VERSION);
-    add(&crate::standard_library::identity_with_libraries(
+    add(&crate::standard_library::identity_with_components(
         options.target,
         options.libraries.as_deref(),
+        options.symbol_metadata,
     )
     .source_fingerprint);
     add(&options.downlevel_iteration.to_string());
-    add("bluets-helper-selection/1");
+    add(crate::emitter::HELPER_SELECTION_VERSION);
     add(&options.import_helpers.to_string());
     add(&options.no_emit_helpers.to_string());
+    add(&options.no_emit.to_string());
+    add(options.javascript_layout.as_str());
+    add(&options.always_strict.to_string());
+    add("bluets-native-layout/3");
     add(options.target.as_str());
     add(if options.defines_class_fields() {
         "define-class-fields"
@@ -55,8 +72,11 @@ pub(crate) fn fingerprint(project: &Project, options: &CompilerOptions) -> Strin
         "object-const-enums"
     });
     add(options.module_kind.as_str());
-    add("bluets-output-options/1");
-    add("bluets-declaration-options/1");
+    add("bluets-output-options/2");
+    add("bluets-declaration-options/5");
+    if options.declaration {
+        add(crate::emitter::LITERAL_ORDER_VERSION);
+    }
     add(&options.declaration_map.to_string());
     add(&options.emit_declaration_only.to_string());
     add(&options.isolated_declarations.to_string());
@@ -128,6 +148,15 @@ pub(crate) fn fingerprint(project: &Project, options: &CompilerOptions) -> Strin
         add(&declaration.id);
         add(&declaration.text);
     }
+    add("declaration-roots");
+    for declaration in &options.declaration_roots {
+        add(declaration);
+    }
+    add(if options.symbol_metadata {
+        "symbol-metadata"
+    } else {
+        "no-symbol-metadata"
+    });
     add(&options.limits.max_modules.to_string());
     add(&options.limits.max_module_edges.to_string());
     add(&options.limits.max_module_depth.to_string());
@@ -150,6 +179,10 @@ pub(crate) fn fingerprint(project: &Project, options: &CompilerOptions) -> Strin
     } else {
         "no-declaration"
     });
+    add("bluets-program-roots/1");
+    for root in &project.program_roots {
+        add(root);
+    }
     for (id, module) in &project.modules {
         add(id);
         add(&module.source);

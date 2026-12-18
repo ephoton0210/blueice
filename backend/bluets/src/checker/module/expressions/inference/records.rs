@@ -58,13 +58,36 @@ impl<'a> ModuleChecker<'a> {
                 index = end + usize::from(tokens[end].is(","));
                 continue;
             }
-            if let Some((name, member_end, value, setter)) = self.nested_member(tokens, index) {
+            if let Some((name, member_end, value, setter)) =
+                self.nested_member(tokens, index, scope, &fields, expected)
+            {
                 // A setter only supplies the property type when no getter did.
+                if setter {
+                    if let Some(field) = fields
+                        .iter_mut()
+                        .find(|field: &&mut TypeField| field.name == name)
+                    {
+                        field.readonly = false;
+                        field.accessor_write_type = Some(Box::new(value.clone()));
+                    }
+                }
                 if !(setter && fields.iter().any(|field: &TypeField| field.name == name)) {
+                    let previous_write = fields
+                        .iter()
+                        .find(|field| field.name == name)
+                        .and_then(|field| field.accessor_write_type.clone());
+                    let readonly = self
+                        .module
+                        .nested_functions
+                        .get(&tokens[index].start)
+                        .is_some_and(|f| f.kind == NestedFunctionKind::Getter)
+                        && previous_write.is_none();
                     insert_inferred_record_field(
                         &mut fields,
                         TypeField {
-                            accessor_write_type: None,
+                            accessor_write_type: setter
+                                .then(|| Box::new(value.clone()))
+                                .or(previous_write),
                             method: self
                                 .module
                                 .nested_functions
@@ -73,7 +96,7 @@ impl<'a> ModuleChecker<'a> {
                                     function.kind == NestedFunctionKind::Method
                                 }),
                             name,
-                            readonly: false,
+                            readonly,
                             optional: false,
                             value,
                             span: SourceSpan::new(
@@ -87,15 +110,33 @@ impl<'a> ModuleChecker<'a> {
                 index = member_end.saturating_add(1);
                 continue;
             }
-            let name = if tokens[index].kind == TokenKind::String {
-                unescaped_property_name(&tokens[index].text)
-                    .unwrap_or(&tokens[index].text)
-                    .to_string()
+            let (name, name_end) = if tokens[index].is("[") {
+                let Some(close) = crate::checker::scopes::targets::close(tokens, index) else {
+                    return Type::Unknown;
+                };
+                let key = &tokens[index + 1..close];
+                let key_type = self.infer_expression(key, scope);
+                let name = match key_type {
+                    Type::UniqueSymbol(_) => crate::symbol_keys::name(
+                        &self.module.id,
+                        &key.iter()
+                            .map(|token| token.text.as_str())
+                            .collect::<String>(),
+                    ),
+                    Type::Literal(text) => text.trim_matches(['\'', '"']).to_string(),
+                    _ => return Type::Unknown,
+                };
+                (name, close)
+            } else if tokens[index].kind == TokenKind::String {
+                let name =
+                    unescaped_property_name(&tokens[index].text).unwrap_or(&tokens[index].text);
+                (name.to_string(), index)
             } else {
-                tokens[index].text.clone()
+                (tokens[index].text.clone(), index)
             };
-            let (value, value_end) = if tokens.get(index + 1).is_some_and(|token| token.is(":")) {
-                let value_start = index + 2;
+            let (value, value_end) = if tokens.get(name_end + 1).is_some_and(|token| token.is(":"))
+            {
+                let value_start = name_end + 2;
                 let Some(value_end) = record_member_end(tokens, value_start) else {
                     return Type::Unknown;
                 };
@@ -105,8 +146,19 @@ impl<'a> ModuleChecker<'a> {
                     .map(|field| &field.value);
                 (
                     match context {
-                        Some(context) => self.infer_in_context(value_tokens, scope, context),
-                        None => self.infer_expression(value_tokens, scope),
+                        Some(context) => {
+                            let value = self.infer_in_context(value_tokens, scope, context);
+                            if self.property_context_preserves_literals(context) {
+                                value
+                            } else {
+                                self.array_element_type(value_tokens, scope, value)
+                            }
+                        }
+                        None => self.array_element_type(
+                            value_tokens,
+                            scope,
+                            self.infer_expression(value_tokens, scope),
+                        ),
                     },
                     value_end,
                 )
@@ -115,7 +167,11 @@ impl<'a> ModuleChecker<'a> {
                 .is_some_and(|token| token.is(",") || token.is("}"))
             {
                 (
-                    scope.get(&name).cloned().unwrap_or(Type::Unknown),
+                    self.array_element_type(
+                        &tokens[index..index + 1],
+                        scope,
+                        self.infer_expression(&tokens[index..index + 1], scope),
+                    ),
                     index + 1,
                 )
             } else {
@@ -142,27 +198,70 @@ impl<'a> ModuleChecker<'a> {
         Type::Record(fields)
     }
 
+    fn property_context_preserves_literals(&self, context: &Type) -> bool {
+        if crate::checker::type_operators::is_operator_context(context, &self.types) {
+            return true;
+        }
+        let mut budget = TypeExpansionBudget::new(self.max_type_expansions);
+        budget.checking = self.checking;
+        let context = crate::checker::type_operators::expanded(
+            context,
+            &self.types,
+            &mut HashSet::new(),
+            &mut budget,
+        );
+        budget.exhausted
+            || context.is_literal()
+            || matches!(&context, Type::Union(parts) if parts.iter().any(Type::is_literal))
+    }
+
     /// A structured method, getter or setter member starting at `index`, as
     /// its property name, the index of the `,` or `}` ending it, the type it
     /// gives the property (a function type for a method) and whether it is a
     /// setter.
-    fn nested_member(&self, tokens: &[Token], index: usize) -> Option<(String, usize, Type, bool)> {
+    fn nested_member(
+        &self,
+        tokens: &[Token],
+        index: usize,
+        scope: &BTreeMap<String, Type>,
+        fields: &[TypeField],
+        expected: Option<&[TypeField]>,
+    ) -> Option<(String, usize, Type, bool)> {
         let nested = self.module.nested_functions.get(&tokens[index].start)?;
         let end = record_member_end(tokens, index)?;
-        let result = || nested.return_type.clone().unwrap_or(Type::Unknown);
+        let mut local = scope.clone();
+        local.insert("this".into(), Type::Record(fields.to_vec()));
+        let name_index = index + usize::from(nested.async_function || nested.generator);
+        if nested.kind == NestedFunctionKind::Method {
+            if let Some(Type::Function { parameters, result }) = expected
+                .and_then(|fields| fields.iter().find(|f| f.name == tokens[name_index].text))
+                .map(|field| &field.value)
+            {
+                for (actual, expected) in nested.parameters.iter().zip(parameters) {
+                    if actual.annotation.is_none() {
+                        if let Some(annotation) = &expected.annotation {
+                            self.return_inference
+                                .parameters
+                                .borrow_mut()
+                                .insert(actual.span.start, annotation.clone());
+                        }
+                    }
+                }
+                self.contextual_return(nested.span.start, result);
+            }
+        }
+        let result = || self.inferred_nested_result(nested, &local);
         let (name, value, setter) = match nested.kind {
             NestedFunctionKind::Method => (
                 // `async name(..)` starts at the `async` token.
                 tokens[index + usize::from(nested.async_function || nested.generator)]
                     .text
                     .clone(),
-                Type::Function {
-                    parameters: nested.parameters.clone(),
-                    result: Box::new(super::super::super::binding::async_result(
-                        result(),
-                        nested.async_function && nested.return_type.is_none(),
-                    )),
-                },
+                crate::checker::module::binding::declared_function_type(
+                    &self.return_parameters(&nested.parameters, &local),
+                    result(),
+                    &nested.type_parameters,
+                ),
                 false,
             ),
             NestedFunctionKind::Getter => (tokens.get(index + 1)?.text.clone(), result(), false),
@@ -202,6 +301,7 @@ impl<'a> ModuleChecker<'a> {
                 self.expand_record_fields(*object, visited, budget)
             }
             Type::Named { .. }
+            | Type::InferenceBarrier(_)
             | Type::Conditional(_)
             | Type::Mapped(_)
             | Type::KeyOf(_)
@@ -270,7 +370,10 @@ impl<'a> ModuleChecker<'a> {
     }
 }
 
-fn record_member_end(tokens: &[Token], start: usize) -> Option<usize> {
+pub(in crate::checker::module::expressions) fn record_member_end(
+    tokens: &[Token],
+    start: usize,
+) -> Option<usize> {
     let mut depth = 0usize;
     for (index, token) in tokens.iter().enumerate().skip(start) {
         match token.text.as_str() {

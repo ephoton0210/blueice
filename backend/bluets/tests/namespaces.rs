@@ -457,7 +457,7 @@ fn a_dotted_namespace_nests_one_function_per_name() {
     let output = emit("namespace A.B.C { export const k: number = 7; }");
     assert_eq!(
         output,
-        "var A; (function (A) { var B; (function (B) { var C; (function (C) { C.k= 7; })(C = B.C || (B.C = {})); })(B = A.B || (A.B = {})); })(A || (A = {}));"
+        "var A; (function (A) { var B; (function (B) { var C; (function (C) { C.k= 7; })(C = B.C || (B.C = {})); })(B = A.B || (A.B = {})); })(A || (A = {}));\n"
     );
 }
 
@@ -506,13 +506,21 @@ fn a_reference_to_a_member_another_block_exported_goes_through_the_object() {
 }
 
 #[test]
-fn what_could_shadow_an_exported_variable_is_refused() {
-    for source in [
-        "namespace N { export const a: number = 1; export function f(a: number): number { return a; } }",
-        "namespace N { export const a: number = 1; export function f(): number { const a: number = 2; return a; } }",
-        "namespace N { export let a: number = 1, b: number = 2; }",
-        "namespace N { export const a: number = 1; export const g = (a: number): number => a; }",
+fn namespace_shadowed_locals_keep_their_own_values() {
+    for (source,call,expected) in [
+        ("namespace N { export const a: number = 1; export function f(a: number): number { return a; } }","N.f(42)","[1,42]\n"),
+        ("namespace N { export const a: number = 1; export function f(): number { const a: number = 2; return a; } }","N.f()","[1,2]\n"),
+        ("namespace N { export const a: number = 1; export const g = (a: number): number => a; }","N.g(42)","[1,42]\n"),
     ] {
+        let output=emit(source);
+        let script=format!("{output}\nconsole.log(JSON.stringify([N.a,{call}]));");
+        let node=std::env::var_os("BLUEICE_NODE").unwrap_or_else(||"node".into());
+        let result=std::process::Command::new(node).args(["-e",&script]).output().unwrap();
+        assert!(result.status.success(),"{source}: {result:?}");
+        assert_eq!(String::from_utf8_lossy(&result.stdout),expected);assert!(result.stderr.is_empty());
+    }
+    {
+        let source = "namespace N { export let a: number = 1, b: number = 2; }";
         let compiled = compile(
             ENTRY,
             &MapLoader::from([ModuleSource::new(ENTRY, source)]),
@@ -702,14 +710,30 @@ fn an_imported_namespace_keeps_its_hidden_members_hidden_and_checks_arguments() 
 }
 
 #[test]
-fn a_type_only_namespace_must_be_imported_as_a_type_and_an_alias_is_followed() {
+fn an_ordinary_type_only_namespace_import_is_elided_and_an_alias_is_followed() {
     let compiled = compile_two(
         "import { Only } from './lib.ts'; const o: Only.T = { v: 1 };",
         LIB,
     );
-    assert!(compiled.diagnostics.iter().any(|diagnostic| diagnostic.code
-        == DiagnosticCode::UnsupportedSyntax
-        && diagnostic.message.contains("import it with `import type`")));
+    assert!(
+        compiled.diagnostics.is_empty(),
+        "{:?}",
+        compiled.diagnostics
+    );
+    let javascript = &compiled.output.unwrap().artifacts[ENTRY].javascript;
+    assert!(!javascript.contains("./lib"), "{javascript}");
+    assert!(compiled.project.modules.contains_key("memory:///lib.ts"));
+    // Erasure is not a runtime grant: the same import used as a value is
+    // still rejected rather than materializing a namespace with no values.
+    let runtime_use = compile_two("import { Only } from './lib.ts'; const value = Only;", LIB);
+    assert!(runtime_use.output.is_none());
+    assert!(runtime_use
+        .diagnostics
+        .iter()
+        .any(
+            |diagnostic| diagnostic.code == DiagnosticCode::UnsupportedSyntax
+                && diagnostic.message.contains("import it with `import type`")
+        ));
     let aliased = compile_two(
         "import { Geo as G } from './lib.ts'; const n: number = G.Deep.depth; const p: G.Point = new G.Point();",
         LIB,

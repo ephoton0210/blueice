@@ -8,20 +8,35 @@ use super::*;
 
 pub(super) fn declaration_module_diagnostics(
     project: &Project,
-    module_kind: crate::ModuleKind,
+    policy: &module::CheckerPolicy,
+    max_type_expansions: usize,
 ) -> Vec<Diagnostic> {
+    let module_kind = policy.module_kind;
     let mut diagnostics = Vec::new();
     for (module_id, module) in &project.modules {
+        let erased_aliases = module.declarations.iter().any(|declaration|
+            matches!(declaration, Declaration::Import(import) if import.equals_require))
+            .then(|| {
+                let mut uses = runtime_import_uses(project, module, max_type_expansions, policy.jsx,
+                    policy.jsx_factory.as_deref(), policy.jsx_fragment_factory.as_deref());
+                if policy.experimental_decorators && policy.emit_decorator_metadata {
+                    uses.extend(crate::emitter::legacy_decorators::metadata_imports(module, project));
+                }
+                uses
+            });
         for declaration in &module.declarations {
             if let Declaration::ValueExport(export) = declaration {
-                if export.specifier.as_ref().is_some_and(|specifier| {
-                    project.ambient_resolutions.contains_key(&(
-                        module_id.clone(),
-                        specifier.clone(),
-                        None,
-                    ))
-                }) && (export.bindings.is_empty()
-                    || export.bindings.iter().any(|binding| !binding.type_only))
+                if !policy.no_emit
+                    && !is_declaration_module(module_id)
+                    && export.specifier.as_ref().is_some_and(|specifier| {
+                        project.ambient_resolutions.contains_key(&(
+                            module_id.clone(),
+                            specifier.clone(),
+                            None,
+                        ))
+                    })
+                    && (export.bindings.is_empty()
+                        || export.bindings.iter().any(|binding| !binding.type_only))
                 {
                     diagnostics.push(Diagnostic::error(
                         DiagnosticCode::InvalidDeclarationFile,
@@ -34,7 +49,9 @@ pub(super) fn declaration_module_diagnostics(
                         .resolutions
                         .get(&(module_id.clone(), specifier.clone()))
                 }) {
-                    if is_declaration_module(resolved)
+                    if !policy.no_emit
+                        && !is_declaration_module(module_id)
+                        && is_declaration_module(resolved)
                         && !crate::compiler::is_external_library_module(resolved)
                     {
                         diagnostics.push(Diagnostic::error(
@@ -46,7 +63,27 @@ pub(super) fn declaration_module_diagnostics(
                 }
             }
             if let Declaration::Import(import) = declaration {
-                if !import.is_type_only()
+                // A declaration-only Node alias used exclusively by erased
+                // queries describes types without authorizing a runtime value.
+                if import.equals_require
+                    && !import.exported
+                    && erased_aliases.as_ref().is_some_and(|uses| {
+                        import
+                            .bindings
+                            .iter()
+                            .all(|binding| !uses.contains(&binding.local))
+                    })
+                    && project
+                        .resolved_import(module_id, import)
+                        .is_some_and(|target| {
+                            target.ends_with(".d.cts") || target.ends_with(".d.mts")
+                        })
+                {
+                    continue;
+                }
+                if !policy.no_emit
+                    && !is_declaration_module(module_id)
+                    && !import.is_type_only()
                     && project
                         .resolved_import(module_id, import)
                         .is_some_and(|target| !project.ambient_module_bodies(target).is_empty())
@@ -78,7 +115,9 @@ pub(super) fn declaration_module_diagnostics(
                     );
                     continue;
                 }
-                if !import.is_type_only()
+                if !policy.no_emit
+                    && !is_declaration_module(module_id)
+                    && !import.is_type_only()
                     && project
                         .resolved_import(module_id, import)
                         // An installed package's declarations describe code the
@@ -107,10 +146,31 @@ pub(super) fn declaration_module_diagnostics(
         }
         for declaration in &module.declarations {
             let runtime_declaration = match declaration {
-                Declaration::Import(import) => !import.type_only,
+                // An import inside a declaration file is a static graph edge,
+                // never an executable binding or a runtime counterpart grant.
+                Declaration::Import(_) => false,
                 Declaration::Variable(variable) => !variable.declared,
                 Declaration::Function(function) => !function.declared && !function.overload,
-                Declaration::Class(_) => true,
+                Declaration::Class(class) => class.members.iter().any(|member| {
+                    member.static_block.is_some()
+                        || !member.decorators.is_empty()
+                        || member
+                            .constructor
+                            .as_ref()
+                            .is_some_and(|value| value.body.is_some())
+                        || member
+                            .method
+                            .as_ref()
+                            .is_some_and(|value| value.body.is_some())
+                        || member
+                            .accessor
+                            .as_ref()
+                            .is_some_and(|value| value.body_present)
+                        || member
+                            .field
+                            .as_ref()
+                            .is_some_and(|value| value.initializer.is_some())
+                }),
                 Declaration::Enum(_) => true,
                 Declaration::Namespace(namespace) => {
                     !namespace.declared && !ambient::namespace_is_type_only(&namespace.body)
@@ -593,12 +653,14 @@ pub(super) fn exported_interface_value(
     declared: &BTreeMap<String, TypeDefinition>,
 ) -> Type {
     let mut active = HashSet::new();
-    let heritage = interface
-        .heritage
-        .iter()
-        .map(|parent| expand_exported_heritage(parent, declared, &mut active))
-        .collect::<Vec<_>>();
-    interface_value_with_heritage(&heritage, interface.body_type())
+    // The merged definition already includes every declaration's heritage.
+    // Expand it once so private parents do not leak into importing modules.
+    let value = declared
+        .get(&interface.name)
+        .filter(|definition| definition.kind == TypeDefinitionKind::Interface)
+        .map(|definition| definition.value.clone())
+        .unwrap_or_else(|| interface_value(interface));
+    expand_exported_heritage(&value, declared, &mut active)
 }
 
 pub(super) fn expand_exported_heritage(
@@ -706,6 +768,9 @@ pub(super) fn local_exported_names(
         let mut open = false;
         for declaration in &module.declarations {
             match declaration {
+                Declaration::Import(import) if import.exported => {
+                    names.extend(import.bindings.iter().map(|binding| binding.local.clone()));
+                }
                 Declaration::Variable(variable) if variable.exported => {
                     names.insert(variable.name.clone());
                 }

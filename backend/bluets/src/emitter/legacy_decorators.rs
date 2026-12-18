@@ -16,7 +16,7 @@
 //! `design:returntype`.
 //!
 //! The three helpers are the specified behavior of `Reflect.decorate` and its
-//! fallback, written here and versioned (`bluets-legacy-decorator-helper-v1`).
+//! fallback, written here and versioned (`bluets-legacy-decorator-helper-v2`).
 //! Metadata types are serialized the way TypeScript does for the types BlueTS
 //! can resolve (primitives, arrays, functions, local classes, aliases, enums);
 //! a type naming something it cannot resolve (an imported class) is refused
@@ -29,8 +29,82 @@ use crate::parser::{
     ClassDeclaration, ClassMemberKind, ClassMemberShell, Declaration, Decorator, Parameter, Type,
 };
 
+mod auto_accessors;
+mod metadata;
+mod origins;
+
+pub(crate) fn metadata_imports(
+    module: &Module,
+    project: &crate::Project,
+) -> std::collections::BTreeSet<String> {
+    metadata::runtime_imports(module, project)
+}
+
+pub(super) fn prepare_super(
+    module: &Module,
+    options: &CompilerOptions,
+    edits: &mut Vec<TextEdit>,
+) -> Result<(), Diagnostic> {
+    if !options.experimental_decorators {
+        return Ok(());
+    }
+    let mut used = crate::lex(&module.id, &module.source)
+        .unwrap_or_default()
+        .iter()
+        .map(|token| token.text.trim_start_matches('#').to_string())
+        .collect();
+    for (declaration, _) in super::runtime_declarations(&module.declarations) {
+        let Declaration::Class(class) = declaration else {
+            continue;
+        };
+        if options.target == crate::EcmaTarget::Es5 && !options.source_map && !lowers_class(class) {
+            // ES5's later class pass must identify the original lexical class
+            // even without token-level map points. A verbatim single-keyword
+            // copy preserves its exact stage provenance and leaves JS intact.
+            let keyword = super::decorators::class_keyword_start(class, &module.source);
+            edits.push(TextEdit {
+                start: keyword,
+                end: keyword + "class".len(),
+                replacement: super::relocations::relocated_verbatim(
+                    keyword,
+                    keyword + "class".len(),
+                ),
+            });
+        }
+        if !needs_work(class) {
+            continue;
+        }
+        for shell in &class.members {
+            let tokens = if shell.kind == ClassMemberKind::StaticBlock {
+                &class.body[shell.token_start..shell.token_end]
+            } else if let Some(field) = shell.field.as_ref().filter(|field| field.is_static) {
+                let Some(tokens) = &field.initializer else {
+                    continue;
+                };
+                tokens.as_slice()
+            } else {
+                continue;
+            };
+            super::decorators::super_members::lower_legacy_references(
+                module,
+                tokens,
+                &format!("Object.getPrototypeOf({})", class.name),
+                &class.name,
+                &mut used,
+                edits,
+            )?;
+        }
+        super::decorators::super_members::retain_legacy_static_field_values(
+            class,
+            options.defines_class_fields(),
+            edits,
+        );
+    }
+    Ok(())
+}
+
 /// The version of the emitted legacy-decorator helper text.
-pub const LEGACY_DECORATOR_HELPER_V1_VERSION: &str = "bluets-legacy-decorator-helper-v1";
+pub const LEGACY_DECORATOR_HELPER_V1_VERSION: &str = "bluets-legacy-decorator-helper-v2";
 
 const DECORATE_HELPER: &str = "var __bluetsDecorate = function (decorators, target, key, desc) { var argc = arguments.length, result = argc < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, decorator; if (typeof Reflect === \"object\" && typeof Reflect.decorate === \"function\") result = Reflect.decorate(decorators, target, key, desc); else for (var i = decorators.length - 1; i >= 0; i--) if (decorator = decorators[i]) result = (argc < 3 ? decorator(result) : argc > 3 ? decorator(target, key, result) : decorator(target, key)) || result; return argc > 3 && result && Object.defineProperty(target, key, result), result; };";
 const PARAM_HELPER: &str = "var __bluetsParam = function (index, decorator) { return function (target, key) { decorator(target, key, index); }; };";
@@ -74,9 +148,13 @@ fn needs_work(class: &ClassDeclaration) -> bool {
 
 pub(super) fn lower_legacy_decorators(
     module: &Module,
+    project: &crate::Project,
     options: &CompilerOptions,
+    references: &std::collections::BTreeMap<String, super::namespaces::Replacement>,
+    wrapper_is_system: bool,
     edits: &mut Vec<TextEdit>,
 ) -> Result<(), Diagnostic> {
+    auto_accessors::lower(module, options, edits)?;
     let mut first_start: Option<usize> = None;
     let mut need_param = false;
     let mut need_metadata = false;
@@ -89,7 +167,10 @@ pub(super) fn lower_legacy_decorators(
         }
         let mut lowerer = Lowerer {
             module,
+            project,
+            references,
             options,
+            wrapper_is_system,
             edits,
             need_param: false,
         };
@@ -121,7 +202,10 @@ pub(super) fn lower_legacy_decorators(
 
 struct Lowerer<'a, 'e> {
     module: &'a Module,
+    project: &'a crate::Project,
+    references: &'a std::collections::BTreeMap<String, super::namespaces::Replacement>,
     options: &'a CompilerOptions,
+    wrapper_is_system: bool,
     edits: &'e mut Vec<TextEdit>,
     need_param: bool,
 }
@@ -131,6 +215,26 @@ fn quoted(text: &str) -> String {
 }
 
 impl Lowerer<'_, '_> {
+    fn class_publication(&self, class: &ClassDeclaration, source_binding: bool) -> String {
+        let mapped = source_binding && !self.wrapper_is_system;
+        let start = if mapped {
+            super::relocations::source_anchor(class.name_span.start)
+        } else {
+            super::relocations::unmapped().into()
+        };
+        let end = if mapped {
+            super::relocations::source_anchor(class.name_span.end)
+        } else {
+            super::relocations::unmapped().into()
+        };
+        format!(
+            " {start}exports.{} = {};{end} {}",
+            class.export_name(),
+            class.name,
+            super::relocations::unmapped()
+        )
+    }
+
     fn push(&mut self, start: usize, end: usize, replacement: String) {
         self.edits.push(TextEdit {
             start,
@@ -141,12 +245,25 @@ impl Lowerer<'_, '_> {
 
     /// Erases a decorator and the whitespace after it.
     fn erase(&mut self, decorator: &Decorator) {
+        self.erase_with_carrier(decorator, false);
+    }
+
+    fn erase_with_carrier(&mut self, decorator: &Decorator, carrier: bool) {
         let source = &self.module.source;
         let mut end = decorator.span.end;
         while source[end..].starts_with([' ', '\t', '\r', '\n']) {
             end += 1;
         }
-        self.push(decorator.span.start, end, String::new());
+        let replacement = if carrier {
+            format!(
+                "{} {}",
+                super::relocations::source_anchor(decorator.span.start),
+                super::relocations::source_anchor(end)
+            )
+        } else {
+            String::new()
+        };
+        self.push(decorator.span.start, end, replacement);
     }
 
     fn decorator_text(&self, decorator: &Decorator) -> Result<String, Diagnostic> {
@@ -217,15 +334,11 @@ impl Lowerer<'_, '_> {
                         Some(field) if !field.accessor => {
                             (field.name.clone(), field.is_static, ElementKind::Field)
                         }
-                        Some(field) => {
-                            if !shell.decorators.is_empty() {
-                                return Err(unsupported(
-                                    &field.span,
-                                    "auto-accessors are not combined with experimentalDecorators",
-                                ));
-                            }
-                            continue;
-                        }
+                        Some(field) => (
+                            field.name.clone(),
+                            field.is_static,
+                            ElementKind::AutoAccessor,
+                        ),
                         None => continue,
                     },
                     _ => {
@@ -280,7 +393,19 @@ impl Lowerer<'_, '_> {
                 let mut entries = Vec::new();
                 for decorator in &shell.decorators {
                     entries.push(self.decorator_text(decorator)?);
-                    self.erase(decorator);
+                    let carrier = self.options.target >= crate::EcmaTarget::Es2022
+                        && self.options.defines_class_fields()
+                        && !class.decorators.is_empty()
+                        && class.members.iter().all(|member| {
+                            !member.decorators.is_empty()
+                                && member.field.as_ref().is_some_and(|field| {
+                                    !field.accessor && !field.name.starts_with('#')
+                                })
+                        })
+                        && class.members.iter().any(|member| {
+                            member.field.is_some() && member.span.end == decorator.span.start
+                        });
+                    self.erase_with_carrier(decorator, carrier);
                 }
                 let parameters: &[Parameter] = match (&shell.method, &shell.accessor) {
                     (Some(method), _) => &method.parameters,
@@ -301,15 +426,21 @@ impl Lowerer<'_, '_> {
                 } else {
                     "null"
                 };
-                let anchor = super::relocations::source_anchor(
-                    shell.key.first().map_or(shell.span.start, |key| key.start),
-                );
+                let header = if matches!(kind, ElementKind::Getter | ElementKind::Setter) {
+                    super::decorators::member_origins::logical_member_start(class, shell)
+                } else {
+                    shell.key.first().map_or(shell.span.start, |key| key.start)
+                };
+                let anchor = super::relocations::source_anchor(header);
                 let end_anchor = super::relocations::source_anchor(shell.span.end);
                 let unmapped = super::relocations::unmapped();
+                let property_key = match shell.key.as_slice() {
+                    [key] if key.kind == crate::TokenKind::Number => key.text.clone(),
+                    _ => quoted(&name),
+                };
                 statements.push_str(&format!(
-                    " {anchor}__bluetsDecorate([{}{unmapped}], {target}, {}, {descriptor}){end_anchor};{unmapped}",
+                    " {anchor}__bluetsDecorate([{}{unmapped}], {target}, {property_key}, {descriptor}){end_anchor};{end_anchor}",
                     entries.join(", "),
-                    quoted(&name)
                 ));
             }
         }
@@ -341,7 +472,7 @@ impl Lowerer<'_, '_> {
             let class_end_anchor = super::relocations::source_anchor(class.body_span.end);
             let unmapped = super::relocations::unmapped();
             statements.push_str(&format!(
-                " {name_anchor}{0} {name_end_anchor}= {name_end_anchor}__bluetsDecorate([{1}{unmapped}], {name_anchor}{0}{name_end_anchor}){class_end_anchor};{unmapped}",
+                " {name_anchor}{0}{name_end_anchor} = {name_end_anchor}__bluetsDecorate([{1}{unmapped}], {name_anchor}{0}{name_end_anchor}){class_end_anchor};{class_end_anchor}",
                 class.name,
                 class_entries.join(", ")
             ));
@@ -359,7 +490,7 @@ impl Lowerer<'_, '_> {
             let name_anchor = super::relocations::source_anchor(class.name_span.start);
             let name_end_anchor = super::relocations::source_anchor(class.name_span.end);
             let header = format!(
-                "{class_anchor}let {name_anchor}{} {name_end_anchor}= {class_anchor}class {}",
+                "{class_anchor}let {name_anchor}{}{name_end_anchor} = {class_anchor}class {}",
                 class.name,
                 newlines(class.span.start, header_end)
             );
@@ -370,30 +501,77 @@ impl Lowerer<'_, '_> {
                 {
                     format!(" {namespace}.{0} = {0};", class.name)
                 } else if self.options.module_kind == crate::compiler::ModuleKind::CommonJs {
-                    format!(" exports.{} = {};", class.export_name(), class.name)
+                    self.class_publication(class, self.options.target < crate::EcmaTarget::Es2015)
                 } else if class.default_export {
-                    format!(" export default {};", class.name)
+                    format!(
+                        " {}export default {};",
+                        super::relocations::unmapped(),
+                        class.name
+                    )
                 } else {
-                    format!(" export {{ {} }};", class.name)
+                    format!(
+                        " {}export {{ {} }};",
+                        super::relocations::unmapped(),
+                        class.name
+                    )
                 }
             } else {
                 String::new()
             };
+            // Retained classes publish the initial constructor before running
+            // member/class decorators. ES5 Native publishes after its IIFE and
+            // therefore exposes no initial constructor through a module cycle.
+            let initial_publication = if class.exported
+                && self.options.target >= crate::EcmaTarget::Es2015
+                && self.options.module_kind == crate::compiler::ModuleKind::CommonJs
+                && super::decorators::namespace_owner(self.module, class).is_none()
+            {
+                self.class_publication(class, true)
+            } else {
+                String::new()
+            };
+            let binding_completion = if self.options.target >= crate::EcmaTarget::Es2015
+                && class.members.iter().any(|member| {
+                    member.field.as_ref().is_some_and(|field| {
+                        field.is_static && !field.declared && field.initializer.is_some()
+                    })
+                }) {
+                super::relocations::unmapped().to_string()
+            } else {
+                super::relocations::source_anchor(class.body_span.end)
+            };
+            let tail = format!("{initial_publication}{statements}{export_suffix}");
+            let tail = tail
+                .strip_prefix(' ')
+                .expect("a class replacement starts with its generated separator");
             self.push(
                 close,
                 close + 1,
                 format!(
-                    "{}{}{};{}",
+                    "{}{}{};{} ",
                     super::relocations::unmapped(),
                     "}",
-                    super::relocations::source_anchor(class.body_span.end),
-                    super::relocations::unmapped()
+                    binding_completion,
+                    binding_completion
                 ),
             );
             self.push(
                 class.span.end,
                 class.span.end,
-                format!("{statements}{export_suffix}"),
+                format!(
+                    "{}{}{tail}",
+                    origins::static_completion(class, self.options),
+                    if class.members.iter().all(|member| {
+                        !member.decorators.is_empty()
+                            && member.field.as_ref().is_some_and(|field| {
+                                !field.accessor && !field.name.starts_with('#')
+                            })
+                    }) {
+                        " "
+                    } else {
+                        ""
+                    }
+                ),
             );
         } else if !statements.is_empty() {
             // A member-only legacy transform copies the class body, but the
@@ -405,7 +583,18 @@ impl Lowerer<'_, '_> {
                 close + 1,
                 format!("{}{}", super::relocations::unmapped(), "}"),
             );
-            self.push(class.span.end, class.span.end, statements);
+            self.push(
+                class.span.end,
+                class.span.end,
+                format!(
+                    "{}{}{statements}",
+                    super::decorators::member_origins::retained_legacy_completion(
+                        class,
+                        self.options
+                    ),
+                    origins::static_completion(class, self.options)
+                ),
+            );
         }
         Ok(())
     }
@@ -423,21 +612,29 @@ impl Lowerer<'_, '_> {
             )
         };
         match kind {
-            ElementKind::Field => {
+            ElementKind::Field | ElementKind::AutoAccessor => {
                 let field = shell.field.as_ref().expect("a field member");
                 let annotation = field.declared_type().ok_or_else(|| {
                     unsupported(&field.span, "decorator metadata needs this field's type")
                 })?;
                 Ok(vec![metadata(
                     "design:type",
-                    self.serialize(class, &annotation, &field.span)?,
+                    self.serialize(
+                        class,
+                        &annotation,
+                        field.annotation_span.as_ref().unwrap_or(&field.span),
+                    )?,
                 )])
             }
             ElementKind::Method => {
                 let method = shell.method.as_ref().expect("a method member");
                 let params = self.parameter_types(class, &method.parameters)?;
                 let returned = match &method.return_type {
-                    Some(value) => self.serialize(class, value, &method.span)?,
+                    Some(value) => self.serialize(
+                        class,
+                        value,
+                        method.return_type_span.as_ref().unwrap_or(&method.span),
+                    )?,
                     None => {
                         return Err(unsupported(
                             &method.span,
@@ -468,16 +665,27 @@ impl Lowerer<'_, '_> {
                 };
                 let (getter, setter) = (find(true), find(false));
                 let value = getter
-                    .and_then(|accessor| accessor.return_type.clone())
+                    .and_then(|accessor| {
+                        accessor.return_type.clone().map(|value| {
+                            (
+                                value,
+                                accessor
+                                    .return_type_span
+                                    .clone()
+                                    .unwrap_or_else(|| accessor.span.clone()),
+                            )
+                        })
+                    })
                     .or_else(|| {
                         setter.and_then(|accessor| {
-                            accessor
-                                .parameters
-                                .first()
-                                .and_then(|p| p.annotation.clone())
+                            accessor.parameters.first().and_then(|parameter| {
+                                parameter.annotation.clone().map(|value| {
+                                    (value, origins::parameter_span(self.module, parameter))
+                                })
+                            })
                         })
                     });
-                let Some(value) = value else {
+                let Some((value, annotation_span)) = value else {
                     return Err(unsupported(
                         &this.span,
                         "decorator metadata needs this accessor's type annotation",
@@ -488,7 +696,10 @@ impl Lowerer<'_, '_> {
                     None => Vec::new(),
                 };
                 Ok(vec![
-                    metadata("design:type", self.serialize(class, &value, &this.span)?),
+                    metadata(
+                        "design:type",
+                        self.serialize(class, &value, &annotation_span)?,
+                    ),
                     metadata("design:paramtypes", format!("[{}]", params.join(", "))),
                 ])
             }
@@ -503,136 +714,14 @@ impl Lowerer<'_, '_> {
         parameters
             .iter()
             .map(|parameter| match &parameter.annotation {
-                Some(value) => self.serialize(class, value, &parameter.span),
+                Some(value) => self.serialize(
+                    class,
+                    value,
+                    &origins::parameter_span(self.module, parameter),
+                ),
                 None => Ok("Object".to_string()),
             })
             .collect()
-    }
-
-    /// TypeScript's `serializeTypeNode` for the types BlueTS resolves.
-    fn serialize(
-        &self,
-        class: &ClassDeclaration,
-        value: &Type,
-        span: &SourceSpan,
-    ) -> Result<String, Diagnostic> {
-        self.serialize_at(class, value, span, 0)
-    }
-
-    fn serialize_at(
-        &self,
-        class: &ClassDeclaration,
-        value: &Type,
-        span: &SourceSpan,
-        depth: usize,
-    ) -> Result<String, Diagnostic> {
-        if depth > 8 {
-            return Ok("Object".to_string());
-        }
-        Ok(match value {
-            Type::Predicate(predicate) => {
-                self.serialize_at(class, &predicate.runtime_type(), span, depth + 1)?
-            }
-            Type::Number => "Number".to_string(),
-            Type::String => "String".to_string(),
-            Type::Boolean => "Boolean".to_string(),
-            Type::Literal(text) => {
-                if text.starts_with(['"', '\'', '`']) {
-                    "String".to_string()
-                } else if matches!(text.as_str(), "true" | "false") {
-                    "Boolean".to_string()
-                } else {
-                    "Number".to_string()
-                }
-            }
-            Type::Void | Type::Undefined | Type::Null | Type::Never => "void 0".to_string(),
-            Type::Any
-            | Type::Unknown
-            | Type::StrictUnknown
-            | Type::BigInt
-            | Type::Symbol
-            | Type::UniqueSymbol(_)
-            | Type::ConstAssertion
-            | Type::Readonly(_)
-            | Type::IndexedRecord { .. }
-            | Type::Record(_)
-            | Type::CallableRecord { .. }
-            | Type::Intersection(_)
-            | Type::Conditional(_)
-            | Type::Infer(_)
-            | Type::Mapped(_)
-            | Type::TemplateLiteral(_)
-            | Type::KeyOf(_)
-            | Type::IndexedAccess { .. } => "Object".to_string(),
-            Type::Array(_) | Type::Tuple(_) => "Array".to_string(),
-            Type::Function { .. } | Type::GenericFunction { .. } => "Function".to_string(),
-            Type::Union(parts) => {
-                // `null` and `undefined` do not count; one remaining kind decides.
-                let mut kinds: Vec<String> = Vec::new();
-                for part in parts {
-                    if matches!(part, Type::Null | Type::Undefined) {
-                        continue;
-                    }
-                    let serialized = self.serialize_at(class, part, span, depth + 1)?;
-                    if serialized == "Object" {
-                        return Ok("Object".to_string());
-                    }
-                    if !kinds.contains(&serialized) {
-                        kinds.push(serialized);
-                    }
-                }
-                match kinds.as_slice() {
-                    [only] => only.clone(),
-                    [] => "void 0".to_string(),
-                    _ => "Object".to_string(),
-                }
-            }
-            Type::Named { name, .. } => match name.as_str() {
-                "object" => "Object".to_string(),
-                "symbol" => "Symbol".to_string(),
-                "bigint" => "BigInt".to_string(),
-                "Array" | "ReadonlyArray" => "Array".to_string(),
-                "Promise" => "Promise".to_string(),
-                "Function" => "Function".to_string(),
-                _ => self.serialize_named(class, name, span, depth)?,
-            },
-        })
-    }
-
-    fn serialize_named(
-        &self,
-        class: &ClassDeclaration,
-        name: &str,
-        span: &SourceSpan,
-        depth: usize,
-    ) -> Result<String, Diagnostic> {
-        let _ = class;
-        for declaration in &self.module.declarations {
-            match declaration {
-                Declaration::Class(other) if other.name == name => return Ok(name.to_string()),
-                Declaration::Interface(other) if other.name == name => {
-                    return Ok("Object".to_string())
-                }
-                Declaration::TypeAlias(alias) if alias.name == name => {
-                    return self.serialize_at(class, &alias.value, span, depth + 1);
-                }
-                Declaration::Enum(item) if item.name == name => {
-                    let numeric = item.members.iter().all(|member| {
-                        member.initializer.as_ref().is_none_or(|tokens| {
-                            tokens
-                                .iter()
-                                .all(|token| token.kind != crate::TokenKind::String)
-                        })
-                    });
-                    return Ok(if numeric { "Number" } else { "String" }.to_string());
-                }
-                _ => {}
-            }
-        }
-        Err(unsupported(
-            span,
-            format!("decorator metadata cannot serialize `{name}`: only types declared in this module are supported"),
-        ))
     }
 }
 
@@ -642,4 +731,5 @@ enum ElementKind {
     Getter,
     Setter,
     Field,
+    AutoAccessor,
 }

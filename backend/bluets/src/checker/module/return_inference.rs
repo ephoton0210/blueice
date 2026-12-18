@@ -8,22 +8,36 @@ use super::*;
 use crate::parser::{NestedFunction, NestedFunctionBody, VariableKind};
 use std::cell::RefCell;
 mod completion;
+mod context;
+mod freshness;
+pub(in crate::checker::module) use freshness::getter_union;
+mod predicates;
+mod runtime_origins;
 pub(super) use completion::has_return;
 
 #[derive(Default)]
 pub(super) struct ReturnInference {
     pub(super) results: RefCell<BTreeMap<usize, Type>>,
     pub(super) parameters: RefCell<BTreeMap<usize, Type>>,
+    pub(super) receivers: RefCell<BTreeMap<usize, Type>>,
+    pub(super) fields: RefCell<BTreeMap<usize, Type>>,
+    pub(super) contexts: RefCell<BTreeMap<usize, Type>>,
+    pub(super) generic_parameters: RefCell<BTreeMap<usize, Vec<TypeParameter>>>,
+    pub(super) fresh_results: RefCell<BTreeSet<usize>>,
     active: RefCell<Vec<Frame>>,
+    runtime_active: RefCell<Vec<usize>>,
     failures: RefCell<BTreeMap<usize, (SourceSpan, bool)>>,
 }
 
 struct Frame {
     start: usize,
+    span: SourceSpan,
     locals: BTreeMap<String, FunctionDeclaration>,
     tail_calls: BTreeSet<usize>,
     provisional: Type,
     recursive: bool,
+    fresh_names: BTreeSet<String>,
+    bindings: BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -38,6 +52,9 @@ struct BodyResults {
 impl ModuleChecker<'_> {
     pub(in crate::checker) fn inferred_parameter_types(&self) -> BTreeMap<usize, Type> {
         self.return_inference.parameters.borrow().clone()
+    }
+    pub(in crate::checker) fn inferred_field_types(&self) -> BTreeMap<usize, Type> {
+        self.return_inference.fields.borrow().clone()
     }
 
     pub(super) fn return_parameters(
@@ -87,7 +104,13 @@ impl ModuleChecker<'_> {
         expression: bool,
     ) -> Type {
         if let Some(result) = &function.return_type {
-            return result.clone();
+            return self.annotated_runtime_result(
+                result,
+                &function.parameters,
+                &function.body,
+                scope,
+                &function.span,
+            );
         }
         self.inferred_body_result(
             &function.parameters,
@@ -117,11 +140,18 @@ impl ModuleChecker<'_> {
         {
             let active = self.return_inference.active.borrow();
             let limited = active.len() >= self.max_type_expansions;
-            if limited || active.iter().any(|frame| frame.start == span.start) {
+            if limited {
                 self.return_inference
                     .failures
                     .borrow_mut()
-                    .insert(span.start, (span.clone(), limited));
+                    .insert(span.start, (span.clone(), true));
+                return Type::Unknown;
+            }
+            if let Some(cycle) = active.iter().position(|frame| frame.start == span.start) {
+                let mut failures = self.return_inference.failures.borrow_mut();
+                for frame in &active[cycle..] {
+                    failures.insert(frame.start, (frame.span.clone(), false));
+                }
                 return Type::Unknown;
             }
         }
@@ -136,10 +166,28 @@ impl ModuleChecker<'_> {
             .collect();
         self.return_inference.active.borrow_mut().push(Frame {
             start: span.start,
+            span: span.clone(),
             locals,
             tail_calls: tail_calls(body),
             provisional: Type::Never,
             recursive: false,
+            fresh_names: BTreeSet::new(),
+            bindings: parameters
+                .iter()
+                .flat_map(|parameter| {
+                    parameter
+                        .pattern
+                        .as_ref()
+                        .map(|pattern| {
+                            pattern
+                                .names()
+                                .into_iter()
+                                .map(|(name, _)| name.to_string())
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_else(|| vec![parameter.name.clone()])
+                })
+                .collect(),
         });
         let mut scope = outer.clone();
         for item in body {
@@ -154,7 +202,11 @@ impl ModuleChecker<'_> {
             }
         }
         let mut fresh = BTreeSet::new();
-        for parameter in self.return_parameters(parameters, outer) {
+        for (parameter, declared_parameter) in self
+            .return_parameters(parameters, outer)
+            .into_iter()
+            .zip(parameters)
+        {
             let value = parameter.annotation.clone().or_else(|| {
                 parameter
                     .default
@@ -163,6 +215,12 @@ impl ModuleChecker<'_> {
                     .map(widen)
             });
             let value = value.unwrap_or(Type::Unknown);
+            // Authored annotations share flow's declaring parameter identities.
+            // Inferred contextual types already belong to the context's binders.
+            let value = match (&self.scopes, &declared_parameter.annotation) {
+                (Some(scopes), Some(_)) => scopes.parameter_type_at(&value, parameter.span.start),
+                _ => value,
+            };
             if let Some(pattern) = &parameter.pattern {
                 self.infer_return_pattern(pattern, &value, &mut scope);
             } else {
@@ -174,6 +232,24 @@ impl ModuleChecker<'_> {
             ..BodyResults::default()
         };
         self.infer_body_items(body, &mut scope, &mut fresh, &mut found);
+        if let Some(flow) = &self.flow {
+            let returned = flow.returned_in(span.start, span);
+            if !returned.is_empty() {
+                found.returns.clear();
+                found.bare = flow.has_bare_return(span.start);
+                found.fresh = true;
+                for tokens in returned {
+                    if tokens.is_empty() {
+                        found.bare = true;
+                    } else {
+                        found.fresh &= self.fresh_return(&tokens, &fresh, &scope);
+                        found
+                            .returns
+                            .push(self.infer_return_expression(&tokens, &scope));
+                    }
+                }
+            }
+        }
         if found.returns.is_empty() {
             let provisional = if asynchronous {
                 Type::Named {
@@ -188,8 +264,32 @@ impl ModuleChecker<'_> {
                 .borrow_mut()
                 .insert(span.start, provisional);
         }
-        let falls_through = (found.returns.is_empty() && !expression)
-            || self.inference_body_completes(body, &scope);
+        if found.fresh
+            && !found.returns.is_empty()
+            && !self
+                .return_inference
+                .contexts
+                .borrow()
+                .contains_key(&span.start)
+        {
+            self.return_inference
+                .fresh_results
+                .borrow_mut()
+                .insert(span.start);
+        } else {
+            self.return_inference
+                .fresh_results
+                .borrow_mut()
+                .remove(&span.start);
+        }
+        let falls_through = self
+            .flow
+            .as_ref()
+            .and_then(|flow| flow.completes(span.start))
+            .unwrap_or_else(|| {
+                (found.returns.is_empty() && !expression)
+                    || self.inference_body_completes(body, &scope)
+            });
         let mut result = if found.returns.is_empty() {
             if expression && !found.bare && !falls_through {
                 Type::Never
@@ -201,20 +301,55 @@ impl ModuleChecker<'_> {
                 found.returns.push(Type::Undefined);
             }
             let value = joined(found.returns);
-            if found.fresh && matches!(value, Type::Literal(_)) {
+            if found.fresh
+                && !self
+                    .return_inference
+                    .contexts
+                    .borrow()
+                    .contains_key(&span.start)
+                && matches!(value, Type::Literal(_))
+            {
                 widen(value)
             } else {
                 value
             }
         };
+        if !asynchronous && !generator && result == Type::Boolean {
+            if let Some(predicate) =
+                self.infer_result_predicate(&self.return_parameters(parameters, &scope), span)
+            {
+                result = predicate;
+            }
+        }
         if generator {
             result = Type::Named {
-                name: "Generator".to_string(),
+                name: if asynchronous {
+                    "AsyncGenerator"
+                } else {
+                    "Generator"
+                }
+                .to_string(),
                 arguments: vec![
-                    joined(found.yields.into_iter().map(widen).collect()),
-                    result,
+                    joined(
+                        found
+                            .yields
+                            .into_iter()
+                            .map(|value| {
+                                if asynchronous {
+                                    awaited(value, self.max_type_expansions)
+                                } else {
+                                    value
+                                }
+                            })
+                            .collect(),
+                    ),
+                    if asynchronous {
+                        awaited(result, self.max_type_expansions)
+                    } else {
+                        result
+                    },
                     if found.inputs.is_empty() {
-                        Type::Unknown
+                        Type::StrictUnknown
                     } else {
                         joined(found.inputs)
                     },
@@ -342,25 +477,25 @@ impl ModuleChecker<'_> {
             .find_map(|frame| frame.locals.get(name).cloned());
         let local_function = local.is_some();
         let function = local.or_else(|| {
-            (scope.get(name) == self.values.get(name)).then(|| {
-                self.module
-                    .declarations
-                    .iter()
-                    .find_map(|declaration| match declaration {
-                        Declaration::Function(function)
-                            if function.name == name
-                                && !function.overload
-                                && !function.declared =>
-                        {
-                            Some(function.clone())
-                        }
-                        _ => None,
-                    })
-            })?
+            self.module
+                .declarations
+                .iter()
+                .find_map(|declaration| match declaration {
+                    Declaration::Function(function)
+                        if function.name == name
+                            && !function.overload
+                            && !function.declared
+                            && (scope.get(name) == self.values.get(name)
+                                || (function.return_type.is_some()
+                                    && self.scopes.as_ref().is_some_and(|scopes| {
+                                        scopes.module_function_reference(name, call_start)
+                                    }))) =>
+                    {
+                        Some(function.clone())
+                    }
+                    _ => None,
+                })
         })?;
-        if function.return_type.is_some() {
-            return None;
-        }
         let mut signatures = (!local_function)
             .then(|| self.functions.get(name).cloned())
             .flatten()
@@ -368,7 +503,7 @@ impl ModuleChecker<'_> {
                 vec![FunctionSignature {
                     parameters: function.parameters.clone(),
                     type_parameters: function.type_parameters.clone(),
-                    return_type: Type::Unknown,
+                    return_type: function.return_type.clone().unwrap_or(Type::Unknown),
                 }]
             });
         // Explicit overloads remain the call surface.
@@ -376,6 +511,16 @@ impl ModuleChecker<'_> {
             matches!(declaration, Declaration::Function(other) if other.name == name && other.overload)
         }) {
             return None;
+        }
+        if function.return_type.is_some() {
+            let result = self.inferred_function_result(&function, scope, false);
+            for signature in &mut signatures {
+                signature.return_type = signature
+                    .return_type
+                    .clone()
+                    .retaining_runtime_qualifiers(&result);
+            }
+            return Some(signatures);
         }
         let tail_result = {
             let mut active = self.return_inference.active.borrow_mut();
@@ -403,9 +548,6 @@ impl ModuleChecker<'_> {
         function: &NestedFunction,
         scope: &BTreeMap<String, Type>,
     ) -> Type {
-        if let Some(result) = &function.return_type {
-            return result.clone();
-        }
         let body = match &function.body {
             NestedFunctionBody::Expression(tokens) => vec![FunctionBodyItem::Return {
                 tokens: tokens.clone(),
@@ -413,6 +555,15 @@ impl ModuleChecker<'_> {
             }],
             NestedFunctionBody::Block { items, .. } => items.clone(),
         };
+        if let Some(result) = &function.return_type {
+            return self.annotated_runtime_result(
+                result,
+                &function.parameters,
+                &body,
+                scope,
+                &function.span,
+            );
+        }
         self.inferred_body_result(
             &function.parameters,
             &body,
@@ -431,10 +582,29 @@ impl ModuleChecker<'_> {
         fresh: &mut BTreeSet<String>,
         found: &mut BodyResults,
     ) {
+        let previous = self
+            .return_inference
+            .active
+            .borrow_mut()
+            .last_mut()
+            .map(|frame| {
+                let previous = frame.bindings.clone();
+                frame
+                    .bindings
+                    .extend(body.iter().filter_map(|item| match item {
+                        FunctionBodyItem::Variable(variable) => Some(variable.name.clone()),
+                        FunctionBodyItem::Function(function) => Some(function.name.clone()),
+                        _ => None,
+                    }));
+                previous
+            });
         for item in body {
+            if let Some(frame) = self.return_inference.active.borrow_mut().last_mut() {
+                frame.fresh_names = fresh.clone();
+            }
             match item {
                 FunctionBodyItem::Variable(variable) => {
-                    self.infer_yields(&variable.initializer, scope, found);
+                    self.infer_yields(&variable.initializer, scope, fresh, found);
                     if variable
                         .initializer
                         .first()
@@ -452,7 +622,7 @@ impl ModuleChecker<'_> {
                         .unwrap_or_else(|| self.infer_expression(&variable.initializer, scope))
                     });
                     if variable.annotation.is_none()
-                        && self.fresh_return(&variable.initializer, fresh)
+                        && self.fresh_return(&variable.initializer, fresh, scope)
                     {
                         fresh.insert(variable.name.clone());
                     } else {
@@ -468,18 +638,17 @@ impl ModuleChecker<'_> {
                     );
                 }
                 FunctionBodyItem::Return { tokens, .. } => {
-                    self.infer_yields(tokens, scope, found);
+                    self.infer_yields(tokens, scope, fresh, found);
                     if tokens.is_empty() {
                         found.bare = true;
                     } else {
-                        found.fresh &= self.fresh_return(tokens, fresh);
+                        found.fresh &= self.fresh_return(tokens, fresh, scope);
                         if let Some(frame) = self.return_inference.active.borrow_mut().last_mut() {
                             frame.provisional = widen(joined(found.returns.clone()));
                         }
-                        found.returns.push(
-                            crate::parser::widen_literal_tokens(tokens, true)
-                                .unwrap_or_else(|| self.infer_expression(tokens, scope)),
-                        );
+                        found
+                            .returns
+                            .push(self.infer_return_expression(tokens, scope));
                     }
                 }
                 FunctionBodyItem::If(statement) => {
@@ -541,12 +710,19 @@ impl ModuleChecker<'_> {
                     }
                 }
                 FunctionBodyItem::Expression { tokens, .. } => {
-                    self.infer_yields(tokens, scope, found)
+                    self.infer_yields(tokens, scope, fresh, found)
                 }
-                FunctionBodyItem::Function(_)
+                FunctionBodyItem::TypeAlias(_)
+                | FunctionBodyItem::Function(_)
                 | FunctionBodyItem::Throw { .. }
                 | FunctionBodyItem::Opaque(_) => {}
             }
+        }
+        if let (Some(frame), Some(previous)) = (
+            self.return_inference.active.borrow_mut().last_mut(),
+            previous,
+        ) {
+            frame.bindings = previous;
         }
     }
 
@@ -571,7 +747,12 @@ impl ModuleChecker<'_> {
                         PropertyType::Found { value, .. } => value,
                         _ => Type::Unknown,
                     };
-                    (binding.name.clone(), value, binding.default.as_ref())
+                    (
+                        binding.name.clone(),
+                        value,
+                        binding.default.as_ref(),
+                        binding.nested.as_deref(),
+                    )
                 })
                 .collect::<Vec<_>>(),
             BindingPattern::Array(bindings) => bindings
@@ -590,11 +771,12 @@ impl ModuleChecker<'_> {
                             &mut budget,
                         ),
                         binding.default.as_ref(),
+                        binding.nested.as_deref(),
                     ))
                 })
                 .collect(),
         };
-        for (name, value, default) in bindings {
+        for (name, value, default, nested) in bindings {
             let value = if let Some(default) = default {
                 match value {
                     Type::Union(parts) => joined(
@@ -609,22 +791,19 @@ impl ModuleChecker<'_> {
             } else {
                 value
             };
-            scope.insert(name, value);
+            if let Some(nested) = nested {
+                self.infer_return_pattern(&nested.pattern, &value, scope);
+            } else {
+                scope.insert(name, value);
+            }
         }
-    }
-
-    fn fresh_return(&self, tokens: &[Token], names: &BTreeSet<String>) -> bool {
-        let tokens = strip_outer_parentheses(tokens);
-        crate::parser::widen_literal_tokens(tokens, true).is_some()
-            || matches!(tokens, [name] if names.contains(&name.text)
-                || self.module.declarations.iter().any(|declaration| matches!(declaration,
-                    Declaration::Variable(variable) if variable.name == name.text && variable.annotation.is_none())))
     }
 
     fn infer_yields(
         &self,
         tokens: &[Token],
         scope: &BTreeMap<String, Type>,
+        fresh: &BTreeSet<String>,
         found: &mut BodyResults,
     ) {
         for (index, token) in tokens.iter().enumerate() {
@@ -646,6 +825,8 @@ impl ModuleChecker<'_> {
                 self.infer_expression(if delegated { &operand[1..] } else { operand }, scope);
             found.yields.push(if delegated {
                 self.iterated_type(&value).unwrap_or(Type::Unknown)
+            } else if self.fresh_return(operand, fresh, scope) {
+                widen(value)
             } else {
                 value
             });
@@ -716,6 +897,7 @@ fn contains_unknown(value: &Type) -> bool {
 
 pub(super) fn widen(value: Type) -> Type {
     match value {
+        Type::StringLiteral(_) => Type::String,
         Type::Literal(ref text) if text.starts_with(['\'', '"', '`']) => Type::String,
         Type::Literal(ref text) if text.parse::<f64>().is_ok() => Type::Number,
         Type::Literal(ref text) if matches!(text.as_str(), "true" | "false") => Type::Boolean,
@@ -744,11 +926,20 @@ fn joined(values: Vec<Type>) -> Type {
     }
     let broad = parts.clone();
     parts.retain(|part| !matches!(part, Type::Literal(_)) || !broad.contains(&widen(part.clone())));
+    if parts.contains(&Type::Literal("true".into()))
+        && parts.contains(&Type::Literal("false".into()))
+    {
+        parts.retain(
+            |part| !matches!(part, Type::Literal(text) if text == "true" || text == "false"),
+        );
+        parts.push(Type::Boolean);
+    }
     parts.sort_by_key(|part| match part {
-        Type::Literal(text) if text.starts_with(['\'', '"', '`']) => 0,
-        Type::Literal(text) if text.parse::<f64>().is_ok() => 1,
+        Type::String | Type::Number | Type::Boolean => 0,
+        Type::Literal(text) if text.starts_with(['\'', '"', '`']) => 1,
+        Type::Literal(text) if text.parse::<f64>().is_ok() => 2,
         Type::Undefined => 9,
-        _ => 2,
+        _ => 3,
     });
     match parts.len() {
         0 => Type::Never,

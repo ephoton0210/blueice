@@ -10,6 +10,8 @@
 use super::visibility::member_field_name;
 use super::*;
 use crate::parser::ClassAccessor;
+#[path = "accessors/legacy_decorators.rs"]
+mod legacy_decorators;
 
 /// The accessors sharing one name and placement.
 struct AccessorGroup<'a> {
@@ -108,6 +110,10 @@ impl ModuleChecker<'_> {
         &mut self,
         class: &ClassDeclaration,
     ) {
+        if self.experimental_decorators {
+            self.diagnostics
+                .extend(legacy_decorators::validate(class, &self.module.source));
+        }
         let mut placed: Vec<(bool, String, bool)> = Vec::new();
         for accessor in class
             .members
@@ -139,7 +145,15 @@ impl ModuleChecker<'_> {
                             && other.is_static == accessor.is_static
                             && setter_type(other).is_some()
                     });
-                if !setter_annotated {
+                let unresolved_name = self.scopes.as_ref().is_some_and(|scopes| {
+                    scopes.diagnostics().iter().any(|diagnostic| {
+                        diagnostic.code == DiagnosticCode::UnknownName
+                            && diagnostic.span.module == accessor.span.module
+                            && accessor.span.start <= diagnostic.span.start
+                            && diagnostic.span.end <= accessor.span.end
+                    })
+                });
+                if !setter_annotated && !unresolved_name {
                     self.diagnostics.push(Diagnostic::error(
                         DiagnosticCode::UnsupportedSyntax,
                         accessor.name_span.clone(),

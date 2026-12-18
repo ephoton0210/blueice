@@ -7,7 +7,28 @@
 use super::*;
 
 impl ModuleChecker<'_> {
-    pub(super) fn array_element_type(
+    pub(in crate::checker) fn inferred_fresh_variables(&self) -> BTreeSet<usize> {
+        self.module
+            .declarations
+            .iter()
+            .filter_map(|declaration| {
+                let Declaration::Variable(variable) = declaration else {
+                    return None;
+                };
+                (variable.annotation.is_none()
+                    && variable.kind == crate::parser::VariableKind::Const
+                    && self.fresh_array_element(
+                        &variable.initializer,
+                        &self.values,
+                        &mut BTreeSet::new(),
+                        0,
+                    ))
+                .then_some(variable.span.start)
+            })
+            .collect()
+    }
+
+    pub(in crate::checker::module) fn array_element_type(
         &self,
         tokens: &[Token],
         scope: &BTreeMap<String, Type>,
@@ -24,9 +45,15 @@ impl ModuleChecker<'_> {
                 .get(name)
                 .is_some_and(|definition| definition.kind == TypeDefinitionKind::EnumMember)
             {
-                if let Some((owner, _)) = name.rsplit_once('.') {
+                let (bare, module) = name
+                    .split_once('@')
+                    .map_or((name.as_str(), None), |(name, module)| (name, Some(module)));
+                if let Some((owner, _)) = bare.rsplit_once('.') {
                     return Type::Named {
-                        name: owner.into(),
+                        name: module.map_or_else(
+                            || owner.to_string(),
+                            |module| format!("{owner}@{module}"),
+                        ),
                         arguments: Vec::new(),
                     };
                 }
@@ -38,7 +65,7 @@ impl ModuleChecker<'_> {
         value
     }
 
-    fn fresh_array_element(
+    pub(in crate::checker::module) fn fresh_array_element(
         &self,
         tokens: &[Token],
         scope: &BTreeMap<String, Type>,
@@ -49,6 +76,9 @@ impl ModuleChecker<'_> {
             return false;
         }
         let tokens = strip_outer_parentheses(tokens);
+        if self.fresh_return_call(tokens, scope) {
+            return true;
+        }
         if let [token] = tokens {
             if matches!(
                 token.kind,
@@ -58,10 +88,32 @@ impl ModuleChecker<'_> {
             {
                 return true;
             }
+            if let Some(local) = self
+                .scopes
+                .as_ref()
+                .and_then(|scopes| scopes.local_literal_initializer(token))
+            {
+                let Some(initializer) = local else {
+                    return false;
+                };
+                let Some(first) = initializer.first() else {
+                    return false;
+                };
+                if !seen.insert(format!("local:{}:{}", token.text, first.start)) {
+                    return false;
+                }
+                return self.fresh_array_element(&initializer, scope, seen, depth + 1);
+            }
+            if let Some(fresh) = self.fresh_local_return(&token.text) {
+                return fresh;
+            }
             if scope.get(&token.text) != self.values.get(&token.text)
                 || !seen.insert(token.text.clone())
             {
                 return false;
+            }
+            if let Some(fresh) = self.imported_literal_freshness(&token.text) {
+                return fresh;
             }
             if self.module.declarations.iter().any(|declaration| {
                 matches!(declaration, Declaration::Import(import)
@@ -79,16 +131,44 @@ impl ModuleChecker<'_> {
                         && self.fresh_array_element(&variable.initializer, scope, seen, depth + 1))
             });
         }
-        let Some(call) = direct_call_parts(tokens).filter(|call| !call.generic) else {
-            return false;
+        if let Some(fresh) = self.fresh_call_chain(tokens, scope, seen, depth) {
+            return fresh;
+        }
+        let (arguments, signatures) = if let Some(call) = member_call_parts(tokens, |start| {
+            self.module.generic_call_type_arguments.contains_key(&start)
+        }) {
+            if call.generic {
+                return false;
+            }
+            let base = self.infer_expression(call.receiver, scope);
+            let mut budget = TypeExpansionBudget::new(self.max_type_expansions);
+            budget.checking = self.checking;
+            let PropertyType::Found { value, .. } = property_type(
+                &base,
+                &call.member.text,
+                &self.types,
+                &mut HashSet::new(),
+                &mut budget,
+            ) else {
+                return false;
+            };
+            let Some(signatures) = signatures::callable_signatures(&value, false) else {
+                return false;
+            };
+            (call.arguments, signatures)
+        } else {
+            let Some(call) = direct_call_parts(tokens).filter(|call| !call.generic) else {
+                return false;
+            };
+            let Some(signatures) = self
+                .function_value_signatures(&call.callee.text, scope, false)
+                .or_else(|| self.functions.get(&call.callee.text).cloned())
+            else {
+                return false;
+            };
+            (call.arguments, signatures)
         };
-        let Some(arguments) = split_call_arguments(call.arguments) else {
-            return false;
-        };
-        let Some(signatures) = self
-            .function_value_signatures(&call.callee.text, scope, false)
-            .or_else(|| self.functions.get(&call.callee.text).cloned())
-        else {
+        let Some(arguments) = self.call_arguments(arguments) else {
             return false;
         };
         let Ok(actuals) = self.expanded_call_argument_types_for(&arguments, scope, &signatures)
@@ -99,26 +179,32 @@ impl ModuleChecker<'_> {
         else {
             return false;
         };
-        let Type::Named {
-            name,
-            arguments: type_arguments,
-        } = &signature.return_type
-        else {
+        let Some(result_parameter) = crate::checker::inference::declared_parameter(
+            &signature.return_type,
+            &signature.type_parameters,
+        ) else {
             return false;
         };
-        if !type_arguments.is_empty()
-            || !signature
-                .type_parameters
-                .iter()
-                .any(|parameter| parameter.name == *name && !parameter.is_const)
-        {
+        if result_parameter.is_const || result_parameter.constraint.is_some() {
             return false;
         }
-        signature.parameters.iter().zip(&arguments).any(|(parameter, argument)| {
-            matches!(&parameter.annotation, Some(Type::Named { name: parameter_name, arguments })
-                if parameter_name == name && arguments.is_empty())
-                && self.fresh_array_element(argument, scope, &mut seen.clone(), depth + 1)
-        })
+        signature
+            .parameters
+            .iter()
+            .zip(&arguments)
+            .any(|(parameter, argument)| {
+                parameter
+                    .annotation
+                    .as_ref()
+                    .and_then(|value| {
+                        crate::checker::inference::declared_parameter(
+                            value,
+                            &signature.type_parameters,
+                        )
+                    })
+                    .is_some_and(|parameter| std::ptr::eq(parameter, result_parameter))
+                    && self.fresh_array_element(argument, scope, &mut seen.clone(), depth + 1)
+            })
     }
 }
 

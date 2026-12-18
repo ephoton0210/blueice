@@ -16,6 +16,35 @@ pub(crate) struct ExportedValue {
 }
 
 impl ExportedValue {
+    /// A query retains callable binders; it never installs the value itself.
+    pub(super) fn query_type(&self, span: &SourceSpan) -> Type {
+        let Some(signatures) = self.surface.functions.get(&self.surface.source_name) else {
+            return self.value_type();
+        };
+        let mut types = signatures
+            .iter()
+            .map(|signature| {
+                if signature.type_parameters.is_empty() {
+                    Type::Function {
+                        parameters: signature.parameters.clone(),
+                        result: Box::new(signature.return_type.clone()),
+                    }
+                } else {
+                    Type::GenericFunction {
+                        type_parameters: signature.type_parameters.clone(),
+                        parameters: signature.parameters.clone(),
+                        result: Box::new(signature.return_type.clone()),
+                        span: span.clone(),
+                    }
+                }
+            })
+            .collect::<Vec<_>>();
+        if types.len() == 1 {
+            types.pop().expect("one signature")
+        } else {
+            Type::Intersection(types)
+        }
+    }
     pub(in crate::checker) fn type_only(&self, span: &SourceSpan) -> Self {
         let mut value = self.clone();
         value.surface.has_values = false;
@@ -73,6 +102,51 @@ impl ExportedValue {
 }
 
 impl ModuleChecker<'_> {
+    pub(in crate::checker::module) fn bind_imported_query(
+        &mut self,
+        local: &str,
+        value: &ExportedValue,
+        span: &SourceSpan,
+    ) {
+        let source = &value.surface.source_name;
+        let rename: BTreeMap<_, _> = value
+            .surface
+            .types
+            .keys()
+            .filter_map(|key| {
+                let bare = key.strip_prefix("typeof ").unwrap_or(key);
+                let tail = bare.strip_prefix(source)?;
+                (tail.is_empty() || tail.starts_with('.')).then(|| {
+                    (
+                        key.clone(),
+                        format!(
+                            "{}{local}{tail}",
+                            if key.starts_with("typeof ") {
+                                "typeof "
+                            } else {
+                                ""
+                            }
+                        ),
+                    )
+                })
+            })
+            .collect();
+        let query = Qualifier {
+            rename: &rename,
+            argument_prefix: None,
+        }
+        .ty(&value.query_type(span));
+        self.bind_imported_surface(local, &value.surface, span, false, false, false);
+        self.types.insert(
+            format!("typeof {local}"),
+            TypeDefinition {
+                kind: TypeDefinitionKind::Alias,
+                parameters: Vec::new(),
+                value: query,
+            },
+        );
+    }
+
     pub(in crate::checker) fn exported_values(
         &self,
         seed: bool,
@@ -108,6 +182,14 @@ impl ModuleChecker<'_> {
         let mut names = BTreeMap::new();
         for declaration in &self.module.declarations {
             match declaration {
+                Declaration::Import(import) if import.exported && !import.is_type_only() => {
+                    names.extend(
+                        import
+                            .bindings
+                            .iter()
+                            .map(|binding| (binding.local.clone(), binding.local.clone())),
+                    );
+                }
                 Declaration::Variable(item) if item.exported => {
                     names.insert(item.name.clone(), item.name.clone());
                 }
@@ -341,7 +423,15 @@ impl ModuleChecker<'_> {
         variable: &crate::parser::VariableDeclaration,
         scope: &BTreeMap<String, Type>,
     ) -> Type {
-        let inferred = self.infer_expression(&variable.initializer, scope);
+        let mut inferred = self.infer_expression(&variable.initializer, scope);
+        if matches!(&inferred, Type::Named {name, ..} if matches!(name.as_str(), "Array" | "ReadonlyArray"))
+        {
+            if let Some(array) =
+                crate::checker::type_relations::normalize_more_type(&inferred, &self.types)
+            {
+                inferred = array;
+            }
+        }
         if inferred == Type::Unknown
             && variable
                 .initializer
@@ -404,9 +494,12 @@ impl ModuleChecker<'_> {
         }
         let signatures = self.functions.get(&source.text)?.clone();
         let signature = signatures.first()?;
-        let value = Type::Function {
-            parameters: signature.parameters.clone(),
-            result: Box::new(signature.return_type.clone()),
+        let value = match scope.get(&source.text) {
+            Some(value @ Type::CallableRecord { .. }) => value.clone(),
+            _ => Type::Function {
+                parameters: signature.parameters.clone(),
+                result: Box::new(signature.return_type.clone()),
+            },
         };
         self.functions.insert(variable.name.clone(), signatures);
         Some(value)

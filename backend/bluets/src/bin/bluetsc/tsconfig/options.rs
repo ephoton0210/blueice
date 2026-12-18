@@ -31,6 +31,8 @@ const BOOLEAN: &[&str] = &[
     "sourceMap",
     "inlineSourceMap",
     "declaration",
+    "composite",
+    "incremental",
     "declarationMap",
     "emitDeclarationOnly",
     "isolatedDeclarations",
@@ -59,6 +61,7 @@ const BOOLEAN: &[&str] = &[
     "diagnostics",
     "pretty",
     "listFiles",
+    "explainFiles",
     "listEmittedFiles",
     "skipLibCheck",
     "forceConsistentCasingInFileNames",
@@ -76,6 +79,13 @@ pub(super) fn validate(
         .ok_or_else(|| "compilerOptions must be an object".to_string())?;
     let mut result = Map::new();
     for (name, value) in object {
+        if matches!(
+            name.as_str(),
+            "composite" | "incremental" | "tsBuildInfoFile"
+        ) && !reader.allows_build_options()
+        {
+            return Err("unknown or unsupported compiler option `composite`".into());
+        }
         if !BOOLEAN.contains(&name.as_str())
             && !STRICT.contains(&name.as_str())
             && !matches!(
@@ -100,6 +110,9 @@ pub(super) fn validate(
                     | "rootDirs"
                     | "types"
                     | "typeRoots"
+                    | "maxNodeModuleJsDepth"
+                    | "customConditions"
+                    | "tsBuildInfoFile"
             )
         {
             return Err(format!("unknown or unsupported compiler option `{name}`"));
@@ -112,7 +125,11 @@ pub(super) fn validate(
             result.insert(name.clone(), checked);
             continue;
         }
-        let checked = if name == "lib" {
+        let checked = if name == "maxNodeModuleJsDepth" {
+            json!(value.as_u64().ok_or_else(|| {
+                "compiler option `maxNodeModuleJsDepth` requires a number".to_string()
+            })?)
+        } else if name == "lib" {
             let libraries = value
                 .as_array()
                 .ok_or_else(|| "compiler option `lib` requires an array".to_string())?;
@@ -121,6 +138,14 @@ pub(super) fn validate(
                 let name = library
                     .as_str()
                     .ok_or_else(|| "compiler option `lib` requires strings".to_string())?;
+                if name.eq_ignore_ascii_case("esnext.decorators")
+                    || name.eq_ignore_ascii_case("decorators")
+                {
+                    // The pinned decorator component is already part of every
+                    // supported edition profile; retain the explicit spelling.
+                    selected.push(json!(name.to_ascii_lowercase()));
+                    continue;
+                }
                 let target = EcmaTarget::parse(name)
                     .ok_or_else(|| format!("unsupported compiler option `lib` value `{name}`"))?;
                 selected.push(json!(if target == EcmaTarget::Es2015 {
@@ -197,7 +222,7 @@ pub(super) fn validate(
                 "jsxFactory" | "jsxFragmentFactory" | "jsxImportSource" => {
                     Value::String(string.to_string())
                 }
-                "outDir" | "rootDir" | "declarationDir" => {
+                "outDir" | "rootDir" | "declarationDir" | "tsBuildInfoFile" => {
                     let path = clean_path(&directory.join(string));
                     reader.authorize_future(&path, name, false)?;
                     Value::String(path.to_string_lossy().into_owned())
@@ -253,8 +278,15 @@ pub(super) fn checking(
         exact_optional_property_types: flag("exactOptionalPropertyTypes"),
         no_unchecked_indexed_access: flag("noUncheckedIndexedAccess"),
     };
+    // Native validates this dependency for an explicit true. An inherited
+    // strict flag may coexist with an explicit strictNullChecks: false;
+    // retain that inherited value for checking and effective configuration.
+    let explicit_property_initialization = raw
+        .get("strictPropertyInitialization")
+        .and_then(Value::as_bool)
+        == Some(true);
     if !options.strict_null_checks
-        && (options.strict_property_initialization || options.exact_optional_property_types)
+        && (explicit_property_initialization || options.exact_optional_property_types)
     {
         return Err(
             "strictPropertyInitialization and exactOptionalPropertyTypes require strictNullChecks"
@@ -357,9 +389,15 @@ pub(super) fn owner_options(
     let computed = effective(raw, root);
     owner.insert("target".to_string(), json!("es5"));
     owner.insert("inlineSources".to_string(), json!(false));
+    owner.insert("nativeLayout".to_string(), json!(true));
+    owner.insert(
+        "alwaysStrict".to_string(),
+        json!(checking(raw)?.always_strict),
+    );
     for name in [
         "target",
         "lib",
+        "noEmit",
         "downlevelIteration",
         "importHelpers",
         "noEmitHelpers",
@@ -368,6 +406,8 @@ pub(super) fn owner_options(
         "resolveJsonModule",
         "allowJs",
         "checkJs",
+        "maxNodeModuleJsDepth",
+        "customConditions",
         "sourceMap",
         "inlineSourceMap",
         "declaration",

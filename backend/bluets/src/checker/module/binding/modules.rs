@@ -170,38 +170,35 @@ impl<'a> ModuleChecker<'a> {
                 continue;
             }
             for binding in &export.bindings {
-                let has_local_runtime_binding = if binding.type_only
-                    || export.export_assignment && is_declaration_module(&self.module.id)
-                {
-                    self.types.contains_key(&binding.local)
-                        || self.values.contains_key(&binding.local)
-                } else {
-                    self.module
-                        .declarations
-                        .iter()
-                        .any(|candidate| match candidate {
-                            Declaration::Variable(variable) => {
-                                variable.name == binding.local && !variable.declared
-                            }
-                            Declaration::Function(function) => {
-                                function.name == binding.local
-                                    && !function.declared
-                                    && !function.overload
-                            }
-                            Declaration::Class(class) => class.name == binding.local,
-                            Declaration::Enum(declaration) => {
-                                declaration.name == binding.local && !declaration.declared
-                            }
-                            Declaration::Namespace(namespace) => {
-                                namespace.name == binding.local
-                                    && (is_declaration_module(&self.module.id)
-                                        || (!namespace.declared
-                                            && namespaces::body_has_values(&namespace.body)))
-                            }
-                            _ => false,
-                        })
-                };
-                if !has_local_runtime_binding {
+                let has_local_runtime_binding =
+                    if binding.type_only || is_declaration_module(&self.module.id) {
+                        self.types.contains_key(&binding.local)
+                            || self.values.contains_key(&binding.local)
+                    } else {
+                        self.module
+                            .declarations
+                            .iter()
+                            .any(|candidate| match candidate {
+                                Declaration::Variable(variable) => variable.name == binding.local,
+                                Declaration::Function(function) => {
+                                    function.name == binding.local
+                                        && !function.declared
+                                        && !function.overload
+                                }
+                                Declaration::Class(class) => class.name == binding.local,
+                                Declaration::Enum(declaration) => {
+                                    declaration.name == binding.local && !declaration.declared
+                                }
+                                Declaration::Namespace(namespace) => {
+                                    namespace.name == binding.local
+                                        && (is_declaration_module(&self.module.id)
+                                            || (!namespace.declared
+                                                && namespaces::body_has_values(&namespace.body)))
+                                }
+                                _ => false,
+                            })
+                    };
+                if !has_local_runtime_binding && !self.types.contains_key(&binding.local) {
                     self.diagnostics.push(Diagnostic::error(
                         DiagnosticCode::UnknownName,
                         binding.span.clone(),
@@ -232,13 +229,17 @@ impl<'a> ModuleChecker<'a> {
                 Declaration::Import(import)
                     if import.equals_require
                         && !import.type_only
-                        && self.module_kind == ModuleKind::Esm =>
+                        && self.module_kind == ModuleKind::Esm
+                        && !matches!(
+                            self.selected_module_kind,
+                            ModuleKind::Node16 | ModuleKind::NodeNext
+                        ) =>
                 {
                     self.diagnostics.push(Diagnostic::error(
                         DiagnosticCode::UnsupportedSyntax,
                         import.span.clone(),
                         "`import x = require()` cannot be used when the module system is ECMAScript; use `--module commonjs`",
-                    ));
+                    ).with_typescript(1202, Vec::new()));
                 }
                 Declaration::ValueExport(export) if export.export_assignment => {
                     if self.module_kind == ModuleKind::Esm
@@ -287,7 +288,28 @@ impl<'a> ModuleChecker<'a> {
         &mut self,
         import: &crate::parser::ImportDeclaration,
     ) {
+        if self.runtime_imports.is_none() {
+            self.runtime_imports = Some(crate::checker::runtime_import_uses(
+                self.project,
+                self.module,
+                self.max_type_expansions,
+                self.jsx_mode,
+                self.jsx_factory.as_deref(),
+                self.jsx_fragment_factory.as_deref(),
+            ));
+            if self.experimental_decorators && self.emit_decorator_metadata {
+                let names =
+                    crate::emitter::legacy_decorators::metadata_imports(self.module, self.project);
+                self.runtime_imports.as_mut().unwrap().extend(names);
+            }
+        }
         let Some(resolved) = self.project.resolved_import(&self.module.id, import) else {
+            // The loader already reports the unresolved import at its source.
+            // Retain its lexical binding to avoid a fabricated unknown-name
+            // cascade. Failed loading still prevents output publication.
+            for binding in &import.bindings {
+                self.values.insert(binding.local.clone(), Type::Any);
+            }
             return;
         };
         let bodies = self.project.ambient_module_bodies(resolved);
@@ -382,13 +404,26 @@ impl<'a> ModuleChecker<'a> {
                         &binding.local,
                         namespace,
                         &import.span,
-                        !binding.type_only,
+                        !binding.type_only
+                            && (namespace.has_values
+                                || self.verbatim_module_syntax
+                                || self
+                                    .runtime_imports
+                                    .as_ref()
+                                    .is_some_and(|names| names.contains(&binding.local))),
                         false,
                     );
                     continue;
                 }
             }
-            if binding.imported == "*" {
+            if binding.imported == "*"
+                || import.equals_require
+                    && !self
+                        .exports
+                        .exported_names
+                        .get(resolved)
+                        .is_some_and(|(names, _)| names.contains("export="))
+            {
                 // `import * as ns` makes the module's types nameable as `ns.T`
                 // (a value import also keeps `ns` itself as a value below).
                 if let Some(source_types) = exported {
@@ -433,6 +468,17 @@ impl<'a> ModuleChecker<'a> {
                     }
                 }
                 if binding.type_only {
+                    // A type-only namespace may describe exported values in a
+                    // query without installing any of those values as bindings.
+                    if let Some(values) = self.exports.values.get(resolved).cloned() {
+                        for (name, value) in values {
+                            self.bind_imported_query(
+                                &format!("{}.{name}", binding.local),
+                                &value,
+                                &import.span,
+                            );
+                        }
+                    }
                     continue;
                 }
             }
@@ -494,7 +540,7 @@ impl<'a> ModuleChecker<'a> {
                         .push(self.missing_type_import(import, binding, resolved, diagnostic));
                     continue;
                 };
-                let mut source_type = source_type.clone();
+                let mut source_type = self.qualify_type_import_definition(resolved, source_type);
                 if let Some(class) =
                     exported_classes.and_then(|classes| classes.get(&binding.imported))
                 {
@@ -594,7 +640,19 @@ impl<'a> ModuleChecker<'a> {
                     .cloned()
                 {
                     if class.value_exported {
-                        self.bind_imported_class(&binding.local, &class, &import.span);
+                        // A completed value surface carries the class member
+                        // result facts as well as its constructor/modifiers.
+                        if let Some(value) = self
+                            .exports
+                            .values
+                            .get(resolved)
+                            .and_then(|values| values.get(&binding.imported))
+                            .cloned()
+                        {
+                            self.bind_imported_value(&binding.local, &value, &import.span);
+                        } else {
+                            self.bind_imported_class(&binding.local, &class, &import.span);
+                        }
                     } else {
                         self.type_only_classes.insert(binding.local.clone());
                         self.insert_type(
@@ -650,9 +708,10 @@ impl<'a> ModuleChecker<'a> {
                 } else if let Some(definition) =
                     exported.and_then(|types| types.get(&binding.imported))
                 {
+                    let definition = self.qualify_type_import_definition(resolved, definition);
                     self.insert_type(
                         &binding.local,
-                        definition.clone(),
+                        definition,
                         import.span.clone(),
                         SymbolKind::Import,
                         false,

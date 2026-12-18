@@ -22,7 +22,7 @@ pub(super) fn mismatch(
         depth,
         format!(
             "Type '{}' is not assignable to type '{}'.",
-            render_in(actual, project),
+            assignment_in(actual, expected, project),
             render_in(expected, project)
         ),
     );
@@ -37,11 +37,31 @@ pub(super) fn reason(
     if depth > 16 || actual == expected {
         return String::new();
     }
+    if let Some((source, target)) = signatures::generic_pair(actual, expected) {
+        return reason(&source, &target, project, depth);
+    }
+    if let Some(Type::Union(mut values)) =
+        crate::standard_library::presentation::alias_value(actual, project)
+    {
+        // Native library unions put concrete interfaces before generic
+        // instantiations when reporting a failing constituent.
+        values.sort_by_key(
+            |value| matches!(value, Type::Named {arguments, ..} if !arguments.is_empty()),
+        );
+        return reason(&Type::Union(values), expected, project, depth);
+    }
     if let Type::Union(values) = actual {
         if let Some(value) = values
             .iter()
             .find(|value| **value == Type::Undefined)
             .filter(|_| !contains(expected, &Type::Undefined))
+        {
+            return mismatch(value, expected, project, depth);
+        }
+        if let Some(value) = values
+            .iter()
+            .find(|value| **value == Type::Null)
+            .filter(|_| !contains(expected, &Type::Null))
         {
             return mismatch(value, expected, project, depth);
         }
@@ -65,6 +85,18 @@ pub(super) fn reason(
     }
     if let (Type::Array(actual), Type::Array(expected)) = (actual, expected) {
         return mismatch(actual, expected, project, depth);
+    }
+    if matches!(actual, Type::Readonly(value) if matches!(value.as_ref(), Type::Array(_) | Type::Tuple(_)))
+        && matches!(expected, Type::Array(_) | Type::Tuple(_))
+    {
+        return line(
+            depth,
+            format!(
+                "The type '{}' is 'readonly' and cannot be assigned to the mutable type '{}'.",
+                render_in(actual, project),
+                render_in(expected, project),
+            ),
+        );
     }
     if let Some(detail) = tuples::reason(actual, expected, project, depth) {
         return detail;

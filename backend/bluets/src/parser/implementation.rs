@@ -19,9 +19,12 @@ pub(super) struct Parser {
     nested_function_depth: usize,
     class_expressions: BTreeMap<usize, ClassExpression>,
     type_references: Vec<TypeReference>,
+    import_types: Vec<ImportTypeReference>,
     expression_variable_types: BTreeMap<usize, Type>,
     type_assertions: BTreeMap<usize, Type>,
+    object_shorthands: BTreeMap<usize, String>,
     diagnostics: Vec<Diagnostic>,
+    recovered_primitive_values: Vec<Token>,
     max_type_depth: usize,
     type_depth: usize,
     infer_depth: usize,
@@ -52,6 +55,28 @@ mod import_attributes;
 mod runtime_syntax;
 #[path = "type_syntax.rs"]
 mod type_syntax;
+
+/// Parse an erased JSDoc type with original byte offsets and ordinary limits.
+pub(super) fn parse_jsdoc_type(
+    module: &mut Module,
+    tokens: Vec<Token>,
+    depth: usize,
+) -> Result<Type, Vec<Diagnostic>> {
+    let mut parser = Parser::new(module.id.clone(), module.source.clone(), tokens, depth);
+    let value = parser.parse_type_until(&[]);
+    if !parser.at_eof() {
+        parser.error_here(
+            DiagnosticCode::UnsupportedSyntax,
+            "unsupported JSDoc type syntax",
+        );
+    }
+    if !parser.diagnostics.is_empty() {
+        return Err(parser.diagnostics);
+    }
+    module.type_references.extend(parser.type_references);
+    module.import_types.extend(parser.import_types);
+    Ok(value)
+}
 
 /// Parse an owned JSX tag's erased type arguments with the ordinary type grammar.
 pub(crate) fn parse_jsx_type_arguments(

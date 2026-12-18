@@ -25,9 +25,8 @@
 //! lines and maps do not move. A body with nothing at run time, and an ambient
 //! one, is removed.
 //!
-//! A reference is rewritten from the tokens. That is only safe when no local
-//! shadows the variable, so a parameter, local, catch binding or pattern with
-//! the name of an exported variable it could see is refused instead.
+//! Reference edits resolve lexical binding identities, so local declarations
+//! and parameters keep their own values even when they share an export's name.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -51,6 +50,7 @@ enum Scope {
 
 struct Walk<'a> {
     module: &'a Module,
+    project: &'a crate::Project,
     tokens: &'a [Token],
     exports: &'a NamespaceExports,
     edits: &'a mut Vec<TextEdit>,
@@ -62,6 +62,7 @@ struct Walk<'a> {
 
 pub(super) fn lower_namespaces(
     module: &Module,
+    project: &crate::Project,
     options: &CompilerOptions,
     edits: &mut Vec<TextEdit>,
 ) -> Result<(), Diagnostic> {
@@ -88,6 +89,7 @@ pub(super) fn lower_namespaces(
         .collect();
     let mut walk = Walk {
         module,
+        project,
         tokens: &tokens,
         exports: &exports,
         edits,
@@ -145,6 +147,14 @@ impl Walk<'_> {
         });
     }
 
+    fn anchor(&self, offset: usize) -> String {
+        if self.options.source_map {
+            super::relocations::source_anchor(offset)
+        } else {
+            String::new()
+        }
+    }
+
     fn lines_in(&self, start: usize, end: usize) -> usize {
         self.module.source[start..end].matches('\n').count()
     }
@@ -187,39 +197,80 @@ impl Walk<'_> {
         let mut closing: Vec<String> = Vec::new();
         for (index, segment) in chain.iter().enumerate() {
             let name = &segment.name;
+            let start = self.anchor(segment.span.start);
+            let named = format!(
+                "{}{name}{}",
+                self.anchor(segment.name_span.start),
+                self.anchor(segment.name_span.end)
+            );
+            let member = |parent: &str| {
+                format!(
+                    "{}{parent}.{name}{}",
+                    self.anchor(segment.name_span.start),
+                    self.anchor(segment.name_span.end)
+                )
+            };
             let argument = if index == 0 {
                 match scope {
                     Scope::Namespace { parent } if namespace.exported => {
-                        format!("{name} = {parent}.{name} || ({parent}.{name} = {{}})")
+                        format!(
+                            "{named} = {} || ({} = {{}})",
+                            member(parent),
+                            member(parent)
+                        )
                     }
                     Scope::Module if namespace.exported && self.commonjs => {
-                        format!("{name} || (exports.{name} = {name} = {{}})")
+                        format!("{named} || (exports.{name} = {named} = {{}})")
                     }
-                    _ => format!("{name} || ({name} = {{}})"),
+                    _ => format!("{named} || ({named} = {{}})"),
                 }
             } else {
                 let parent = &chain[index - 1].name;
-                format!("{name} = {parent}.{name} || ({parent}.{name} = {{}})")
+                format!(
+                    "{named} = {} || ({} = {{}})",
+                    member(parent),
+                    member(parent)
+                )
             };
             if index == 0 {
                 if first {
                     let keyword = match scope {
-                        Scope::Module => {
-                            if namespace.exported && !self.commonjs {
-                                "export var"
-                            } else {
-                                "var"
-                            }
-                        }
+                        Scope::Module => "var",
                         Scope::Namespace { .. } => "let",
                     };
-                    header.push_str(&format!("{keyword} {name}; "));
+                    if matches!(scope, Scope::Module) && namespace.exported && !self.commonjs {
+                        let export = self.tokens[self.token_at(segment.span.start)
+                            ..self.token_at(segment.name_span.start)]
+                            .iter()
+                            .find(|token| token.is("export"));
+                        header.push_str(&format!(
+                            "{start}export{} {keyword} {named};{} ",
+                            self.anchor(export.map_or(segment.span.start, |token| token.end)),
+                            self.anchor(segment.span.end)
+                        ));
+                    } else {
+                        header.push_str(&format!(
+                            "{start}{keyword} {named};{} ",
+                            self.anchor(segment.span.end)
+                        ));
+                    }
                 }
             } else {
-                header.push_str(&format!("var {name}; "));
+                header.push_str(&format!(
+                    "{start}var {named};{} ",
+                    self.anchor(segment.span.end)
+                ));
             }
-            header.push_str(&format!("(function ({name}) {{ "));
-            closing.push(format!("}})({argument});"));
+            header.push_str(&format!(
+                "{start}(function ({named}) {{{} ",
+                self.anchor(segment.name_span.end)
+            ));
+            closing.push(format!(
+                "{}}}{})({argument});{}",
+                self.anchor(segment.closing_span.start),
+                self.anchor(segment.closing_span.end),
+                self.anchor(segment.closing_span.end)
+            ));
         }
         closing.reverse();
         let header = header.trim_end().to_string();
@@ -241,7 +292,7 @@ impl Walk<'_> {
         let range = (innermost.header_span.end, innermost.closing_span.start);
         let body = &innermost.body;
 
-        let references = self.exports.references(
+        let references = self.exports.references_lexical(
             self.module,
             self.tokens,
             &BodyInput {
@@ -289,6 +340,7 @@ impl Walk<'_> {
                             export_modifier: false,
                             commonjs_export: false,
                             namespace: Some((&param, enum_declaration.exported)),
+                            source_map: self.options.source_map,
                         };
                         enum_statement(
                             self.module,
@@ -372,7 +424,7 @@ impl Walk<'_> {
         self.edit(
             variable.span.start,
             name_token.end,
-            format!("{param}.{}", variable.name),
+            format!("{}{param}.{}", self.anchor(name_token.start), variable.name),
         );
         Ok(())
     }
@@ -390,7 +442,31 @@ impl Walk<'_> {
                 self.edit(start, end, "");
             }
         }
-        self.edit(span.end, span.end, format!(" {param}.{name} = {name};"));
+        let first = self.token_at(span.start);
+        let last = self.token_at(span.end);
+        let header = &self.tokens[first..last];
+        let keyword = header
+            .iter()
+            .position(|token| token.is("function") || token.is("class"));
+        let name_span = keyword
+            .and_then(|index| header[index + 1..].iter().find(|token| token.text == name))
+            .map(|token| (token.start, token.end));
+        let assignment = if let Some((start, end)) = name_span {
+            format!(
+                "{} {}{param}.{name}{} = {name}{};{}",
+                self.anchor(span.end),
+                self.anchor(start),
+                self.anchor(end),
+                self.anchor(span.end),
+                self.anchor(span.end)
+            )
+        } else {
+            format!(
+                "{} {param}.{name} = {name};",
+                super::relocations::unmapped()
+            )
+        };
+        self.edit(span.end, span.end, assignment);
     }
 
     /// Rewrites each reference to an exported variable in `range`, outside the
@@ -409,6 +485,12 @@ impl Walk<'_> {
             .map(|edit| (edit.start, edit.end))
             .collect();
         covered.extend_from_slice(nested);
+        covered.extend(crate::checker::non_namespace_value_ranges(
+            self.project,
+            self.module,
+            &references.keys().cloned().collect(),
+            self.options.limits.max_type_expansions,
+        ));
         let members = class_member_names(self.module, body);
         let start = self.token_at(range.0);
         let end = self.token_at(range.1);
@@ -420,6 +502,7 @@ impl Walk<'_> {
                     Replacement {
                         text: format!("{parent}.{name}"),
                         wrap_calls: false,
+                        anchor_call_target: false,
                         anchor_each_token: false,
                     },
                 )
@@ -472,6 +555,8 @@ pub(super) struct Replacement {
     /// A call `name(..)` becomes `(0, text)(..)`, as TypeScript writes a call
     /// of an imported function so it does not bind `this` to the module.
     pub(super) wrap_calls: bool,
+    /// The lowered call's module receiver still starts at the original callee.
+    pub(super) anchor_call_target: bool,
     /// A generated System export-object access represents one original
     /// binding token; its punctuation and property name share that site.
     pub(super) anchor_each_token: bool,
@@ -540,14 +625,34 @@ pub(super) fn scan(
             continue;
         }
         let mut replacement = if target.wrap_calls && after == Some("(") && before != Some("new") {
-            format!("(0, {})", target.text)
+            format!(
+                "(0, {}{}{})",
+                if target.anchor_call_target {
+                    super::relocations::source_anchor(start)
+                } else {
+                    String::new()
+                },
+                target.text,
+                super::relocations::source_anchor(base + token.end)
+            )
         } else {
             target.text.clone()
         };
         if matches!(before, Some("{" | ",")) && in_object_literal(tokens, index) {
             match after {
                 Some(":" | "(") => continue,
-                Some("," | "}") => replacement = format!("{}: {replacement}", token.text),
+                Some("," | "}") => {
+                    // ES5 preparation may already preserve this source key.
+                    // This replacement owns both the key and rewritten value.
+                    let prefix = format!("{}: ", token.text);
+                    let anchored = super::targets::es5::shorthand_prefix(start, &token.text);
+                    edits.retain(|edit| {
+                        !(edit.start == start
+                            && edit.end == start
+                            && (edit.replacement == prefix || edit.replacement == anchored))
+                    });
+                    replacement = format!("{prefix}{replacement}");
+                }
                 _ => {}
             }
         } else if before == Some("{") && after == Some(":") {
@@ -595,6 +700,19 @@ pub(super) fn emit_namespace_declaration(
     }
     let body = render_namespace_body(module, current, symbols, inferred, options)?;
     let mut output = format!("{prefix}namespace {name} {{");
+    if let Some(first) = current.body.first() {
+        let prefix = &module.source[current.span.start..first.span().start];
+        if let Ok(tokens) = crate::syntax::lex(&module.id, prefix) {
+            if let Some(open) = tokens.iter().find(|token| token.is("{")) {
+                super::output_options::trailing_comments(
+                    &module.source,
+                    current.span.start + open.end,
+                    &mut output,
+                    options,
+                );
+            }
+        }
+    }
     if body.is_empty() {
         output.push_str(" }\n");
     } else {
@@ -762,8 +880,10 @@ fn render_members(
                 nested_functions: BTreeMap::new(),
                 class_expressions: BTreeMap::new(),
                 type_references: Vec::new(),
+                import_types: Vec::new(),
                 expression_variable_types: BTreeMap::new(),
                 type_assertions: BTreeMap::new(),
+                object_shorthands: BTreeMap::new(),
             };
             let text = super::emit_declaration(&synthetic, facts.0, facts.1, options)?;
             let hidden_names: BTreeSet<&str> = chunk

@@ -8,12 +8,43 @@ use super::*;
 use crate::syntax::Token;
 use std::collections::BTreeSet;
 
+mod bindings;
 mod mapping;
 mod mutations;
 
 pub(crate) const HELPER_SOURCE: &str = include_str!("system_helpers.v1.js");
 
-pub(super) fn validate(module: &Module) -> Result<(), Diagnostic> {
+pub(super) fn validate(module: &Module, options: &CompilerOptions) -> Result<(), Diagnostic> {
+    validate_semantics(module)?;
+    for declaration in &module.declarations {
+        if let Declaration::Variable(variable) = declaration {
+            if module.is_external_module()
+                && (!options.no_emit_helpers || options.import_helpers)
+                && variable
+                    .pattern
+                    .as_ref()
+                    .is_some_and(|pattern| match &pattern.pattern {
+                        crate::parser::BindingPattern::Object(_) => {
+                            pattern.rest.is_some() && options.target >= crate::EcmaTarget::Es2018
+                        }
+                        crate::parser::BindingPattern::Array(_) => {
+                            options.downlevel_iteration
+                                && options.target >= crate::EcmaTarget::Es2015
+                        }
+                    })
+            {
+                return Err(Diagnostic::error(
+                    DiagnosticCode::UnsupportedSyntax,
+                    variable.span.clone(),
+                    "pinned TypeScript System binding helper emission is incomplete",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn validate_semantics(module: &Module) -> Result<(), Diagnostic> {
     for declaration in &module.declarations {
         if let Declaration::ValueExport(export) = declaration {
             if export.export_assignment {
@@ -160,6 +191,9 @@ pub(super) fn wrap(
             } else {
                 token.start
             };
+            let previous = tokens.partition_point(|token| token.end <= start);
+            let trivia = previous.checked_sub(1).map_or(0, |index| tokens[index].end);
+            let start = mapping::leading_comments(&emitted, &module.source, trivia, start);
             functions.push((start, tokens[end].end));
             index = end + 1;
             continue;
@@ -172,7 +206,12 @@ pub(super) fn wrap(
                         "System variable binding requires retained names",
                     ));
                 }
-                variables.insert(name.text.clone());
+                variables.extend(bindings::names(&tokens, index + 1).ok_or_else(|| {
+                    unsupported(
+                        module,
+                        "System variable declarations require retained names",
+                    )
+                })?);
                 if !module.declarations.iter().any(|declaration| {
                     matches!(declaration,
                     Declaration::Variable(value) if value.name == name.text)
@@ -208,30 +247,59 @@ pub(super) fn wrap(
                 }
                 edits.push(TextEdit {
                     start: token.start,
-                    end: token.end,
+                    end: if emitted.javascript[token.end..name.start]
+                        .chars()
+                        .all(char::is_whitespace)
+                    {
+                        name.start
+                    } else {
+                        token.end
+                    },
                     replacement: String::new(),
                 });
+                if options.target < crate::EcmaTarget::Es2015
+                    && module.declarations.iter().any(|declaration| {
+                        matches!(declaration, Declaration::Variable(value)
+                            if value.name == name.text
+                                && value.initializer.first().is_some_and(|token| token.is("["))
+                                && value.initializer.iter().any(|token| token.is("...")))
+                    })
+                {
+                    if let Some(end) = bindings::statement_end(&tokens, index + 1) {
+                        if tokens[end].is(";") && end > index + 1 {
+                            edits.push(TextEdit {
+                                start: tokens[end].start,
+                                end: tokens[end].end,
+                                replacement: format!(
+                                    "{};",
+                                    relocations::source_anchor(tokens[end - 1].start)
+                                ),
+                            });
+                        }
+                    }
+                }
             }
         }
-        if depth == 0 && token.is("class") && !targets::class_is_expression(&tokens, index) {
+        if depth == 0 && token.is("class") && !targets::es5::class_is_expression(&tokens, index) {
             if let Some(name) = tokens.get(index + 1) {
-                let open = (index + 2..tokens.len())
-                    .find(|index| tokens[*index].is("{"))
-                    .ok_or_else(|| unsupported(module, "System class body is missing"))?;
-                let end = closing(&tokens, open)
-                    .ok_or_else(|| unsupported(module, "System class body is unbalanced"))?;
                 variables.insert(name.text.clone());
                 edits.push(TextEdit {
                     start: token.start,
                     end: token.start,
-                    replacement: format!("{} = ", name.text),
+                    replacement: format!(
+                        "{}{} = ",
+                        relocations::source_anchor(token.start),
+                        name.text
+                    ),
                 });
-                // The retained class declaration becomes an assignment.
-                // Its closing brace no longer separates the next statement.
+                let end = bindings::class_end(&tokens, index)
+                    .ok_or_else(|| unsupported(module, "System class body was not retained"))?;
+                // The retained class becomes an assignment, whose terminator
+                // carries the end of the original declaration.
                 edits.push(TextEdit {
                     start: tokens[end].end,
                     end: tokens[end].end,
-                    replacement: ";".into(),
+                    replacement: format!("{};", relocations::source_anchor(tokens[end].end)),
                 });
             }
         }
@@ -265,7 +333,12 @@ pub(super) fn wrap(
             .iter()
             .filter(|edit| edit.end <= offset)
             .fold(offset, |position, edit| {
-                position + edit.replacement.len() - (edit.end - edit.start)
+                let replacement_bytes =
+                    relocations::expand(&edit.replacement, &emitted.javascript, &edits)
+                        .iter()
+                        .map(|part| part.text().len())
+                        .sum::<usize>();
+                position + replacement_bytes - (edit.end - edit.start)
             })
     };
     let functions = functions

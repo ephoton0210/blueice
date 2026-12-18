@@ -7,10 +7,11 @@ use super::*;
 use crate::parser::Variance;
 
 impl ModuleChecker<'_> {
-    pub(super) fn compatibility_shape(&self, value: &Type) -> Type {
+    pub(in crate::checker::module) fn compatibility_shape(&self, value: &Type) -> Type {
         let mut value = value.clone();
         let mut visited = HashSet::new();
         let mut budget = TypeExpansionBudget::new(self.max_type_expansions);
+        budget.checking = self.checking;
         while let Some(next) = instantiate_named(
             &value,
             &self.types,
@@ -183,16 +184,98 @@ impl ModuleChecker<'_> {
         actual: &Type,
         expected: &Type,
     ) -> Option<String> {
+        if matches!(
+            expected,
+            Type::String | Type::Number | Type::Boolean | Type::BigInt | Type::Symbol
+        ) {
+            if let Some(parameter) = self
+                .bound_parameter_identity(actual)
+                .and_then(|identity| self.bound_parameters.get(&identity))
+            {
+                if let Some(constraint) = &parameter.constraint {
+                    let constraint =
+                        super::super::super::return_inference::widen(constraint.clone());
+                    let mut budget = TypeExpansionBudget::new(self.max_type_expansions);
+                    budget.checking = self.checking;
+                    if !is_assignable(
+                        &constraint,
+                        expected,
+                        &self.types,
+                        &mut HashSet::new(),
+                        &mut budget,
+                    ) && !budget.exhausted
+                    {
+                        return Some(root_pair_detail(&constraint, expected, self.project));
+                    }
+                }
+            }
+        }
+        if let Some(detail) = self.indexed_assignment_detail(actual, expected) {
+            return Some(detail);
+        }
+        if let Some(detail) = self.keyof_constraint_detail(actual, expected) {
+            return Some(detail);
+        }
+        if let Some(detail) = self.symbolic_key_detail(actual, expected) {
+            return Some(detail);
+        }
+        if let (
+            Type::GenericFunction {
+                type_parameters,
+                parameters,
+                result,
+                ..
+            },
+            Type::Function { .. },
+        ) = (actual, expected)
+        {
+            let substitutions = type_parameters
+                .iter()
+                .filter_map(|parameter| {
+                    parameter
+                        .constraint
+                        .as_ref()
+                        .map(|constraint| (parameter, constraint))
+                })
+                .flat_map(|(parameter, constraint)| {
+                    [
+                        (parameter.name.clone(), constraint.clone()),
+                        (
+                            crate::parser::type_parameter_identity(parameter),
+                            constraint.clone(),
+                        ),
+                    ]
+                })
+                .collect();
+            let source = substitute_type(
+                &Type::Function {
+                    parameters: parameters.clone(),
+                    result: result.clone(),
+                },
+                &substitutions,
+            );
+            return Some(crate::diagnostic::type_text::detail(
+                &source,
+                expected,
+                self.project,
+            ));
+        }
         if let Type::Named { name, .. } = expected {
             if let Some(parameter) = self.bound_parameters.get(name) {
                 let name = crate::parser::source_type_name(name);
                 let source = crate::diagnostic::type_text::render_in(actual, self.project);
                 return Some(if let Some(constraint) = &parameter.constraint {
-                    format!("\n  '{source}' is assignable to the constraint of type '{name}', but '{name}' could be instantiated with a different subtype of constraint '{}'.",crate::diagnostic::type_text::render_in(constraint,self.project))
+                    let mut detail = format!("\n  '{source}' is assignable to the constraint of type '{name}', but '{name}' could be instantiated with a different subtype of constraint '{}'.",crate::diagnostic::type_text::render_in(constraint,self.project));
+                    detail
+                        .push_str(&self.string_mapping_parameter_causes(actual, name, constraint));
+                    detail
                 } else {
                     format!("\n  '{name}' could be instantiated with an arbitrary type which could be unrelated to '{source}'.")
                 });
             }
+        }
+        if let Some(detail) = self.string_mapping_source_constraint_detail(actual, expected) {
+            return Some(detail);
         }
         if let (
             Type::Named {
@@ -236,6 +319,37 @@ impl ModuleChecker<'_> {
         }
         let a = self.compatibility_shape(actual);
         let e = self.compatibility_shape(expected);
+        if let Type::Intersection(parts) = &e {
+            for part in parts {
+                let Type::Named { name, .. } = part else {
+                    continue;
+                };
+                if !self.bound_parameters.contains_key(name) {
+                    continue;
+                }
+                let mut budget = TypeExpansionBudget::new(self.max_type_expansions);
+                budget.checking = self.checking;
+                if !is_assignable(actual, part, &self.types, &mut HashSet::new(), &mut budget)
+                    && !budget.exhausted
+                {
+                    let detail = self.compatibility_detail(actual, part).unwrap_or_default();
+                    let nested = detail.replace('\n', "\n  ");
+                    return Some(format!(
+                        "\n  Type '{}' is not assignable to type '{}'.{nested}",
+                        crate::diagnostic::type_text::render_in(actual, self.project),
+                        crate::parser::source_type_name(name),
+                    ));
+                }
+            }
+        }
+        if let Some(detail) = self.callable_type_detail(&a, &e) {
+            return Some(detail);
+        }
+        if matches!((&a, &e), (Type::Function { .. }, Type::Function { .. }))
+            && (&a != actual || &e != expected)
+        {
+            return Some(crate::diagnostic::type_text::detail(&a, &e, self.project));
+        }
         if let (
             Type::CallableRecord {
                 signatures: actual, ..

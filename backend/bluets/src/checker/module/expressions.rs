@@ -6,12 +6,24 @@
 
 use super::*;
 
+mod arguments;
+mod assertion_overlap;
+mod assertion_qualifiers;
+pub(in crate::checker) use assertion_qualifiers::projection_qualifiers;
+mod call_chains;
 mod call_presentation;
+mod callback_diagnostics;
+mod composition_diagnostics;
+mod computed_indices;
+mod conditional_inputs;
+mod contextual_calls;
+mod contextual_literals;
 mod diagnostics;
 mod flow_checks;
 mod freshness;
 mod function_methods;
 mod generic_inference;
+mod higher_order;
 mod implementation_origin;
 mod indexed_calls;
 mod indexing;
@@ -23,6 +35,8 @@ mod property_diagnostics;
 mod readonly;
 mod receivers;
 pub(super) mod signatures;
+mod symbol_diagnostics;
+mod variadic;
 
 pub(super) use indexing::indexed_value_type;
 use indexing::{canonical_index_key, tuple_indexed_candidates};
@@ -31,47 +45,21 @@ fn method_overload_signatures(overloads: &[Type]) -> Option<Vec<FunctionSignatur
 }
 
 impl<'a> ModuleChecker<'a> {
-    pub(super) fn infer_function_call(
+    pub(in crate::checker::module) fn nested_runtime_body_contains(
         &self,
-        signatures: &[FunctionSignature],
         tokens: &[Token],
-        scope: &BTreeMap<String, Type>,
-        explicit_type_arguments: Option<&[Type]>,
-    ) -> Type {
-        let Some(arguments) = split_call_arguments(tokens) else {
-            return Type::Unknown;
+        position: usize,
+    ) -> bool {
+        let (Some(first), Some(last)) = (tokens.first(), tokens.last()) else {
+            return false;
         };
-        if let Some(alternatives) = self.optional_spread_scopes(&arguments, scope) {
-            let mut results = alternatives.iter().map(|alternative| {
-                self.infer_function_call(signatures, tokens, alternative, explicit_type_arguments)
-            });
-            let first = results.next().unwrap_or(Type::Unknown);
-            return if results.all(|result| result == first) {
-                first
-            } else {
-                Type::Unknown
-            };
-        }
-        let Ok(actuals) = self.expanded_call_argument_types_for(&arguments, scope, signatures)
-        else {
-            return Type::Unknown;
-        };
-        let Ok(Some(signature)) =
-            self.select_function_signature(signatures, &actuals, explicit_type_arguments)
-        else {
-            return Type::Unknown;
-        };
-        let mut budget = TypeExpansionBudget::new(self.max_type_expansions);
-        budget.checking = self.checking;
-        let substitutions = function_call_substitutions(
-            signature,
-            &actuals,
-            explicit_type_arguments,
-            &self.types,
-            &mut budget,
-        )
-        .expect("selected function signature has valid substitutions");
-        substitute_type(&signature.return_type, &substitutions).runtime_result()
+        self.module
+            .nested_functions
+            .range(first.start..=position)
+            .next_back()
+            .is_some_and(|(_, function)| {
+                function.span.end <= last.end && position < function.span.end
+            })
     }
 
     pub(super) fn check_function_call(
@@ -89,6 +77,17 @@ impl<'a> ModuleChecker<'a> {
         scope: &BTreeMap<String, Type>,
         span: &SourceSpan,
         receiver: Option<&[Token]>,
+    ) {
+        self.check_function_call_in_context(tokens, scope, span, receiver, None);
+    }
+
+    pub(super) fn check_function_call_in_context(
+        &mut self,
+        tokens: &[Token],
+        scope: &BTreeMap<String, Type>,
+        span: &SourceSpan,
+        receiver: Option<&[Token]>,
+        context: Option<&Type>,
     ) {
         let Some(call) = direct_call_parts(tokens) else {
             return;
@@ -109,7 +108,7 @@ impl<'a> ModuleChecker<'a> {
             }
             return;
         };
-        let Some(arguments) = split_call_arguments(call.arguments) else {
+        let Some(arguments) = self.call_arguments(call.arguments) else {
             return;
         };
         for argument in &arguments {
@@ -119,16 +118,28 @@ impl<'a> ModuleChecker<'a> {
                 argument
             };
             self.check_direct_property_access(argument, scope, span);
+            let operand = strip_outer_parentheses(argument);
+            if erased_assertion_operand(operand).is_some() {
+                self.check_additional_expression(operand, scope, span);
+            }
         }
         if let Some(alternatives) = self.optional_spread_scopes(&arguments, scope) {
             let before = self.diagnostics.len();
             for alternative in &alternatives {
-                self.check_function_call_with_receiver(tokens, alternative, span, receiver);
+                self.check_function_call_in_context(tokens, alternative, span, receiver, context);
             }
             self.dedupe_diagnostics_since(before);
             return;
         }
-        let actuals = match self.expanded_call_argument_types_for(&arguments, scope, &signatures) {
+        let explicit = call
+            .generic
+            .then(|| self.module.generic_call_type_arguments[&call.callee.start].as_slice());
+        let actuals = match self.explicit_call_argument_types(
+            &arguments,
+            scope,
+            &signatures,
+            explicit,
+        ) {
             Ok(actuals) => actuals,
             Err(()) => {
                 let message = format!(
@@ -189,7 +200,12 @@ impl<'a> ModuleChecker<'a> {
                 .expect("parsed generic call has recorded type arguments")
                 .as_slice()
         });
-        let selected = match self.select_function_signature(&signatures, &actuals, explicit) {
+        let selected = match self.select_function_signature_in_context(
+            &signatures,
+            &actuals,
+            explicit,
+            context,
+        ) {
             Ok(selected) => selected.cloned(),
             Err(()) => {
                 self.type_error(
@@ -204,16 +220,18 @@ impl<'a> ModuleChecker<'a> {
             }
         };
         if signatures.len() > 1 && selected.is_none() {
+            let rejected = contextual_calls::rejected_signatures(&signatures, explicit);
             self.rejected_call_error(
                 span,
                 format!(
                     "no overload of function {} accepts the supplied argument types",
                     call.callee.text
                 ),
-                &signatures,
+                &rejected,
                 &actuals,
                 false,
             );
+            self.point_common_overload_mismatch(&rejected, &actuals, &arguments);
             self.present_callback_return_error(&signatures, &actuals, &arguments, call.callee);
             self.present_hidden_implementation(&call.callee.text, &actuals, false);
             if self
@@ -264,7 +282,7 @@ impl<'a> ModuleChecker<'a> {
                 ),
                 DiagnosticCode::TypeMismatch,
             );
-            self.point_last_typescript(std::slice::from_ref(call.callee));
+            self.point_argument_count_error(call.callee, &arguments, &signature, actuals.len());
             return;
         }
         let mut rejected_constraint = None;
@@ -286,7 +304,7 @@ impl<'a> ModuleChecker<'a> {
                 &actuals,
                 &self.types,
                 &mut budget,
-                None,
+                context,
             );
             if budget.exhausted {
                 self.type_error(
@@ -299,11 +317,72 @@ impl<'a> ModuleChecker<'a> {
             rejected_constraint = inferred.rejected_constraint;
             inferred.substitutions
         };
-        for (index, actual) in actuals.iter().enumerate() {
+        let mut result_budget = TypeExpansionBudget::new(self.max_type_expansions);
+        result_budget.checking = self.checking;
+        self.materialize_result_at(
+            &signature.return_type,
+            &substitutions,
+            &mut result_budget,
+            tokens
+                .first()
+                .zip(tokens.last())
+                .map(|(first, last)| SourceSpan::new(&self.module.id, first.start, last.end)),
+        );
+        let rest_pack = self.check_resolved_rest_pack(
+            &signature,
+            &substitutions,
+            &actuals,
+            (&arguments, call.arguments),
+            span,
+        );
+        for (index, actual) in actuals
+            .iter()
+            .enumerate()
+            .take(rest_pack.unwrap_or(actuals.len()))
+        {
             let parameter = function_parameter_for_argument(&signature, index)
                 .expect("an accepted function call has a parameter for every argument");
-            let expected = call_parameter_expected_type(parameter, &substitutions);
-            if self.check_fresh_properties(
+            let expected = if parameter.rest {
+                let mut budget = TypeExpansionBudget::new(self.max_type_expansions);
+                budget.checking = self.checking;
+                let whole = parameter_expected_type(parameter, &substitutions);
+                let resolved = crate::checker::type_operators::expanded(
+                    &whole,
+                    &self.types,
+                    &mut HashSet::new(),
+                    &mut budget,
+                );
+                if budget.exhausted {
+                    self.type_error(
+                        span,
+                        "rest parameter expansion exceeds its limit".into(),
+                        DiagnosticCode::ResourceLimit,
+                    );
+                    return;
+                }
+                match resolved {
+                    Type::Array(element) => *element,
+                    _ => call_parameter_expected_type(parameter, &substitutions),
+                }
+            } else {
+                call_parameter_expected_type(parameter, &substitutions)
+            };
+            let mut checking_budget = TypeExpansionBudget::new(self.max_type_expansions);
+            checking_budget.checking = self.checking;
+            let expected = crate::checker::inference::diagnostic_type(
+                &expected,
+                &self.types,
+                &mut checking_budget,
+            );
+            if checking_budget.exhausted {
+                self.type_error(
+                    span,
+                    "argument type normalization exceeds its limit".into(),
+                    DiagnosticCode::ResourceLimit,
+                );
+                return;
+            }
+            if self.check_fresh_argument_properties(
                 arguments.get(index).copied().unwrap_or(&[]),
                 &expected,
                 scope,
@@ -313,8 +392,53 @@ impl<'a> ModuleChecker<'a> {
             }
 
             if !self.is_assignable_bounded(actual, &expected, span) {
-                let displayed_expected =
-                    crate::diagnostic::type_text::default_parameter(&expected, parameter);
+                let mut presentation_budget = TypeExpansionBudget::new(self.max_type_expansions);
+                presentation_budget.checking = self.checking;
+                let presentation_expected = if matches!(expected, Type::IndexedAccess { .. }) {
+                    crate::checker::inference::result_type(
+                        &expected,
+                        &BTreeMap::new(),
+                        &self.types,
+                        &mut presentation_budget,
+                    )
+                } else {
+                    expected.clone()
+                };
+                let mut displayed_expected = crate::diagnostic::type_text::default_parameter(
+                    &presentation_expected,
+                    parameter,
+                );
+                if let Some((name, _, _)) = &rejected_constraint {
+                    if matches!(&parameter.annotation, Some(Type::Named { name: parameter, arguments }) if parameter == name && arguments.is_empty())
+                    {
+                        if let Some(constraint @ Type::KeyOf(_)) = signature
+                            .type_parameters
+                            .iter()
+                            .find(|parameter| parameter.name == *name)
+                            .and_then(|parameter| parameter.constraint.as_ref())
+                        {
+                            let constraint = substitute_type(constraint, &substitutions);
+                            if matches!(&constraint, Type::KeyOf(inner) if matches!(&**inner, Type::Named { .. }))
+                            {
+                                displayed_expected = constraint;
+                            }
+                        }
+                    }
+                }
+                if matches!(actual, Type::Function { .. } | Type::GenericFunction { .. }) {
+                    if let Type::Union(values) = displayed_expected {
+                        let flattened = crate::checker::type_operators::union(values);
+                        let values = match flattened {
+                            Type::Union(values) => values,
+                            value => vec![value],
+                        };
+                        displayed_expected = crate::checker::type_operators::union(
+                            values
+                                .into_iter()
+                                .filter(|value| !matches!(value, Type::Null | Type::Undefined)),
+                        );
+                    }
+                }
                 let overloaded =
                     call.callee
                         .text
@@ -338,6 +462,14 @@ impl<'a> ModuleChecker<'a> {
                         type_label(candidate), type_label(constraint)
                     ),
                 );
+                if self.contextual_callback_result_error(
+                    actual,
+                    &displayed_expected,
+                    arguments.get(index).copied().unwrap_or(&[]),
+                    parameter,
+                ) {
+                    continue;
+                }
                 self.call_argument_error(
                     span,
                     message,
@@ -454,12 +586,28 @@ impl<'a> ModuleChecker<'a> {
             })
         });
         let signatures = ordered.as_slice();
+        let seeds = self.generic_argument_seeds(arguments, scope, signatures);
         let mut actuals = Vec::new();
         let mut positions_known = true;
         for argument in arguments {
             if argument.first().is_some_and(|token| token.is("...")) {
+                let literal = strip_outer_parentheses(&argument[1..]);
+                if let Some(elements) = fresh_array_elements(literal) {
+                    for element in elements {
+                        if element.is_empty() {
+                            actuals.push(Type::Undefined);
+                        } else {
+                            actuals.extend(self.expanded_call_argument_types(&[element], scope)?);
+                        }
+                    }
+                    continue;
+                }
                 positions_known = false;
                 let spread = self.infer_expression(&argument[1..], scope);
+                if self.correlated_argument_pack(&spread, actuals.len(), signatures) {
+                    actuals.push(spread);
+                    continue;
+                }
                 if let Type::Array(element) = spread {
                     if signatures.iter().any(|signature| {
                         function_parameter_for_argument(signature, actuals.len())
@@ -476,18 +624,46 @@ impl<'a> ModuleChecker<'a> {
                 continue;
             }
             if positions_known {
+                if let Some(value) = signatures.iter().find_map(|signature| {
+                    let parameter = function_parameter_for_argument(signature, actuals.len())?;
+                    self.const_generic_argument(argument, scope, parameter, signature)
+                }) {
+                    actuals.push(value);
+                    continue;
+                }
                 if let [token] = strip_outer_parentheses(argument) {
                     if matches!(token.kind, TokenKind::Number | TokenKind::String)
                         || token.is("true")
                         || token.is("false")
                     {
-                        let preserve = signatures.iter().any(|signature| {
+                        let preserving = signatures.iter().find(|signature| {
                             let Some(parameter) = function_parameter_for_argument(signature, actuals.len()) else { return false };
                             let annotation = if parameter.rest { rest_parameter_element_annotation(parameter) } else { parameter.annotation.as_ref() };
-                            matches!(annotation, Some(Type::Literal(_))) || (matches!(annotation, Some(Type::Named { name, arguments }) if arguments.is_empty() && signature.type_parameters.iter().any(|p| p.name == *name))
-                                && matches!(&signature.return_type, Type::Named { name, arguments } if arguments.is_empty() && signature.type_parameters.iter().any(|p| p.name == *name)))
+                            let mut budget = TypeExpansionBudget::new(self.max_type_expansions);
+                            budget.checking = self.checking;
+                            let concrete = annotation.map(|annotation| {
+                                if crate::checker::type_operators::is_operator_context(annotation, &self.types) {
+                                    let mut evidence = seeds.as_deref().unwrap_or(&actuals).to_vec();
+                                    for (slot, actual) in evidence.iter_mut().zip(&actuals) { *slot = actual.clone(); }
+                                    let substitutions = infer_call_substitutions(signature, &evidence, &self.types, &mut budget);
+                                    let resolved = crate::checker::inference::result_type(annotation, &substitutions, &self.types, &mut budget);
+                                    crate::checker::inference::checking_type(&resolved, &self.types, &mut budget)
+                                } else { annotation.clone() }
+                            });
+                            (!budget.exhausted && matches!(concrete, Some(Type::Literal(_) | Type::Null))) || matches!(annotation,
+                                Some(Type::Named { name, arguments }) if arguments.is_empty()
+                                    && signature.type_parameters.iter().any(|parameter| parameter.name == *name
+                                        && (crate::checker::inference::direct_result_parameter(signature, &self.types, &mut budget).as_deref() == Some(name.as_str())
+                                            || parameter.constraint.as_ref().is_some_and(|constraint| matches!(constraint, Type::String | Type::Number | Type::Boolean | Type::BigInt | Type::Symbol | Type::Literal(_))))))
                         });
-                        if preserve {
+                        let contextual_callback = preserving.is_some_and(|signature| {
+                            self.contextual_callback_widens_parameter(
+                                signature,
+                                actuals.len(),
+                                arguments,
+                            )
+                        });
+                        if preserving.is_some() && !contextual_callback {
                             actuals.push(Type::Literal(token.text.clone()));
                             continue;
                         }
@@ -507,12 +683,26 @@ impl<'a> ModuleChecker<'a> {
                 }
             }
             let contextual = (positions_known
-                && argument.first().is_some_and(|token| {
+                && (argument.first().is_some_and(|token| {
                     token.is("[")
                         || token.is("{")
                         || self.module.nested_functions.contains_key(&token.start)
-                }))
-            .then(|| self.contextual_argument_type(argument, scope, &actuals, signatures))
+                }) || self.contextual_member_call(argument, scope).is_some_and(
+                    |(_, signatures, _)| {
+                        signatures
+                            .iter()
+                            .any(|signature| !signature.type_parameters.is_empty())
+                    },
+                )))
+            .then(|| {
+                self.contextual_argument_type(
+                    argument,
+                    scope,
+                    &actuals,
+                    signatures,
+                    seeds.as_deref(),
+                )
+            })
             .flatten();
             match contextual {
                 Some(actual) => actuals.push(actual),
@@ -528,6 +718,7 @@ impl<'a> ModuleChecker<'a> {
         scope: &BTreeMap<String, Type>,
         actuals: &[Type],
         signatures: &[FunctionSignature],
+        seeds: Option<&[Type]>,
     ) -> Option<Type> {
         let mut rejected = None;
         for signature in signatures {
@@ -536,24 +727,84 @@ impl<'a> ModuleChecker<'a> {
             };
             let mut budget = TypeExpansionBudget::new(self.max_type_expansions);
             budget.checking = self.checking;
+            let mut evidence = seeds.unwrap_or(actuals).to_vec();
+            for (slot, actual) in evidence.iter_mut().zip(actuals) {
+                *slot = actual.clone();
+            }
             let substitutions =
-                infer_call_substitutions(signature, actuals, &self.types, &mut budget);
-            if actuals.iter().enumerate().any(|(index, actual)| {
-                let Some(parameter) = function_parameter_for_argument(signature, index) else {
-                    return true;
-                };
-                !is_assignable(
-                    actual,
-                    &call_parameter_expected_type(parameter, &substitutions),
-                    &self.types,
-                    &mut HashSet::new(),
-                    &mut budget,
-                )
+                infer_call_substitutions(signature, &evidence, &self.types, &mut budget);
+            let mapped = parameter.annotation.as_ref().and_then(|annotation| {
+                self.mapped_sequence_argument(argument, scope, annotation, signature, &mut budget)
+            });
+            // Later context-independent arguments can rule out an overload
+            // before its callback supplies a provisional parameter context.
+            if seeds.is_some_and(|seeds| {
+                seeds.iter().enumerate().any(|(index, actual)| {
+                    index > actuals.len()
+                        && matches!(
+                            actual,
+                            Type::String
+                                | Type::Number
+                                | Type::Boolean
+                                | Type::BigInt
+                                | Type::Null
+                                | Type::Undefined
+                                | Type::Literal(_)
+                        )
+                        && function_parameter_for_argument(signature, index).is_some_and(
+                            |parameter| {
+                                !is_assignable(
+                                    actual,
+                                    &call_parameter_expected_type(parameter, &substitutions),
+                                    &self.types,
+                                    &mut HashSet::new(),
+                                    &mut budget,
+                                )
+                            },
+                        )
+                })
             }) {
+                if rejected.is_none() {
+                    rejected = mapped;
+                }
+                continue;
+            }
+            if signatures.len() > 1
+                && actuals.iter().enumerate().any(|(index, actual)| {
+                    let Some(parameter) = function_parameter_for_argument(signature, index) else {
+                        return true;
+                    };
+                    !is_assignable(
+                        actual,
+                        &call_parameter_expected_type(parameter, &substitutions),
+                        &self.types,
+                        &mut HashSet::new(),
+                        &mut budget,
+                    )
+                })
+            {
+                if rejected.is_none() {
+                    rejected = mapped;
+                }
                 continue;
             }
             let expected = call_parameter_expected_type(parameter, &substitutions);
-            let actual = self.infer_in_context(argument, scope, &expected);
+            let actual = parameter
+                .annotation
+                .as_ref()
+                .and_then(|annotation| {
+                    mapped.or_else(|| {
+                        self.conditional_argument(
+                            argument,
+                            scope,
+                            annotation,
+                            signature,
+                            &mut budget,
+                        )
+                    })
+                })
+                .or_else(|| self.constrained_record_argument(argument, scope, parameter, signature))
+                .unwrap_or_else(|| self.infer_in_context(argument, scope, &expected));
             if is_assignable(
                 &actual,
                 &expected,
@@ -603,6 +854,21 @@ impl<'a> ModuleChecker<'a> {
         actuals: &[Type],
         explicit_type_arguments: Option<&[Type]>,
     ) -> Result<Option<&'b FunctionSignature>, ()> {
+        self.select_function_signature_in_context(
+            signatures,
+            actuals,
+            explicit_type_arguments,
+            None,
+        )
+    }
+
+    pub(super) fn select_function_signature_in_context<'b>(
+        &self,
+        signatures: &'b [FunctionSignature],
+        actuals: &[Type],
+        explicit_type_arguments: Option<&[Type]>,
+        context: Option<&Type>,
+    ) -> Result<Option<&'b FunctionSignature>, ()> {
         let mut candidates = signatures.iter().collect::<Vec<_>>();
         candidates.sort_by_key(|signature| {
             !signature.parameters.iter().any(|parameter| {
@@ -610,13 +876,14 @@ impl<'a> ModuleChecker<'a> {
             })
         });
         for signature in candidates {
-            if function_signature_matches(
+            if function_signature_matches_in_context(
                 signature,
                 actuals,
                 explicit_type_arguments,
                 &self.types,
                 self.max_type_expansions,
                 self.checking,
+                context,
             )? {
                 return Ok(Some(signature));
             }
@@ -630,6 +897,11 @@ impl<'a> ModuleChecker<'a> {
         expected: &Type,
         span: &SourceSpan,
     ) -> bool {
+        // Preserve the failed type and its primary diagnostic; do not create a
+        // second assignability error from an operation that has no result.
+        if self.instantiation.contains(actual) || self.instantiation.contains(expected) {
+            return true;
+        }
         let actual = canonical_parameter_references(actual, &self.types);
         let expected = canonical_parameter_references(expected, &self.types);
         let (actual, expected) = (&actual, &expected);
@@ -787,3 +1059,41 @@ mod enum_access;
 mod mutation;
 
 use mutation::{member_access_target, unescaped_property_name};
+
+// A fresh array at a spread call site has a known contextual tuple shape.
+// Nonliteral array variables retain their existing rejection boundary.
+fn fresh_array_elements(tokens: &[Token]) -> Option<Vec<&[Token]>> {
+    if !tokens.first()?.is("[") || !tokens.last()?.is("]") {
+        return None;
+    }
+    let mut stack = vec!["]"];
+    let mut start = 1;
+    let mut parts = Vec::new();
+    for (index, token) in tokens.iter().enumerate().skip(1) {
+        match token.text.as_str() {
+            "[" => stack.push("]"),
+            "(" => stack.push(")"),
+            "{" => stack.push("}"),
+            "]" | ")" | "}" => {
+                if stack.pop() != Some(token.text.as_str()) {
+                    return None;
+                }
+                if stack.is_empty() {
+                    if index + 1 != tokens.len() {
+                        return None;
+                    }
+                    if start < index {
+                        parts.push(&tokens[start..index]);
+                    }
+                    return Some(parts);
+                }
+            }
+            "," if stack.len() == 1 => {
+                parts.push(&tokens[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    None
+}

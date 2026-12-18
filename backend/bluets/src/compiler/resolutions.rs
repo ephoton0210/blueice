@@ -9,6 +9,35 @@ use crate::package_resolution::ImportMode;
 use crate::parser::{ImportAttributes, ImportDeclaration, TypeExportDeclaration};
 
 impl Project {
+    /// Already-authorized erased import queries, without filesystem access.
+    pub fn resolved_import_queries<'a>(
+        &'a self,
+        from: &'a str,
+    ) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
+        self.modules
+            .get(from)
+            .into_iter()
+            .flat_map(|module| &module.import_types)
+            .filter_map(move |reference| {
+                self.resolved_module(from, &reference.specifier)
+                    .map(|target| (reference.specifier.as_str(), target))
+            })
+    }
+    /// Iterates already-authorized reference edges as (source, kind, name, target).
+    /// This is immutable graph metadata: it performs no I/O or new resolution.
+    pub fn resolved_source_references(&self) -> impl Iterator<Item = (&str, &str, &str, &str)> {
+        self.reference_resolutions
+            .iter()
+            .map(|((source, kind, name), target)| {
+                (
+                    source.as_str(),
+                    kind.as_str(),
+                    name.as_str(),
+                    target.as_str(),
+                )
+            })
+    }
+
     /// Returns a previously authorized target for this exact static condition.
     /// This neither reads a source nor grants a runtime dependency.
     pub fn resolved_module_with_mode(
@@ -49,12 +78,21 @@ impl Project {
                     .as_ref()
                     .and_then(ImportAttributes::resolution_mode)
             })
-            .flatten();
+            .flatten()
+            .or_else(|| import.equals_require.then_some(ImportMode::Require));
         self.resolution_target(from, &import.specifier, mode)
             .or_else(|| {
                 self.ambient_resolutions
                     .get(&(from.to_string(), import.specifier.clone(), mode))
             })
+    }
+
+    /// Static type queries reuse the same authorized and ambient edge ledger.
+    pub(crate) fn resolved_import_type(&self, from: &str, specifier: &str) -> Option<&String> {
+        self.resolution_target(from, specifier, None).or_else(|| {
+            self.ambient_resolutions
+                .get(&(from.to_string(), specifier.to_string(), None))
+        })
     }
 
     pub(crate) fn resolved_type_export(

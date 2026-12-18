@@ -14,21 +14,49 @@ impl ModuleChecker<'_> {
         let mut scope = self.values.clone();
         for declaration in &self.module.declarations {
             if let Declaration::Variable(variable) = declaration {
-                let value = variable
-                    .annotation
-                    .clone()
-                    .unwrap_or_else(|| self.infer_variable_type(variable, &scope));
+                let actual = self.infer_variable_type(variable, &scope);
+                let value = variable.annotation.as_ref().map_or_else(
+                    || actual.clone(),
+                    |annotation| annotation.clone().retaining_runtime_qualifiers(&actual),
+                );
                 scope.insert(variable.name.clone(), value);
             }
         }
         self.values = scope.clone();
         for declaration in &self.module.declarations {
             if let Declaration::Function(function) = declaration {
-                if function.return_type.is_some() || function.overload || function.declared {
+                if function.overload || function.declared {
+                    continue;
+                }
+                let parameters = self.return_parameters(&function.parameters, &scope);
+                if function.return_type.is_some() {
+                    let result = self.inferred_function_result(function, &scope, false);
+                    let overloaded = self.module.declarations.iter().any(|item| {
+                        matches!(item, Declaration::Function(other)
+                            if other.name == function.name && other.overload)
+                    });
+                    if !overloaded {
+                        if let Some(signatures) = self.functions.get_mut(&function.name) {
+                            for signature in signatures {
+                                signature.return_type = signature
+                                    .return_type
+                                    .clone()
+                                    .with_runtime_qualifiers(result.runtime_qualifiers());
+                                for (bound, inferred) in
+                                    signature.parameters.iter_mut().zip(&parameters)
+                                {
+                                    // Retain canonical rest aliases and explicit
+                                    // binders; only fill newly inferred defaults.
+                                    if bound.annotation.is_none() {
+                                        bound.annotation = inferred.annotation.clone();
+                                    }
+                                }
+                            }
+                        }
+                    }
                     continue;
                 }
                 let result = self.inferred_function_result(function, &scope, false);
-                let parameters = self.return_parameters(&function.parameters, &scope);
                 if !self.module.declarations.iter().any(|declaration| {
                     matches!(declaration, Declaration::Function(other) if other.name == function.name && other.overload)
                 }) {
@@ -45,6 +73,22 @@ impl ModuleChecker<'_> {
                     if symbol.kind == SymbolKind::Function && symbol.span == function.span {
                         symbol.value_type = Some(result.clone());
                     }
+                }
+            }
+        }
+        // Callable aliases are seeded before function bodies. Refresh their
+        // complete signature before the lexical flow model snapshots bindings.
+        for declaration in &self.module.declarations {
+            if let Declaration::Variable(variable) = declaration {
+                if matches!(variable.initializer.as_slice(), [name] if self.functions.contains_key(&name.text))
+                {
+                    let actual = self.infer_variable_type(variable, &scope);
+                    let value = variable.annotation.as_ref().map_or_else(
+                        || actual.clone(),
+                        |annotation| annotation.clone().retaining_runtime_qualifiers(&actual),
+                    );
+                    self.values.insert(variable.name.clone(), value.clone());
+                    scope.insert(variable.name.clone(), value);
                 }
             }
         }
@@ -79,35 +123,99 @@ impl ModuleChecker<'_> {
         self.with_class_access(class, |checker| checker.infer_class_return_types(class))
     }
 
-    fn infer_class_return_types(&self, class: &ClassDeclaration) -> ClassDeclaration {
+    fn infer_class_return_types(&mut self, class: &ClassDeclaration) -> ClassDeclaration {
         let mut inferred = class.clone();
         for member in &mut inferred.members {
-            let (parameters, body, result, span, is_static, type_parameters) =
-                if let Some(method) = &mut member.method {
-                    let Some(body) = &method.body else { continue };
-                    (
-                        &mut method.parameters,
-                        body,
-                        &mut method.return_type,
-                        &method.span,
-                        method.is_static,
-                        method.type_parameters.clone(),
-                    )
-                } else if let Some(accessor) = &mut member.accessor {
-                    if !accessor.getter {
-                        continue;
+            let Some(field) = &mut member.field else {
+                continue;
+            };
+            if field.annotation.is_none() && field.declared_type().is_none() {
+                if let Some(tokens) = &field.initializer {
+                    let value = self.infer_expression(tokens, &self.values);
+                    if !matches!(value, Type::Unknown | Type::Any) {
+                        field.annotation = Some(return_inference::widen(value));
+                        self.return_inference.fields.borrow_mut().insert(
+                            field.span.start,
+                            field.annotation.clone().expect("inferred field"),
+                        );
                     }
-                    (
-                        &mut accessor.parameters,
-                        &accessor.body,
-                        &mut accessor.return_type,
-                        &accessor.span,
-                        accessor.is_static,
-                        Vec::new(),
-                    )
-                } else {
+                }
+            }
+        }
+        for _ in 0..class
+            .members
+            .len()
+            .saturating_add(1)
+            .min(self.max_type_expansions)
+        {
+            let next = self.infer_class_return_pass(&inferred);
+            if next == inferred {
+                break;
+            }
+            inferred = next;
+        }
+        inferred
+    }
+
+    fn infer_class_return_pass(&mut self, class: &ClassDeclaration) -> ClassDeclaration {
+        let previous = self.types.get(&class.name).cloned();
+        if let (Some(mut definition), Some(Type::Record(base))) = (
+            previous.clone(),
+            self.specialized_base_surface(class, false),
+        ) {
+            if let Type::Record(own) = &mut definition.value {
+                for field in base {
+                    if !own.iter().any(|own| own.name == field.name) {
+                        own.push(field);
+                    }
+                }
+                self.types.insert(class.name.clone(), definition);
+            }
+        }
+        let mut inferred = class.clone();
+        for member in &mut inferred.members {
+            let getter = member
+                .accessor
+                .as_ref()
+                .is_some_and(|accessor| accessor.getter);
+            let (
+                parameters,
+                body,
+                result,
+                span,
+                is_static,
+                type_parameters,
+                async_function,
+                generator,
+            ) = if let Some(method) = &mut member.method {
+                let Some(body) = &method.body else { continue };
+                (
+                    &mut method.parameters,
+                    body,
+                    &mut method.return_type,
+                    &method.span,
+                    method.is_static,
+                    method.type_parameters.clone(),
+                    method.async_function,
+                    method.generator,
+                )
+            } else if let Some(accessor) = &mut member.accessor {
+                if !accessor.getter {
                     continue;
-                };
+                }
+                (
+                    &mut accessor.parameters,
+                    &accessor.body,
+                    &mut accessor.return_type,
+                    &accessor.span,
+                    accessor.is_static,
+                    Vec::new(),
+                    false,
+                    false,
+                )
+            } else {
+                continue;
+            };
             let mut scope = self.values.clone();
             scope.insert(
                 "this".to_string(),
@@ -138,17 +246,14 @@ impl ModuleChecker<'_> {
                 );
             }
             *parameters = self.return_parameters(parameters, &scope);
-            if result.is_some() {
-                continue;
-            }
             let function = FunctionDeclaration {
                 name: "<method>".to_string(),
-                async_function: false,
-                generator: false,
+                async_function,
+                generator,
                 body_open: None,
                 type_parameters,
                 parameters: parameters.clone(),
-                return_type: None,
+                return_type: result.clone(),
                 body: body.clone(),
                 returns: Vec::new(),
                 locals: Vec::new(),
@@ -159,7 +264,10 @@ impl ModuleChecker<'_> {
                 overload: false,
                 span: span.clone(),
             };
-            let value = self.inferred_function_result(&function, &scope, false);
+            let mut value = self.inferred_function_result(&function, &scope, false);
+            if getter {
+                value = return_inference::getter_union(value);
+            }
             let explicit_unknown = value == Type::Unknown && body.iter().any(|item| {
                 let FunctionBodyItem::Return { tokens, .. } = item else { return false; };
                 match tokens.as_slice() {
@@ -181,6 +289,9 @@ impl ModuleChecker<'_> {
                 }
                 *result = Some(value);
             }
+        }
+        if let Some(previous) = previous {
+            self.types.insert(class.name.clone(), previous);
         }
         let getters = inferred
             .members

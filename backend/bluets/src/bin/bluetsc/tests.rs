@@ -6,6 +6,70 @@ use super::*;
 use blueice_bluets::{BuildArtifact, MapLoader, ModuleKind, SourceMap};
 use std::collections::BTreeMap;
 
+#[test]
+fn referenced_source_only_error_is_not_checked_in_dependent() {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = env::temp_dir().join(format!(
+        "bluets-projdecl-unit-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir_all(root.join("dep")).unwrap();
+    let root = fs::canonicalize(root).unwrap();
+    let config = serde_json::json!({
+        "compilerOptions": {"composite": true, "declaration": true, "module": "commonjs"},
+        "files": ["main.ts"],
+        "references": [{"path": "./dep"}]
+    });
+    fs::write(
+        root.join("tsconfig.json"),
+        serde_json::to_string(&config).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("main.ts"),
+        "import { value } from './dep/value';\nexport const result: number = value;\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("dep/value.ts"),
+        "export const value: string = 42;\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("dep/value.d.ts"),
+        "export declare const value: number;\n",
+    )
+    .unwrap();
+    fs::write(root.join("dep/value.js"), "exports.value = 1;\n").unwrap();
+    let mut references = BTreeMap::new();
+    references.insert(
+        root.join("dep/value.ts"),
+        file_loader::ReferencedOutput {
+            declaration: root.join("dep/value.d.ts"),
+            runtime: Some(root.join("dep/value.js")),
+        },
+    );
+    let mut observations = native_cli::BuildObservation::default();
+    let result = native_cli::run_build_project(
+        vec![
+            "--project".into(),
+            root.join("tsconfig.json").to_string_lossy().into_owned(),
+            "--pretty".into(),
+            "false".into(),
+        ],
+        &references,
+        &mut observations,
+    );
+    assert_eq!(result, ExitCode::SUCCESS);
+    assert!(observations
+        .emitted_outputs
+        .contains(&root.join("main.d.ts")));
+    fs::remove_dir_all(root).unwrap();
+}
+
 fn args(values: &[&str]) -> Result<Args, String> {
     parse_args(values.iter().map(|value| value.to_string()))
 }
@@ -248,6 +312,7 @@ fn configured_strict_boundary_is_confined_and_keeps_exact_source_span() {
 
 fn test_metadata() -> BuildMetadata {
     BuildMetadata {
+        javascript_layout: "preserve-source",
         downlevel_iteration: false,
         import_helpers: false,
         no_emit_helpers: false,
@@ -336,7 +401,28 @@ fn publishing_replaces_a_complete_output_directory_only_after_staging() {
     let output = temporary.join("output");
     fs::create_dir_all(&root).unwrap();
     fs::create_dir_all(&output).unwrap();
-    fs::write(output.join("obsolete.js"), "old output").unwrap();
+    let obsolete = root.join("obsolete.ts");
+    publish_build(
+        &root,
+        &output,
+        &BTreeMap::from([(
+            path_id(&obsolete),
+            BuildArtifact {
+                module_id: path_id(&obsolete),
+                javascript: "old output".into(),
+                source_map: None,
+                declaration: None,
+                declaration_map: None,
+                fingerprint: "prior-owned-output".into(),
+                strict_runtime: None,
+            },
+        )]),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &test_metadata(),
+    )
+    .unwrap();
+    fs::write(output.join("user-owned.js"), "// preserve user bytes\n").unwrap();
     let module = root.join("src/main.ts");
     let artifacts = BTreeMap::from([(
         path_id(&module),
@@ -381,6 +467,10 @@ fn publishing_replaces_a_complete_output_directory_only_after_staging() {
     assert!(!manifest.contains("\"strictArtifacts\""));
     assert!(!manifest.contains(&root.to_string_lossy().into_owned()));
     assert!(!output.join("obsolete.js").exists());
+    assert_eq!(
+        fs::read_to_string(output.join("user-owned.js")).unwrap(),
+        "// preserve user bytes\n"
+    );
     fs::remove_dir_all(temporary).unwrap();
 }
 

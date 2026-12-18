@@ -5,6 +5,62 @@
 **Delivered-status history** (per-slice evidence and boundaries) lives in
 [PLAN_HISTORY.md](PLAN_HISTORY.md); this file holds the design.
 
+## Current compatibility decision
+
+<!-- BEGIN CURRENT BLUETS STATUS -->
+
+**Current BlueTS / BlueTSC compatibility status (2026-12-14).**
+**Full TypeScript parity: OFF; do not advertise full parity.**
+
+Pinned compiler: **TypeScript 5.9.3**. **N = 43,628 suite-qualified
+case assertions**, not unique programs or a percentage of the TypeScript language.
+
+| Current measurement | Count / scope |
+| --- | --- |
+| Direct agreement | 42,601/42,619 (99.9578%); 11 open, 7 refused observations |
+| Separate controls | 633 native-reference + 376 BlueTS owner = 1,009; excluded from direct agreement |
+| Case labels | 43,610 scoped closed (including controls), 11 open, 7 refused |
+| Suite inventory | 194 suites / 399 ignored Rust functions; not a case denominator |
+| Suite labels | 189 scoped closed, 2 open, 3 refused |
+| Broader G-* feature rows | 23 total: 1 scoped closed, 22 open |
+| Direct BlueJS runtime profile | Open; separate from the TypeScript comparison claim |
+| Source refusal sites | 230 in 11 areas; condition-specific locations, not extra failing cases |
+
+All 43,628 recorded case expectations pass; expected differences/refusals are not
+agreements. The complete case measurement is **darwin-arm64**, not all-platform proof.
+Accepted baseline runtime evidence (AC-K14.3; its recorded source): Windows
+x86_64 VM **82/82** core oracles plus the complete local test gate. This is not
+a new Windows run for the compiler/oracle source below. Hosted CI and coverage
+are supplementary, not prerequisites. This consistency check does not rerun
+those runtime gates.
+
+Compiler/oracle source: `backend-tree:a807c1da4cb6d4152a61c60120a5aa80a358bb44`.
+Input graph SHA-256: `dc07ea8d74d9774e5921cc3f0929b2196e1e96641fcf6239ea9851d2d9f17d89`.
+Versioned authorities: `COMPATIBILITY_CASES.json`, `COMPATIBILITY_SUITES.json`
+and `COMPATIBILITY_MEASUREMENT.json` in `development/browser_core/phase-18-bluets/`.
+Older dated measurements below retain their original scope; they are not this current summary.
+
+<!-- END CURRENT BLUETS STATUS -->
+
+**Same-source Windows follow-up (2026-11-26):** P0-K source `backend-tree:f37bddc3ad3d842b3dcf261e7c6e6fedcca1290e` passes all **78 compiler cohorts, 82 core oracles and 25 path cases** on the Windows x86_64 VM. The [acceptance](ERASED_TYPE_REGIONS_ACCEPTANCE.md), [measurements](ERASED_TYPE_REGIONS_MEASUREMENT.json) and [final review](ERASED_TYPE_REGIONS_FINAL_REVIEW.json) bind the actual compiler and full source. This is a finite Windows regression profile; the full 43,628-case measurement above retains its darwin-arm64 scope. All 22 broader rows remain open.
+
+
+**P0-H accepted (2026-11-17):** owner-selected roots compile as one closed
+program with shared legal script declarations, complete generation identity
+and exact prior output ownership. All six frozen requirements and complete
+same-source runtime/artifact gates pass. See the
+[acceptance summary](PROGRAM_ROOTS_ACCEPTANCE.md),
+[measurement](PROGRAM_ROOTS_MEASUREMENT.json) and
+[independent delivery audit](PROGRAM_ROOTS_ACCEPTANCE_AUDIT.json).
+This scoped delivery keeps all22 broader feature rows open and full TypeScript
+parity OFF.
+
+<!-- BEGIN GM3 CURRENT PLATFORM EVIDENCE -->
+
+**Current platform regression (2026-11-09):** source `backend-tree:ad7f2dc43c2b7f2eefcaadf97312ee7d8da68fb3` passes Windows x86_64 symlink 25/25 and core oracle 82/82 plus the complete local gates after the module split. All 14,605 files in the recorded source-archive-plus-patches manifest match their expected hashes. [Current modularization acceptance](MODULARIZATION_MEASUREMENT.json) retains fresh commands and raw evidence; the [original G-M3 acceptance](GM3_CURRENT_INTEGRATION_MEASUREMENT.json) keeps its prior recorded source. Broader platform/toolchain combinations remain open.
+
+<!-- END GM3 CURRENT PLATFORM EVIDENCE -->
+
 ## Objective
 
 Let a BlueIce page opt in to TypeScript source without a build-time `.js` artifact, while also providing BlueTSC for projects that need to compile TypeScript to portable JavaScript. Both paths preserve the reasons to author code in TypeScript: deterministic static diagnostics, source-level debugging, and—where data crosses a trust boundary—runtime validation of an explicit, reifiable contract.
@@ -10421,3 +10477,8532 @@ The rebuilt v51 final-source verification passes IPC 141/141, launcher
 three-crate all-target Clippy, workspace formatting and diff checks pass.
 The fixed location array is boxed to keep the shared private reply enum
 within Clippy's existing error-size contract.
+
+### K.11.4 AC-K11.A — malformed retained maps (2026-10-14)
+
+The out-of-process regression uses the real launcher and core binaries and a
+separate test child running the production `BlueJsChildHost` state machine over
+the private page-host protocol. After the first valid mapped safe-point
+resolution, a debug-build-only Rust test seam directly replaces the map
+retained by that child. It is not a page-host IPC operation, is absent from
+release builds, and does not replace a lookup reply with a fabricated error.
+The four actual decoder failures are bad VLQ, non-monotonic generated column,
+out-of-range source index, and out-of-range name index. A child-host unit test
+independently checks all four against the retained map and execution state.
+
+For every corruption, the public debugger refuses subsequent generated
+resolution, generated arming, and paused original-source projection with the
+same fixed, source-free error. Its breakpoint inventory remains empty after
+the failed arm. The test uses an independently armed raw safe point to reach a
+real pause, clears it, resumes, and observes both debugger completion and an
+`Executed` BlueTS page report. The child never sends a partial source
+coordinate. The process test counts as one case looping over four faults;
+`out_of_process_debugger` now has 52 tests, all passing.
+
+Local verification on this source: `cargo test -p blueice-launcher` passes,
+including its 200 library tests and 52 public debugger tests;
+`cargo clippy -p blueice-launcher -p blueice-engine --all-targets -- -D warnings`
+and the final launcher all-target Clippy pass; `cargo fmt --all -- --check`
+and `git diff --check` pass. With pinned TypeScript 5.9.3 and Acorn 8.15.0,
+`FORCE_COLOR=0 cargo test -p blueice-bluets -p blueice-bluets-bluejs -- --include-ignored`
+passes, including the TypeScript oracle. This closes AC-K11.A only;
+substituted-map and helper-frame cases (AC-K11.B/C), the K.11.4 parent tick,
+and K.11.6 final-source/coverage/hosted gates remain open.
+
+### K.11.4 AC-K11.B — substituted emitted artifacts (2026-10-14)
+
+The first failing child-host regression showed that a real map removed from
+document generation 1 could be inserted beside a generation-2 program built
+from identical BlueTS and still resolve a valid safe point. Matching source
+hashes did not prove generation ownership. Each compiler-produced map now
+receives a single document-generation and child-program admission binding at
+installation. Lookup refuses a map with another generation as
+`StaleDocument`, a map whose generated JavaScript has a different hash as
+`InvalidRequest`, and an otherwise valid map without an admission binding as
+the new private `UnauthorizedArtifact` category. Page-host protocol v54 adds
+only that refusal category, not any operation to supply a map. A second red
+test showed that unknown `source_map` fields were silently ignored; the
+document, script, graph and source records now reject such fields on decode.
+
+One public real-launcher/core/separate-child test loops over all three cases.
+For the stale case it captures the actual first-generation child map, reloads
+the same source, then substitutes that old map for the newly compiled map;
+the generated JavaScript hashes are equal. The mismatched case uses an
+independently compiled map for different JavaScript. The external-assertion
+case supplies an independently compiled map without the host's admission
+binding; the protocol regression separately proves a caller cannot put a map
+field into any document layer. In the child process, lookup asserts the three
+distinct private outcomes above. The public debugger exposes only its fixed
+source-free `CapabilityUnavailable` response, retains no breakpoint after
+resolution or arming, and the page reaches completed execution. The full
+`out_of_process_debugger` target passes 54/54 tests; AC-K11.C/D remain open.
+
+Verification on this source: `cargo test -p blueice-ipc -p blueice-launcher`
+passes (IPC library 145/145, launcher library 201/201, public debugger
+54/54); `cargo test -p blueice-engine --test core_binary` passes 21/21;
+`cargo clippy -p blueice-ipc -p blueice-launcher -p blueice-engine --all-targets -- -D warnings`
+and the K.0 two-BlueTS-crate all-target Clippy pass. With TypeScript 5.9.3,
+Acorn 8.15.0 and `FORCE_COLOR=0`, the two BlueTS crates' full
+`--include-ignored` test run exits 0, including the 82-test TypeScript oracle
+and 23-test decoded source-map oracle. Formatting and whitespace checks pass.
+This is a local leaf gate, not the K.11.6 workspace coverage or hosted gate.
+
+### K.11.4 source-size split after AC-K11.B (2026-10-14)
+
+`backend/launcher/src/bluejs_host.rs` was 1,594 lines after the verified
+AC-K11.B commit, above the K.0 review threshold. The fixed document-origin
+validation, snapshot typing/binding installer, and its local DOM argument
+helpers moved unchanged into `bluejs_host/document_bindings.rs`; the parent
+imports that module privately. The parent is now 1,271 lines and the focused
+module is 333 lines. No protocol, callback, policy or runtime behavior changed.
+The complete `cargo test -p blueice-launcher` suite passes after the move,
+including 201 library tests, 54 public out-of-process debugger tests and all
+seven `spawn_core` DOM callback cases. Launcher all-target Clippy with denied
+warnings, workspace rustfmt and whitespace checks pass. This is the K.0
+source-size maintenance step, not a new K.11 acceptance item; AC-K11.C/D
+remain open.
+
+### K.11.4 AC-K11.C — helper-frame non-disclosure (2026-10-15)
+
+`frozen_eleven_row_helper_frames_never_claim_user_source` reads the frozen
+K.11 matrix and asserts its exact 11-row inventory. Three rows have no helper
+and are checked for absent helper markers. For each of the other eight rows,
+the test compiles the frozen fixture, verifies the helper definition is
+unmapped, navigates a real launcher/core/BlueJS child session, and confirms
+the public generated-breakpoint resolver cannot bind that definition. Seven
+non-System rows pause at frozen helper code-unit entries, inspect the complete
+nested stack and paused location, step one actual instruction, and verify
+neither helper-body position receives an original user-source coordinate.
+The System row pauses at its generated execute breakpoint and checks its
+three-frame projection: only the execute body has an original location;
+loader and wrapper frames have none. The fixed code-unit ordinals are tied to
+these frozen emitted artifacts and must be revalidated if emission changes.
+No production source or authority was changed for this acceptance test.
+
+The complete `cargo test -p blueice-launcher --test out_of_process_debugger`
+target passes **55/55** tests (54 existing plus this one). Warnings-denied
+all-target Clippy for launcher and both BlueTS crates, workspace rustfmt, and
+whitespace checks pass. The two BlueTS crates' full `--include-ignored` K.0
+test run with pinned TypeScript 5.9.3 and Acorn 8.15.0 exits 0, including
+the 82-test TypeScript oracle and 23-test decoded source-map oracle. This is
+the AC-K11.C local gate, not K.11.6 workspace coverage or hosted CI.
+AC-K11.D and the K.11.4 parent remain unchecked until the tick rule is
+applied after this leaf is committed.
+
+### K.11.4 AC-K11.D — tick rule (2026-10-15)
+
+AC-K11.A (`f58adb107`), AC-K11.B (`2a843780e`) and AC-K11.C
+(`b01ad7f2a`) are committed. On the AC-K11.C source, the full public
+`out_of_process_debugger` target passed 55/55 tests; its prior count was
+54, so the new helper-matrix regression adds exactly one test. That run
+includes the A and B refusal regressions and C's complete frozen-matrix
+helper-frame check. The AC-K11.D conditions therefore hold, and K.11.4
+and AC-K11.D are checked together. This is a documentation-only tick;
+K.11.6's final-source, coverage and hosted gates remain open.
+
+### K.11.6 Windows frozen-fixture byte preservation (2026-10-15)
+
+The first final-source hosted run, [38622192828](https://github.com/ephoton0210/blueice/actions/runs/38622192828)
+on `290f002979f3d445ca1e1bc75551765c5fb02446`, found the same two
+`source_map_lookup` failures on all five Windows configurations (Server
+2022/2025 x86_64 and Windows 11 arm64, including both VS2026 variants).
+The decorator lookup rejected the map as `MalformedMap`; the System wrapper
+lookup incorrectly obtained an original position. The frozen K.11 fixture
+directory had no Git EOL attribute. A controlled `core.autocrlf=true`
+checkout changed the raw blob hashes of `decorated.ts` and
+`system_wrapper.ts`; after pinning the directory to `text eol=lf`, the
+checked-out hashes of those fixtures and
+`crlf_astral.ts` match their Git blobs exactly. The latter row deliberately
+synthesizes CRLF from its LF fixture in the oracle. This preserves the
+specified frozen inputs on Windows; it does not normalize arbitrary user
+source or widen the supported source-map profile.
+
+On the corrected tree, `cargo test -p blueice-bluets --test source_map_lookup`
+passes 4/4, and the pinned TypeScript 5.9.3
+`cargo test -p blueice-bluets --test source_map_tokens_oracle -- --include-ignored`
+passes 23/23. Workspace rustfmt, warnings-denied all-target Clippy for both
+BlueTS crates, and staged whitespace checks also pass. No production Rust
+source changed. This cross-platform repair is a prerequisite, not AC-K11.E
+completion: the final-source workspace,
+coverage, all-platform and aggregate CI gates must pass on the new committed
+hash before K.11.6 can be checked.
+
+### K.11.6 Windows embedded-System-helper byte preservation (2026-10-15)
+
+The second hosted run, [38635366030](https://github.com/ephoton0210/blueice/actions/runs/38635366030)
+on `de0d31ed7c6eddf2960a90abc29f803fe870b9f0`, confirms that the
+fixture LF pin fixed the decorator lookup, but the System wrapper lookup still
+fails on Windows: `public_lookup_keeps_non_decorator_helpers_and_system_scaffolding_unmapped`
+expects no original position for `System.register` and instead gets source 0,
+line 4, column 0. `backend/bluets/src/emitter/system.rs` embeds
+`system_helpers.v1.js` with `include_str!`. Unlike the frozen fixtures, that
+helper had no Git EOL attribute, so `core.autocrlf=true` changed its checked-out
+bytes from the Git blob's LF form to CRLF. Its generated-position offsets then
+shifted independently of the pinned source fixture.
+
+An isolated worktree at the same committed hash with `core.autocrlf=true`
+reproduced the exact assertion failure in the focused test. Pinning only
+`system_helpers.v1.js` to `text eol=lf` and restoring its worktree bytes to the
+Git blob made that identical test pass 1/1. This is a red/green check of the
+embedded asset, without changing the mapper or source-map policy. The pin is
+now applied to `.gitattributes`; K.11.6 remains open until the next committed
+hash passes its entire final-source gate. On the repaired tree, the public
+`source_map_lookup` target passes 4/4, the pinned TypeScript 5.9.3 decoded
+source-map oracle passes 23/23, and workspace rustfmt plus whitespace checks
+pass. These are focused repair checks, not the final-source gate.
+
+### K.11.6 AC-K11.E final-source gate (2026-10-15)
+
+The final production-source hash is
+`f7ba9641c27e9593334ca1c2d1e8f1366bb82f2f`. Its frozen K.11 oracle
+matrix has exactly **11 rows**; the public `source_map_lookup` target passes
+4/4 and the pinned TypeScript 5.9.3 decoded source-map oracle passes 23/23.
+Local checks on the identical repaired tree, `cargo fmt --all -- --check` and
+`cargo clippy -p blueice-bluets -p blueice-bluets-bluejs --all-targets -- -D warnings`
+exit 0. The local two-crate `--include-ignored` run was interrupted after both
+hosted ignored-oracle jobs succeeded; it is not counted as a local pass. The
+hosted ordinary workspace tests and ignored-oracle jobs together supply the
+complete gate on the committed hash.
+
+The exact hash passed hosted [CI run 38644556735](https://github.com/ephoton0210/blueice/actions/runs/38644556735):
+**29/29 jobs**, comprising 25 build/test/lint platform jobs, both
+`typescript-oracle` jobs, coverage, and the aggregate `CI gate`. The platform
+jobs run `cargo build --workspace --all-targets`, `cargo test --workspace`,
+`cargo clippy --workspace --all-targets -- -D warnings`, and platform rustfmt.
+The oracle jobs run pinned TypeScript 5.9.3 and Acorn 8.15.0 with
+`cargo test -p blueice-bluets -p blueice-bluets-bluejs --no-fail-fast -- --ignored`
+on macOS 15 and Ubuntu 24.04; these pass along with the ordinary workspace
+tests. All five Windows workspace tests pass, including the three configurations
+that had failed the System-wrapper lookup before the embedded-helper LF pin.
+The completed Windows 11 and Windows 11 VS2026 arm64 job logs each report
+`public_lookup_keeps_non_decorator_helpers_and_system_scaffolding_unmapped ... ok`.
+
+The coverage job runs
+`cargo llvm-cov --workspace --ignore-filename-regex 'extension/src/main\.rs$|frontend-reference/src/main\.rs$|mcp-server/src/main\.rs$|mcp-server/src/server\.rs$' --failure-mode all --fail-under-lines 90 --summary-only`:
+**94.56% workspace line coverage** (217,410 lines, 11,824 missed). Its
+independent `cargo llvm-cov -p blueice-bluejs
+--failure-mode all --fail-under-lines 88 --summary-only` passes at **99.23%
+BlueJS line coverage** (82,528 lines, 633 missed). The final `CI gate` succeeds.
+No production source changed after the final-source hash; this closure records
+evidence and checks K.11.6 only. K.11.1–K.11.6 are all checked, so K.11's
+exit rule holds within its named supported profile. Unsupported source-map
+forms remain named gaps; this does not claim unrestricted TypeScript parity.
+
+### K.12.1.1 Reference graph (2026-10-15)
+
+The pinned TypeScript 5.9.3 `--build` fixture set has nine multi-project
+cases: eight rejections and one executable chain. The frozen primary
+code/position matrix covers missing and explicit-false referenced
+`composite` (TS6306), disabled declaration emit in either project (TS6304),
+an imported file omitted by `include` or `files` (TS6307), and two- and
+three-project cycles (TS6202). Before implementation the public CLI replay
+rejected all nine cases as unknown `--build` (TS5023); after implementation
+its verdict and primary code/position match every matrix row. The accepted
+chain's emitted root and dependency exports execute identically under Node
+for BlueTSC and pinned `tsc`.
+
+The filesystem-owning `--build` entry first canonicalizes the selected root,
+loads bounded referenced configs under that root, checks effective composite
+options and source-file coverage, and detects an active-path cycle. It emits
+TS-coded diagnostics before any project publishes output. Only a fully valid
+graph is then compiled through the existing native project path in dependency
+order. The normal `--project` path keeps its references/composite refusals;
+the build path rejects a reference outside the canonical owner root. This
+does not claim TypeScript-compatible verbose build order, incremental
+up-to-date decisions, referenced `.d.ts` consumption, failure continuation,
+or watch. Those remain the named K.12.1.2–K.12.2 checks.
+
+The focused public/oracle target passes 6/6 including the pinned recorder
+replay and emit-and-run comparison. Workspace rustfmt and warnings-denied
+all-target Clippy for both BlueTS crates pass. The complete K.0 two-crate
+`--include-ignored` gate exits 0 with pinned TypeScript 5.9.3, Acorn 8.15.0,
+and Node 24.21.0; it includes the existing 82-test TypeScript oracle, the
+23-test decoded source-map oracle, and the BlueJS library's 163 tests.
+An initial local attempt omitted Acorn and stopped at `declaration_inference`
+because the test tool could not resolve it. Another attempt under Node 26.7.0
+stalled in Node/V8 worker shutdown after `tsc` had processed a one-file TS2322 case;
+the same command returned TS2322 immediately with Node 24.21.0. Neither
+incomplete attempt is counted as a passing gate. The final run uses
+`PATH=/opt/homebrew/Cellar/node@24/24.21.0/bin:$PATH`,
+`BLUEICE_BLUETSC_ORACLE=<TypeScript 5.9.3 tsc>`,
+`BLUEICE_ACORN_ORACLE=<Acorn 8.15.0 acorn>`, and
+`cargo test -q -p blueice-bluets -p blueice-bluets-bluejs --no-fail-fast -- --include-ignored`.
+
+### K.12.1.2 Build order (2026-10-15)
+
+The pinned TypeScript 5.9.3 `--build --verbose` fixture records five distinct
+root-confined reference graphs: a chain, a diamond, three independent leaves
+in nonalphabetical reference order, a reversed diamond, and a branch plus an
+independent leaf. The committed matrix records the ordered project list for
+each graph. A public-CLI replay first failed all five because BlueTSC rejected
+`--verbose`; it now compares both the listed projects and the actual
+per-project compilation events with the frozen TypeScript lists. All five
+match, including shared-dependency deduplication and reference-order ties.
+
+The build graph already performed a dependency-first traversal; this leaf
+exposes that ordering through the `--verbose` option and emits a build event
+immediately before each native project compilation. The separate pinned
+oracle builds every graph with both compilers, executes every emitted export
+under Node, and compares every generated `main.d.ts`. The focused target
+passes all four tests, including both ignored TypeScript oracles. The changed
+production source is 383 lines, below the K.0 review threshold. Root
+confinement and the single-root limit are unchanged. The concise verbose
+output is not an exact copy of TypeScript's timestamps or status prose;
+up-to-date decisions, referenced declaration consumption and failure
+continuation remain K.12.1.3–K.12.1.5, not claims of this leaf.
+
+Workspace rustfmt and warnings-denied all-target Clippy for both BlueTS
+crates pass. The complete K.0 two-crate `--include-ignored` test gate exits 0
+with pinned TypeScript 5.9.3, Acorn 8.15.0, and Node 24.21.0; this includes
+the five-graph recorder, public CLI replay, emitted execution and declaration
+oracle, the 82-test TypeScript oracle, and the BlueJS library's 163 tests.
+The generated refusal inventory remains unchanged after rerunning
+`tools/inventory_refusals.py`; G-M2 is narrowed to the still-open build gaps.
+
+### K.12.1.3 Up-to-date decisions (2026-10-15)
+
+The pinned TypeScript 5.9.3 `--build --verbose` matrix follows one four-project
+reference graph through ten consecutive states: cold build, no-op, source
+mtime-only touch, config mtime-only touch, a source comment, a declaration
+signature change in a leaf, a signature change on an independent branch, a
+root-source change, a comment-only edit to a dependency's emitted `.d.ts`, and
+a second no-op. The frozen rebuilt sets show that TypeScript skips both
+no-ops and the source mtime-only touch, rebuilds a config touched without a
+content change, and propagates a declaration-signature change only until a
+dependent's own declaration remains unchanged. The original public replay
+rebuilt all four projects at every step. A second red replay isolated the
+config mtime-only mismatch after content-based skipping was implemented.
+
+BlueTSC now records an owner-local, atomically replaced build state per
+project. Its fingerprint binds the resolved configuration, config-input
+modification times, selected source identities and source bytes. A project
+is skipped only when the state matches and every recorded output remains a
+regular file under the project root. After rebuilding, lexed declaration
+tokens determine whether immediate dependents need recompilation. This
+preserves no-op output timestamps and avoids recompiling through an unchanged
+intermediate declaration. A symlinked state path is refused before read; a
+forged absolute output path is not read and forces a safe rebuild. The
+ten-step public and pinned replays agree on every rebuilt set, and after
+every step the two compilers' emitted exports run identically under Node and
+their declarations match. The three K.12.1 focused targets pass 16/16 tests,
+including all pinned oracle tests; rustfmt and warnings-denied two-crate
+Clippy pass. The complete K.0 two-crate gate also passes with pinned
+TypeScript 5.9.3, Acorn 8.15.0, and Node 24.21.0, including ordinary and
+ignored oracle tests; Cargo incremental compilation and dev/test debug
+symbols were disabled to bound the regenerated build artifacts.
+
+At this stage this state was not TypeScript `.tsbuildinfo`, and the test did not claim exact
+verbose prose or broad imported/package-input invalidation. Referenced
+declaration consumption and error continuation remain K.12.1.4–K.12.1.5;
+cache-key completeness, manifest/symlink invalidation, randomized edit
+equivalence and corrupt `.tsbuildinfo` remain K.12.2.
+
+### K.12.1.4 Referenced declarations (2026-10-15)
+
+The frozen four-row fixture matrix runs two root-confined, two-project
+graphs through cold `--build --verbose` and a dependent-only rebuild after
+editing the dependency's emitted `.d.ts` without changing its `.ts`. One
+graph uses the default output paths and an executable value import; the
+other uses `rootDir`, `outDir`, and `declarationDir` with a type-only import.
+Pinned TypeScript 5.9.3 and BlueTSC agree on the ordered rebuilt projects in
+all four rows, accept the declaration-edited dependent, and produce the
+expected Node-observed result. The ignored pinned recorder can refresh the
+matrix with `BLUEICE_WRITE_PROJECT_DECLARATION_MATRIX=1`.
+
+BlueTSC's version-two owner-local build state now records exact
+source-to-declaration and source-to-runtime outputs from publication. A
+dependent's loader resolves a directly referenced selected source to that
+project's emitted declaration, not its source; a value import requires an
+actual recorded runtime output. The state and loader revalidate regular,
+canonical, owner-contained paths before use, and a missing or unsafe output
+forces a bounded rebuild message instead of silently consuming the source.
+Old version-one state rebuilds before it can supply references. A direct
+compiler test demonstrates that a source-only dependency error is not
+rechecked in the dependent when its valid emitted declaration is supplied;
+the public build reports that error only in the dependency. Pinned `tsc
+--project` reports TS6305 for a removed referenced declaration. BlueTSC's
+`--build` instead reports the missing recorded output and regenerates it;
+TypeScript's `--build` can consider its old `.tsbuildinfo` current after
+manual deletion, so exact missing-output prose is not claimed.
+
+Eleven focused integration tests, including four ignored pinned-oracle
+tests, pass. Workspace rustfmt and warnings-denied two-crate all-target
+Clippy pass. The complete K.0 two-crate test gate exits 0 with pinned
+TypeScript 5.9.3, Acorn 8.15.0, and Node 24.21.0; ordinary and ignored
+oracles, the public reference/declaration replay, and BlueJS all run.
+Incremental compilation and dev/test debug symbols were disabled to bound
+build artifacts. Build-error continuation and the reference-escape gate
+remain K.12.1.5–K.12.1.6.
+
+### K.12.1.5 Build errors (2026-10-15)
+
+Pinned TypeScript 5.9.3's default `--build` does not inherently skip a
+dependent after a semantic error: with `noEmitOnError`, it can attempt the
+dependent and report TS6305 for the missing declaration. The documented
+skip-on-error behavior is selected by `--stopBuildOnErrors`, so the existing
+AC-K12.1.5 acceptance text is clarified to name that flag rather than
+claiming a false default. Its three frozen two-to-five-project fixtures cover
+a failed chain, a failed/independent parallel pair and a branching graph.
+The pinned matrix records ordered build/blocked/skip events,
+the exact upstream reason ("has errors" versus "was not built"), and exit
+code 1 when nothing else emits versus 2 when an independent project emits.
+
+BlueTSC's build scheduler now accepts `--stopBuildOnErrors`, marks a failed
+project separately from one blocked by it, and traverses the existing
+topological order so unrelated projects still build. It reports both the
+blocked-project status and skip notice in the same order and with the same
+reason as the pinned compiler. The public replay confirms failed and skipped
+projects emit no declarations, successful independent branches do, and no
+TS6305 is spuriously reported from a skipped dependent. The ordinary build
+mode's broader TypeScript error-continuation semantics are not claimed by
+this leaf and remain part of G-M2. The explicit three-fixture pinned recorder
+can refresh `build-error-matrix.tsv` with
+`BLUEICE_WRITE_PROJECT_BUILD_ERRORS_MATRIX=1`.
+
+The focused pinned and public tests pass 2/2, workspace rustfmt and
+warnings-denied two-crate all-target Clippy pass, and the complete K.0
+two-crate test gate exits 0 with pinned TypeScript 5.9.3, Acorn 8.15.0,
+and Node 24.21.0. Every ordinary and ignored oracle runs, including the
+previous project build-order, freshness and referenced-declaration suites;
+Cargo incremental compilation and dev/test debug symbols were disabled to
+bound regenerated artifacts. The reference-escape gate remains K.12.1.6.
+
+### K.12.1.6 Reference owner gate (2026-10-15)
+
+The two-row multi-project fixture distinguishes an ordinary in-root
+reference from `owner/dep` symlinked to a sibling directory outside the
+canonical owner root. Pinned TypeScript 5.9.3 `--build --verbose` records
+the same dependency-before-root order for both; its symlink row follows
+the link and builds the external project. This is an intentional divergence:
+BlueTSC's J.4.3 owner-only policy checks the reference path's canonical
+ancestor before loading the referenced configuration, so the linked row
+fails with an explicit `resolves outside project root` diagnostic under
+1 KiB. The external marker remains unchanged and neither the external
+project nor the owner publishes outputs. The in-root control builds both
+projects in pinned order, publishes their declarations and runs the root
+export under Node. The ignored recorder can refresh the matrix with
+`BLUEICE_WRITE_PROJECT_OWNER_GATE_MATRIX=1`.
+
+The existing configuration reader already enforced this boundary; no
+production Rust change was needed. All three focused tests pass, as do
+workspace rustfmt, warnings-denied two-crate all-target Clippy and the
+complete K.0 two-crate test gate with pinned TypeScript 5.9.3, Acorn 8.15.0
+and Node 24.21.0, including every ignored oracle. Cargo incremental
+compilation and dev/test debug symbols were disabled to bound artifacts.
+AC-K12.1.1 through AC-K12.1.6 are now checked; default `--build` error
+continuation and K.12.2 incremental/watch behavior remain named gaps.
+
+### K.12.2.1 Cache key (2026-10-15)
+
+The six-row two-project pinned TypeScript 5.9.3 `--build --verbose` matrix
+records cold and changed builds for three independent edits: the root
+source bytes, an effective compiler `target` option, and the root reference
+graph/configuration (switching from `dep_a` to `dep_b`). BlueTSC matches
+the ordered rebuilt projects in all six rows. The public replay checks
+emitted declarations and Node execution after each edit. Its three named
+acceptance tests verify that each changed input misses the owner-local
+build state. A direct build-fingerprint unit test restores a source file's
+original mtime after changing its contents and still observes a different
+fingerprint, separating the source-byte hash from timestamp invalidation.
+The ignored recorder can refresh the matrix with
+`BLUEICE_WRITE_PROJECT_CACHE_KEY_MATRIX=1`.
+
+The existing version-two state fingerprint already combines resolved
+configuration bytes/identities, selected source identities and SHA-256
+content labels, so this leaf needs test evidence rather than a new cache
+format. The focused four integration tests and direct unit test pass;
+workspace rustfmt, warnings-denied two-crate all-target Clippy, and the
+complete K.0 two-crate test gate pass with pinned TypeScript 5.9.3, Acorn
+8.15.0, and Node 24.21.0, including every ordinary and ignored oracle.
+Cargo incremental compilation and dev/test debug symbols were disabled to
+bound regenerated artifacts. Manifest, nearer-package, symlink and path/type
+invalidation remain AC-K12.2.2 rather than being implied by this claim.
+
+### K.12.2.2 Observed-input invalidation (2026-10-15)
+
+The committed five-case, two-project matrix records pinned TypeScript 5.9.3
+`--build --verbose` order for a changed root package manifest, creation of a
+nearer package manifest, repointing an in-root manifest symlink between
+identical-byte targets, successive `paths` and `types` configuration changes,
+and creation of an unrelated file. Pinned TypeScript rebuilds the root after
+each configuration edit and skips the other edits. Its skipped package-scope
+edits are not safe to copy: a separate pinned control confirms that `--force`
+changes the emitted module format after the root or nearer manifest edit.
+BlueTSC deliberately rebuilds the root for those package-scope edits, while
+leaving the dependency untouched; the symlink case verifies canonical target
+identity even when bytes match. It agrees with the pinned ordered rebuilds
+for both configuration edits and the unrelated-file no-op. The ignored
+recorder can refresh `build-invalidation-matrix.tsv` with
+`BLUEICE_WRITE_BUILD_INVALIDATION_MATRIX=1`. The symlink replay is Unix-only;
+the frozen matrix still records the pinned Unix observation on Windows.
+
+For Node16/NodeNext projects, the owner-local build fingerprint now includes
+every selected source's ancestor `package.json` candidate up to the canonical
+owner root: absent/present state, canonical target identity and a bounded
+content hash. Reads remain behind the existing owner authorization gate.
+`paths` and `types` changes already enter the configuration fingerprint, and
+an unrelated file is not part of either observation set. The four named
+invalidation tests and unrelated-file control pass, as do both pinned-oracle
+tests, the matrix-inventory test, rustfmt and warnings-denied two-crate
+all-target Clippy. Imported package/declaration inputs beyond these measured
+scope candidates remain the broader G-M2 gap; this leaf does not claim to
+persist the package resolver's full observation log.
+
+The complete K.0 two-crate test gate exits 0 with pinned TypeScript 5.9.3,
+Acorn 8.15.0 and Node 24.21.0, including all ordinary and ignored oracles.
+Cargo incremental compilation and dev/test debug symbols were disabled to
+bound regenerated artifacts.
+
+### K.12.2.3 Incremental/clean equivalence (2026-10-15)
+
+A fixed-seed xorshift sequence applies 24 edits across a three-project
+reference chain. The sequence covers every project and three edit classes:
+exported value changes, comment-only source changes and toggled effective
+`target` options. At each step the incremental build and a newly materialized
+clean build emit byte-identical JavaScript and declaration files for all three
+projects. The same fixture runs through pinned TypeScript 5.9.3 and BlueTSC;
+their committed 25-row `--build --verbose` matrix (cold build plus 24 edits)
+has identical ordered rebuilt-project lists. The ignored pinned replay can
+refresh `build-equivalence-matrix.tsv` with
+`BLUEICE_WRITE_PROJECT_EQUIVALENCE_MATRIX=1`.
+
+The three focused tests pass, including the pinned oracle; no production
+compiler change was needed for this measured sequence. This is deterministic
+randomized coverage, not an assertion that every possible edit or imported
+package observation is already tracked; broader inputs remain G-M2.
+
+Workspace rustfmt and warnings-denied two-crate all-target Clippy pass. The
+complete K.0 two-crate test gate exits 0 with pinned TypeScript 5.9.3, Acorn
+8.15.0 and Node 24.21.0, including all ordinary and ignored oracles. Cargo
+incremental compilation and dev/test debug symbols were disabled to bound
+regenerated artifacts.
+
+### K.12.2.4 Corrupt build state (2026-10-15)
+
+The committed two-project fixture runs cold, no-op, corrupted-state repair
+and second no-op for both a truncated file and a foreign-version file. Its
+eight pinned TypeScript 5.9.3 `--build --verbose` rows match BlueTSC's
+ordered rebuilt projects. Before each repair the root JavaScript is poisoned
+to an incorrect value; after repair all JavaScript and declarations are
+byte-identical to a clean build. BlueTSC emits a bounded diagnostic without
+echoing foreign file content, atomically replaces the state, and skips the
+following no-op. A separate test corrupts the dependency's state and verifies
+that it and its dependent rebuild conservatively, then reuse the repaired
+state. The ignored recorder can refresh `build-corrupt-state-matrix.tsv` with
+`BLUEICE_WRITE_PROJECT_CORRUPT_STATE_MATRIX=1`.
+
+BlueTSC now owns `tsconfig.bluetsc.tsbuildinfo`, distinct from TypeScript's
+`tsconfig.tsbuildinfo`. This avoids an observed interoperability defect: when
+BlueTSC temporarily used TypeScript's default name, pinned `tsc` incorrectly
+skipped the project after reading BlueTSC's state. The version-three BlueTSC
+state has an exact producer marker, rejects malformed, oversized or foreign
+content before reuse and still refuses a symlinked state path before read.
+An actual pinned TypeScript 5.9.3 build-info file copied into BlueTSC's state
+path is diagnosed and rebuilt; conversely pinned TypeScript builds normally
+when a BlueTSC state exists alongside its own path. Older BlueTSC JSON state
+files are ignored and receive one safe rebuild under the new name. Pinned
+TypeScript itself crashes on a parseable same-version JSON object missing
+`fileInfos`; the shared matrix therefore uses an older-version foreign file
+that TypeScript handles, while BlueTSC's real-foreign test proves its stricter
+fallback independently.
+
+All seven focused corrupt-state tests pass, as do workspace rustfmt and
+warnings-denied two-crate all-target Clippy. The complete K.0 two-crate test
+gate exits 0 with pinned TypeScript 5.9.3, Acorn 8.15.0 and Node 24.21.0,
+including every ordinary and ignored oracle. Cargo incremental compilation
+and dev/test debug symbols were disabled to bound build artifacts.
+
+### K.12.2.5 Watch (2026-10-16)
+
+The committed two-project fixture records five ordered `--build --verbose`
+rows against pinned TypeScript 5.9.3: cold, source edit, source add, a
+three-write burst, and source delete. BlueTSC rebuilds the dependency and
+root in each row. Pinned TypeScript rebuilds only the dependency on delete:
+the removed declaration is not imported by the root. BlueTSC's extra root
+rebuild is conservative and produces the same root output; this is an
+explicit rebuild-order difference, not an equivalence claim. The ignored
+recorder can refresh `build-watch-matrix.tsv` with
+`BLUEICE_WRITE_PROJECT_WATCH_MATRIX=1`.
+
+`bluetsc --build tsconfig.json --watch` performs the initial build and then
+polls the canonical project owner tree every 50 ms. It coalesces changes
+until 180 ms of quiet, rescans after each build to avoid reacting to its own
+emission, and accepts `q` on standard input to stop with a success status.
+The scan stays inside the owner tree, never follows directory symlinks,
+skips `.git`, `target`, and build-state files, and caps directory depth,
+entry count, and bytes read. Source-byte hashes detect edits even when
+timestamps are unchanged. A process-level test bounds each cycle to 10 s,
+shutdown to 5 s, and uses no sleep over 1.1 s. It observes emitted value
+changes, added and deleted JavaScript/declaration outputs, one build for
+the burst, no extra feedback cycle, and successful shutdown.
+
+Deleting a selected source removes only its stale, recorded outputs. The
+version-four BlueTSC build state stores hashes of emitted outputs; cleanup
+requires owner-local regular files with generated-output extensions and a
+matching recorded hash, and never removes a currently selected source.
+An independently modified old output is preserved. Version-three state
+lacks output hashes, so it is rejected and rebuilt once before safe cleanup
+can resume. The seven focused watch tests, seven corrupt-state tests and
+eleven referenced-declaration tests pass, as do workspace rustfmt and
+warnings-denied two-crate all-target Clippy.
+
+The complete K.0 gate also needs the sibling BlueJS regex worker when the
+Cargo cache is clean. Build it with
+`cargo build -p blueice-bluejs --bin bluejs-regexp-worker` and set
+`BLUEJS_REGEXP_WORKER` to the resulting `target/debug/bluejs-regexp-worker`
+before the two-crate test command. A cache cleanup exposed this pre-existing
+test-harness dependency: without the worker, two parser syntax-profile tests
+fail with a missing executable; after rebuilding it, all five tests in that
+suite pass. With this prerequisite explicit, the complete K.0 two-crate
+test gate exits 0, including every ordinary and ignored oracle. Cargo
+incremental compilation and dev/test debug symbols were disabled to bound
+regenerated artifacts.
+
+### K.13.1.1 Windows oracle path and command handling (2026-10-16)
+
+The main pinned TypeScript oracle selects the `.cmd` shim for an
+extensionless `tsc` program on Windows while leaving explicit executable
+names and non-Windows paths unchanged. Its diagnostic-location parser
+normalizes drive, UNC and verbatim (`\\?\`) file paths while parsing the
+source line and validating the column; malformed or fileless diagnostics do
+not invent a location. The path handling lives in a small test-support module
+than extending the already large oracle fixture file.
+
+Five unignored unit tests cover command selection and all three Windows
+path families on every OS. They pass on this macOS host and the pb60g Linux
+host. The exact support module also compiles and passes all six tests on
+the pb60g Windows VM, including a Windows-only test that launches a real
+temporary `.cmd` shim from a directory with spaces and removes it. The
+82 pinned TypeScript oracle tests pass on macOS; together with the five
+path tests, the complete `typescript_oracle` executable passes 87/87.
+`cargo fmt --all -- --check`, warnings-denied two-crate all-target Clippy,
+and the complete K.0 two-crate suite including ignored oracles all exit 0.
+The refusal inventory script was rerun and section 4 remains identical.
+This is path/launch evidence, not a claim that the full TypeScript oracle
+matrix has run on Windows; symlink skip/report policy and hosted Windows
+legs remain K.13.1.2 and K.13.1.3.
+
+### K.13.1.2 Windows symlink test visibility (2026-10-16)
+
+The existing Unix-gated symlink fixtures are not silently counted as Windows
+passes. A source-derived CI report names all 24 test functions omitted by
+`#[cfg(unix)]` plus the repointed-symlink pinned oracle row filtered by
+`cfg!(unix)`. Each of the 25 entries prints `SKIPPED`, its source and the
+specific compile-time exclusion reason. The CI steps are wired to print
+the report in the Windows job log and append it to `GITHUB_STEP_SUMMARY`.
+The build/test matrix invokes the report after its
+workspace suite, even if that suite fails; the future Windows
+`typescript-oracle` legs invoke the same report after their differential
+suite. The report's three Node tests verify attribute-order discovery,
+the complete named inventory and exact log/summary output.
+
+A direct symlink-creation probe on the pb60g Windows VM succeeds. This
+checkpoint makes the current skip behavior auditable; it does not claim
+those Unix-specific fixtures have been ported or that Windows symlink
+policy is equivalent. That remains an explicit G-M3 limitation.
+
+The refusal inventory script was rerun without a section 4 change.
+`cargo fmt --all -- --check`, warnings-denied two-crate all-target Clippy,
+and the complete two-crate test suite with all ignored oracles exit 0.
+
+### K.13.1.3 Windows oracle matrix (2026-10-16)
+
+The `typescript-oracle` CI matrix now includes Windows Server 2025 x86_64
+and Windows 11 arm64 alongside the existing Linux and macOS legs. The old
+Windows-exclusion comment is removed. Each leg installs TypeScript 5.9.3 and
+Acorn 8.15.0 into a runner-local directory, exports the explicit npm shim
+paths, and resolves the package libraries and TypeScript CLI through those
+shims. Diagnostic recorders invoke the pinned CLI through Node and normalize
+Windows line endings and paths before comparing checked-in observations.
+
+The isolated pb60g Windows x86_64 VM passed the three new Node command and
+package-resolution tests, both affected diagnostic recorders (22 presentation
+cases and 867 project-position cases), and all 82 ignored TypeScript oracle
+tests using the actual pinned `tsc.cmd` and `acorn.cmd`. The macOS host passed
+the three Node tests, both recorders, the complete two-crate K.0 suite with
+ignored oracles (`typescript_oracle`: 87/87), rustfmt, and warnings-denied
+two-crate all-target Clippy. The isolated VM test copy was removed afterward.
+
+This completes AC-K13.1.3 under its revised acceptance rule: the Windows
+x86_64 VM's 82 pinned oracle tests and the complete local two-crate K.0 suite
+are the required execution evidence. The workflow's Windows arm64 leg is
+configured, but arm64 success is not inferred from the x86_64 VM result.
+GitHub-hosted confirmation of every matrix leg, its runtime margin, and the
+run id/commit hash remain K.13.2.
+
+### K.13.2 Hosted CI confirmation (2026-10-16)
+
+The main CI and standalone Oracle Windows workflows split the pinned oracles
+into the core, checker, project, GE2, three GE5, remaining integration, and
+unit jobs using the same script.
+The superseded Windows x86_64 run `49189455669` recorded 270 minutes of
+completed integration tests in the old `other` job before cancellation.
+The shard coverage test compares the complete set of integration targets
+against the original four-job plan. The unit job runs ignored tests
+in library, binary, example, and documentation targets. Both Windows
+architectures run every job, and the CI gate depends on the entire matrix.
+
+The first hosted four-leg run (`38841650342`, commit `1378938df`) passed the
+macOS and Ubuntu `typescript-oracle` legs but failed both Windows legs. Its
+Windows x86_64 build/test/lint job also failed at the unused Unix-only
+`Snapshot::row` method in `project_reference_owner_gate.rs` under
+`-D warnings`. The method is now Unix-gated. The Windows oracle differences
+were rooted in drive/verbatim path rendering, `tsc.cmd` package resolution,
+line endings and source-map URLs; the recorder and test normalizers now
+preserve the meaningful diagnostic and output comparisons across platforms.
+
+An isolated source snapshot on the pb60g Windows x86_64 VM, using Node
+24.21.0, TypeScript 5.9.3, Acorn 8.15.0 and Rust 1.95 MSVC, passed all
+82 ignored `typescript_oracle` tests (82/82 in 603 seconds), the ten Node
+oracle-support tests (10/10), all eight `cli_surface` tests including the
+pinned comparisons (8/8), both `output_options` pinned tests, the JSON
+default-binding pinned test, and warnings-denied all-target Clippy for the
+BlueTS and direct bridge crates. The VM snapshot was checked for and cleared
+of macOS tar AppleDouble `._*` transfer artifacts before these acceptance
+runs; those artifacts are absent from Git and from a hosted checkout.
+
+The macOS host passed `cargo test --workspace --quiet`,
+`cargo build --workspace --all-targets`, full ignored pinned TypeScript
+oracles for both BlueTS crates (`typescript_oracle`: 82/82), workspace
+warnings-denied all-target Clippy, rustfmt and the Node oracle-support tests.
+This is preflight evidence only: K.13.2 remains unchecked until the corrected
+commit passes all four hosted `typescript-oracle` legs, the slowest leg stays
+within 180 minutes, and that run's id and commit hash are recorded here.
+
+The second hosted run (`38859222656`, commit
+`9ad77ea3f0923f7e6c4e7670e08dc4c66b5458b1`) passed every build/test/lint
+platform and the macOS and Ubuntu oracle legs. Both Windows oracle legs
+failed only the complete `diagnostics_matrix` recorder; the dependent CI gate
+failed with them (28 of 31 jobs succeeded). The coverage job passed at 94.51%
+workspace lines (218,725 lines, 12,008 missed) and 99.23% independent BlueJS
+lines (82,528 lines, 633 missed). The diagnostic recorder's source spans are
+raw UTF-16 offsets, so normalizing the recorded JSON's line endings does not
+normalize the compiler's input coordinates. The LF VM snapshot matched the
+checked-in reference byte for byte. Converting 4,065 unpinned fixture files
+to CRLF in that isolated Windows VM reproduced the hosted error after all
+3,182 programs: 1,323 cases differed, containing exactly 2,959 changed `start`
+fields and no other differences. For example, the first TS2322 stayed on
+line 5 but moved from offset 271 to 275.
+
+The full `typescript_oracle` and `strictness` fixture trees now have
+`text eol=lf` attributes. A Git checkout control with `core.autocrlf=true`
+and the old attributes produced five CRLF endings in the example source;
+the new attributes preserved all 4,943 tracked input files byte for byte.
+The isolated VM inputs were restored and byte-checked against their saved
+originals. The complete `diagnostics_matrix` suite then passed 4/4, including
+the pinned 3,182-program recorder, in 1,136.51 seconds. All 82 ignored
+`typescript_oracle` tests passed again in 500.29 seconds. This validates the
+Windows checkout repair under the existing K.13.1.3 acceptance rule.
+The complete macOS K.0 two-crate suite passed, including every ignored
+oracle, as did rustfmt and warnings-denied all-target Clippy. The generated
+refusal inventory still matches the recorded 213 sites without a change.
+The repaired checkout was then pushed for the four-leg hosted confirmation.
+
+The corrected confirmation is
+[CI run 38877729768](https://github.com/ephoton0210/blueice/actions/runs/38877729768)
+at `d4b13ff5e4b54360096e6affb4e703c22a62a740`. Completed-job durations include
+setup and post-job steps.
+
+| Oracle leg | Result | Elapsed time |
+| --- | --- | ---: |
+| `macos-15` | success | 58m 28s |
+| `ubuntu-24.04` | success | 59m 09s |
+| `windows-2025` | success | 98m 04s |
+| `windows-11-arm` | success | 93m 29s |
+
+The completed macOS and Ubuntu logs each contain 100 suite targets with
+244 selected ignored Rust tests and zero failures. Program/configuration
+case counts are accounted separately under K.14. Windows x86_64 and arm64
+each pass 243 selected ignored Rust tests across 99 targets and print all
+25 named Windows exclusions. The Unix-only pinned test in
+`project_reference_owner_gate` accounts for the one-target/test difference.
+
+All four oracle jobs succeeded on the recorded commit. The slowest leg is
+Windows x86_64 at 5,884 seconds (98m 04s), within the 180-minute acceptance
+limit. Its explicit 240-minute timeout retains 8,516 seconds (141m 56s), or
+59.14%, exceeding the required 25% unused margin. This completes K.13.2;
+final-source workspace/platform/coverage confirmation remains K.14.3.
+
+### K.13.4 Per-file coverage evidence (2026-10-16)
+
+A fresh complete ordinary-test coverage run of both BlueTS crates, using
+Rust 1.95.0, cargo-llvm-cov 0.9.1 and the matching LLVM 22.1.2 tools, reports
+the following separate production-file line measurements. No coverage
+exclusion or diagnostic allowance was added. JSX unit tests live in
+`bluets-bluejs/tests/fixtures/jsx_context.rs`, outside the measured production
+file; its 195-line denominator contains no inline test bodies.
+
+| File | Covered / executable lines | Line coverage |
+| --- | ---: | ---: |
+| `backend/bluets/src/emitter/decorators.rs` | 745 / 821 | 90.74% |
+| `backend/bluets/src/emitter/legacy_decorators.rs` | 460 / 492 | 93.50% |
+| `backend/bluets/src/emitter/jsx.rs` | 533 / 571 | 93.35% |
+| `backend/bluets/src/package_resolution.rs` | 756 / 831 | 90.97% |
+| `backend/bluets-bluejs/src/jsx_direct.rs` | 182 / 195 | 93.33% |
+
+The dedicated test-review pass added observable checks for an uninitialized
+decorated field's `void 0` initializer call, index-declaration fallback for
+boolean/integer/float `types` fields, entity-decoded JSX attributes and quoted
+property names, classic/automatic runtime pragma priority, multiline child
+whitespace, and separate nested attribute/child expression groups. Public
+compilation also proves that an inner JSX factory executes correctly and
+restores the caller's previous mode/factory/fragment context. Internal
+synthetic-token integrity tests assert precise missing/truncated-group errors
+at the original element span; the public parser cannot produce those corrupt
+internal groups. The checks assert emitted output, resolved paths, runtime
+values, diagnostics or source spans rather than merely invoking a branch.
+
+The complete ordinary and ignored K.0 suites pass on macOS. A final
+`cargo test --workspace --quiet` also exits 0 with the added tests in place.
+The final exact test files were copied to the isolated Windows x86_64 VM and
+verified by SHA-256. Rust 1.95 MSVC passes the JSX context tests (3/3), public JSX suite
+including its pinned TypeScript/Node oracle (10/10), decorators (17/17), and
+Windows-applicable package-resolution tests (3/3).
+
+The [coverage setup instructions](../testing/TEST_PLAN.md#coverage-policy)
+select rustup's Rust and explicitly set both `LLVM_COV` and `LLVM_PROFDATA`,
+avoiding accidental Homebrew tool selection. Their library-only smoke
+command was verified in a clean checkout of
+`9ad77ea3f0923f7e6c4e7670e08dc4c66b5458b1`: 252/252 tests pass and Git status
+is empty before and after the run. This is setup evidence; the five numbers
+above come from the complete final-test worktree, not the smoke subset.
+
+For the full two-crate measurement, first build `bluejs-regexp-worker` and
+export `BLUEJS_REGEXP_WORKER` as described under K.12.2.5. With the documented
+LLVM environment selected, run:
+
+```sh
+CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0 \
+  rustup run 1.95.0 cargo llvm-cov -p blueice-bluets -p blueice-bluets-bluejs \
+  --locked --json --summary-only --output-path target/bluets-per-file-coverage.json
+```
+
+The five per-file records each meet the 90% floor. The behavior review,
+Windows acceptance, complete local gates and clean-checkout tool verification
+complete K.13.4 after the K.13.2 hosted confirmation.
+
+### AC-K14.1 Source-derived suite inventory (2026-10-16)
+
+The regenerated suite inventory measures the single committed source tree
+`26a3941b2625ab924db9de824a83b49ac8085172`, after K.13.4. It contains 100
+Cargo integration suites and 244 ignored Rust test functions, including the
+three source-map tests in external modules. The versioned corpus contains
+3,392 top-level fixture directories. The shared diagnostic record contains
+3,182 unique programs, 221 templates, 1,855 accepted and 1,327 rejected
+programs. These are different, overlapping units, not numbers to sum into
+a pass-rate denominator. Program/configuration agreement rates remain
+AC-K14.2 work; this checkpoint does not relabel Rust functions as cases.
+
+The generator replaces the stale section-1 table (which omitted 45 suites)
+and its historical measurements. `COMPATIBILITY_SUITES.json` records the
+full function names, source revision, and each harness's literal include and
+module closure with Git blob ids. Its source-graph SHA-256 is
+`db2181d2f945df56e5d52729e93cc7dd9ced4f77626f0932460f035c6b67204d`.
+All counts come from the frozen Git tree, not a mixture of the index and
+working-tree files. Independent Cargo metadata confirms every target name.
+
+```sh
+cargo run -p blueice-bluets --example compatibility_inventory -- \
+  --write 26a3941b2625ab924db9de824a83b49ac8085172
+cargo run -p blueice-bluets --example compatibility_inventory -- --check
+cargo test -p blueice-bluets --test compatibility_inventory
+```
+
+The implementation is split into a Git snapshot reader, Rust syntax facts,
+inventory renderer, and thin example CLI. The syntax parser distinguishes
+real attributes from raw-string text, visits nested macro includes, and
+resolves external modules. Missing inputs, repository escapes and corrupt
+Git batch output are errors, not reasons to silently reduce a count.
+`--check` compares the complete relevant HEAD blob graph to the recorded
+graph, so a shallow CI checkout need not contain the measured parent
+commit. The ordinary integration test runs this check in workspace CI;
+the inventory's own tooling is not counted as a compiler oracle.
+
+Windows x86_64 VM acceptance uses Rust 1.95.0 MSVC and the pinned
+TypeScript 5.9.3 executable. Its 82 ignored core oracles pass in 499.39
+seconds. All seven final inventory tests pass, including raw-string/macro
+distinction, Unicode Git paths, nested modules, immutable source snapshots,
+missing/escaping inputs, corrupt batch responses and marker consistency.
+Native regeneration at the original source commit and `--check` both pass,
+as does warnings-denied Clippy for the example and integration test.
+The Windows-generated `COMPATIBILITY_SUITES.json` SHA-256 is
+`9c54e8ebbaaf8b5fe546ad27c34f1aaea835ccd47a9a95488a34ff383e29a390`.
+
+The first VM inventory check deliberately failed when its temporary Git
+index accidentally included four retained `.k134bak` files. The mismatch
+was localized to those four backup paths; their physical files were
+retained, the temporary index was corrected, and the original source
+commit/tree metadata was imported. All 12,535 relevant blob/path pairs
+then matched the local commit. No expected count or assertion was relaxed.
+The reader now uses NUL-delimited `git ls-tree -z`, so Unicode names are
+actual paths rather than Git's configurable display-quoted strings.
+Windows logs are `k141-typescript-82-final.log`,
+`k141-{regenerate,inventory,generator-check,tooling-clippy}-accepted.log`
+under the existing isolated `bluets-k132-20261016-166bzf` validation root.
+
+The final macOS regeneration is byte-identical to the Windows JSON above;
+all eight final tooling, fixture, manifest and lock inputs also match their
+Windows-validated SHA-256 values. The seven final tool tests pass on macOS,
+as do `--check`, warnings-denied **workspace/all-target** Clippy, and Rust
+1.95 rustfmt. The existing Windows exclusion-report tests pass 3/3. Running
+`tools/inventory_refusals.py` reproduces section 4 exactly: 213 sites in
+eleven areas, with no new refusal or exception.
+
+The first complete local workspace attempt stopped at the engine's 92
+socket tests with sandbox `EPERM`; those results were not counted as a
+successful gate. The same unmodified engine suite passes 490/490 in 2.30
+seconds after local TCP/Unix-socket test communication is authorized.
+The **complete** ordinary workspace suite was then rerun, with the final
+tool sources and generated artifact frozen, in the authorized environment:
+
+```sh
+BLUEJS_REGEXP_WORKER="$PWD/target/debug/bluejs-regexp-worker" \
+  cargo test --workspace --locked --offline --quiet
+```
+
+That complete rerun exits 0, including the 55 launcher/K.11 real-process
+tests. Its retained log is `/private/tmp/bluets-k141-workspace-accepted.log`.
+Local ordinary tests use Homebrew Rust 1.98.0; the native Windows tool and
+oracle validation uses pinned Rust 1.95.0 MSVC. No production source changed
+after `26a3941b2`, and no assertion, test selection or coverage policy was
+weakened. AC-K14.1 is complete; AC-K14.2–AC-K14.6 remain open.
+
+### AC-K14.2 Versioned program/configuration measurement (2026-10-16)
+
+`COMPATIBILITY_CASES.json` enumerates 12,511 suite-qualified observations
+from the same immutable compiler/oracle tree `26a3941b2625ab924db9de824a83b49ac8085172`
+as AC-K14.1. Its graph remains
+`db2181d2f945df56e5d52729e93cc7dd9ced4f77626f0932460f035c6b67204d`.
+Every observation carries a versioned source path, JSON pointer / TSV line /
+Rust scope selector, unit and comparison classification. Each of the 100
+suites lists its fixture-definition directories and prints both numerators
+and denominators in `COMPATIBILITY_INVENTORY.md`.
+
+The complete macOS arm64 measurement ran from `2026-10-16T12:34:17.270Z`
+to `2026-10-16T13:06:01.804Z`: 100/100 suites, 524/524 Rust checks, including
+all 244 selected ignored functions. `COMPATIBILITY_MEASUREMENT.json`
+records the actual binary test-name sets, exit/result counts, elapsed times
+and per-log SHA-256. All 100 log hashes were independently checked against
+the retained raw logs under `/private/tmp/bluets-k142-measurement-acb4a6dc4/`.
+The measurement file SHA-256 is
+`8d15eb2ffb2222cb2df45eeab1b9038651c4b99b719cf27b9b49c2251acf78a3`.
+Its schema-1 `pinned_tests` field means selected ignored Rust functions;
+it includes a BlueTS-only owner control and is not a count of direct `tsc`
+comparisons.
+
+Case assertions pass 12,511/12,511. This does **not** imply 100% agreement:
+direct agreement is **12,010/12,028 (99.8503%)**, retaining six open and
+twelve refused observations in the comparison denominator. The six open
+observations are three source-family checker gaps and three intentional
+build-invalidation policy differences. The twelve refusals include the
+versioned deferred class/namespace forms, diagnostic-counterpart exceptions,
+the reference owner boundary and unsupported opaque-generator lowering.
+All have explicit case-level reasons; no refusal was converted into an
+agreement merely because its expected assertion passed.
+
+The other 483 observations are separated from direct agreement: 480 core
+no-emit native-only controls, two native stale-output/force controls, and
+one BlueTS-only strict-runtime owner/relocation control. Program inputs can
+overlap between suites or between a primary row and an explicit supplemental
+runtime/declaration probe. These are **suite-qualified observations**, not
+globally unique programs or a percentage of the TypeScript language.
+Agreement is restricted to each named suite's asserted properties, such as
+diagnostics, execution, declarations or source-map metadata; it does not
+claim universal output-byte or diagnostic-text equality.
+Broader unmeasured section-3 gaps are not silently closed by this finite
+case percentage.
+Repeated assertions/compiles and the native/BlueTS output-directory sides
+do not add cases. Explicit configuration axes do: source-map publication
+has 11 rows × four settings, and token mapping has 11 rows × two inline-source
+settings. Fixture-directory counts describe versioned definitions, including
+record files; they are not another program-count denominator.
+
+The case adapters are split into structured sources, inline programs,
+supplemental probes, a registry and an evidence-bound report. Publication
+rejects missing/duplicate suites or cases, changed ignored-function sets,
+foreign source graphs/revisions, incomplete/failed/filtered runs and
+unexplained non-agreements. A Windows run with explicit Unix exclusions
+cannot become the full Unix case denominator. Native Windows regeneration
+can check the same source/measurement artifact; that does not claim that
+all 12,511 observations executed on Windows.
+
+```sh
+BLUEICE_BLUETSC_ORACLE=/path/to/typescript-5.9.3/tsc \
+BLUEICE_ACORN_ORACLE=/path/to/acorn-8.15.0/acorn \
+BLUEJS_REGEXP_WORKER="$PWD/target/debug/bluejs-regexp-worker" \
+  node development/browser_core/phase-18-bluets/tools/measure_compatibility_cases.cjs \
+    --output-dir /path/to/empty-measurement-directory
+cargo run -p blueice-bluets --example compatibility_inventory -- \
+  --write-cases 26a3941b2625ab924db9de824a83b49ac8085172 \
+  /path/to/empty-measurement-directory/measurement.json
+cargo run -p blueice-bluets --example compatibility_inventory -- --check-cases
+cargo test -p blueice-bluets --test compatibility_inventory
+```
+
+The complete measurement command is macOS/Linux-only. It rejects recording
+and filtering environment variables, verifies the 5.9.3 executable, matches
+Cargo artifacts by full source path, checks binary ignored-test names
+against the source inventory, then runs every selected binary with
+`--include-ignored`. It does not silently substitute a smaller sample.
+The ordinary Rust regression regenerates the complete case JSON, measurement
+binding and Markdown in workspace CI; the Node artifact/result parser tests
+also run on all four hosted oracle platforms.
+
+The final local complete-workspace command exits 0, including all 55
+launcher/K.11 real-process tests and all 17 inventory-tool tests. Its log is
+`/private/tmp/bluets-k142-workspace-accepted.log`. Workspace/all-target
+warnings-denied Clippy and Rust 1.95 rustfmt checking also pass. Local tests
+use Rust 1.98.0 Homebrew; native Windows tools use Rust 1.95.0 MSVC.
+The first VM core rerun is **not accepted**: a temporary validation wrapper
+used `--test-threads=1` and its 1,200-second limit interrupted the last test
+after 81/82 passed. Its failed log/record are retained. The full, unchanged
+82-test selection was repeated with normal libtest parallelism and finishes
+with **82 passed, zero failed, zero ignored, Cargo exit 0** in 541.03 seconds
+(538.55 seconds in libtest). The temporary wrapper initially misclassified
+that successful run because it expected zero filtered tests under
+`--ignored`; libtest correctly excludes the six ordinary path/shim tests.
+An independent validator compares the compiled ignored names, source
+inventory and every passed name: all three sets contain exactly the same
+82 functions. The six ordinary names are recorded separately; no oracle is
+filtered. The original wrapper result is retained alongside the accepted
+`k142-core-oracle-validation-accepted.json` evidence. No test assertion or
+expected oracle count was changed, and no third oracle rerun was needed.
+
+Native Windows acceptance also passes all 17 inventory-tool tests, five
+Node tool/report tests, warnings-denied Rust 1.95 MSVC Clippy, regeneration,
+`--check-cases` and the original suite `--check`. All thirteen final Rust,
+fixture and Node tool files have identical macOS/Windows SHA-256 values.
+The Windows-regenerated case JSON is byte-identical to macOS, SHA-256
+`fb146ef590f405d0b386f4ef88a593b95f4aa1e79329a1f58ada4207c3e0c5b4`.
+The compatibility JSON files are explicitly LF in Git attributes so a
+Windows checkout cannot alter the measurement-byte digest.
+An isolated native `core.autocrlf=true` checkout reproduces all three JSON
+hashes unchanged (`k142-lf-checkout-accepted.json`); its independent temporary
+index does not modify the validation repository's main index or HEAD.
+
+Windows logs/records live under
+`B:/BlueIce/tmp/bluets-k132-20261016-166bzf/`: `k142-{tool-tests,node-tests,tool-clippy,regenerate,case-check,suite-check}.log`,
+the final `k142-typescript-82-accepted.log`, and the independent accepted
+JSON above. The final oracle log SHA-256 is
+`6d4b0242e13f30b406fcce877312e268b62626c890a5378e55f9ef0c1c402d58`.
+The complete local workspace log SHA-256 is
+`3de79b1f5e8a44f5b53d03457ea1ff8f4156bf1b679e29c14a0933bb8d4a3da7`.
+The unchanged refusal inventory reproduces 213 sites in eleven areas.
+No production compiler/runtime or oracle input changed after the measured
+source revision. AC-K14.2 is complete; AC-K14.3–AC-K14.6 remain open.
+
+### AC-K14.3 Local and Windows VM validation (2026-10-19)
+
+On 2026-10-19 the user explicitly selected the Windows x86_64 VM's complete
+82-test pinned core oracle suite plus complete local testing as sufficient
+acceptance for AC-K14.3. This supersedes the former single-hosted-run/all-CI-
+platform requirement. The local gate includes workspace tests, every ignored
+oracle of both BlueTS crates, formatting and warnings-denied all-target
+workspace Clippy. Commands, log digests and their tested-source relationship
+must be recorded before the checkbox is closed or this checkpoint committed.
+Hosted CI and coverage observations remain supplementary; their failures are
+not relabelled as successes. The CI workflow and its own thresholds are not
+changed by this checkpoint's acceptance decision.
+
+The following hosted-run investigation records the former acceptance policy
+and dated observations. Statements below about awaiting a single green hosted
+run are historical, not the current AC-K14.3 acceptance condition.
+
+#### Historical hosted gate investigation (2026-10-16–19)
+
+The first final-source run is
+[38913027056](https://github.com/ephoton0210/blueice/actions/runs/38913027056)
+at `e7a64217918a00dcb74c82a465813cb0e8b4297f`. It is **not accepted**:
+two independent checkout issues have been identified. Container workspace
+tests fail before the inventory can inspect its source tree. The openSUSE
+Tumbleweed x86_64 job `117013355544` and RHEL UBI 10 arm64
+job `117013355352` both show eight inventory-test failures with
+`fatal: detected dubious ownership in repository at '/__w/blueice/blueice'`.
+This is a checkout/provisioning failure, not a changed case denominator or
+a reason to skip the source-graph checks. Ubuntu 24.04 x86_64 job
+`117013355373` passes its complete build/test/lint job at this source.
+All remaining jobs and the aggregate gate still require their own result.
+At the 14:55 UTC observation, seven container jobs have failed. Their saved
+job logs each contain the same eight ownership errors and no other failed
+Rust test suite: RHEL UBI 9 arm64, RHEL UBI 10 arm64, SLE BCI 15.7 on both
+architectures, openSUSE Leap 15.6 arm64 and openSUSE Tumbleweed on both
+architectures. The successful Ubuntu log explicitly confirms all 17
+inventory tests pass. This localizes the observed failures to container
+checkout trust rather than relaxing any inventory expectation.
+
+Windows 11 VS2026 arm64 job `117013355321` passes 15/17 inventory tests but
+fails the two generated-Markdown equality checks. Its checked-out
+`COMPATIBILITY_INVENTORY.md` has CRLF endings; replacing a generated section
+produces LF in that section. Both reported left/right values are identical
+after CRLF normalization, proving the mismatch is line endings rather than
+changed numbers or source inputs. The fix pins this exact generated Markdown
+file to LF in `.gitattributes`, alongside the already-pinned JSON artifacts.
+The Rust byte-exact comparisons are unchanged.
+
+Container commands run as root against a runner-owned workspace. The
+checkout action grants `safe.directory` only in its temporary HOME; later
+Cargo processes do not retain that action-local exception. The proposed
+workflow fix grants the **exact** `$GITHUB_WORKSPACE` path in the ephemeral
+container job's persistent global Git configuration, before the inventory
+tests run. The snapshot reader's ownership protection is unchanged.
+
+The new `ci_inventory_checkout.test.cjs` regression first reproduces Git's
+different-owner refusal with `GIT_TEST_ASSUME_DIFFERENT_OWNER=1`, then applies
+the exact-path trust command. The selected repository becomes readable;
+an untrusted sibling remains denied. Its global-config file is isolated in
+a unique test directory, so the test does not modify the user's Git
+settings. A third regression reads the canonical blobs of all three JSON
+artifacts and the Markdown from Git, creates an isolated repository with
+the actual attributes, and performs a real `core.autocrlf=true` checkout.
+Before the Markdown rule it reproduces the failure; with the rule all four
+artifacts remain byte-identical. Reading immutable blobs prevents an
+already-converted working copy from becoming its own false expectation.
+The workflow runs these regressions before the expensive Rust build.
+
+The final local Node suite passes 8/8, workflow YAML parses with a command
+or action for every step, and both suite/case `--check` commands still pass.
+The Windows x86_64 VM passes the same final 8/8 under Node 24.21.0, all
+17/17 Rust inventory tests, and native suite/case `--check` commands. Its
+temporary repository uses the actual original `e7a642179` commit/tree
+metadata, with the old `26a3941b2` ref retained; the four canonical artifact
+blobs match that source and the compiler/oracle graph remains unchanged.
+All four final validation inputs match macOS SHA-256: the attributes,
+workflow, regression source and generated Markdown. The regression source
+hash is `717107f2f239d0f53c4c2f2de1bc4e61ebb116952ad840784d186345d2297021`.
+Windows proof is `k143-checkout-final.json` plus
+`k143-checkout-final-proof.json`; its four step logs are
+`k143-checkout-{node-tests,rust-tests,suite-check,case-check}.log` under the
+existing isolated `bluets-k132-20261016-166bzf` validation root. No Rust,
+compiler/runtime, case-list, oracle-input, refusal policy or test comparison
+was weakened or changed.
+
+On 2026-10-19 the user explicitly authorized the narrowly scoped checkout
+repair, regression tests and this evidence record to be committed and pushed
+before AC-K14.3 completion, so the repaired workflow can start a new hosted
+run. This is an authorized CI-repair exception, not an additional checkpoint
+or acceptance of AC-K14.3. That item remains unchecked until a single
+repaired-source hosted run passes all required platforms, ignored oracles,
+format/Clippy and coverage gates.
+
+The original run completed at 2026-10-16T16:12:18Z with a failed aggregate
+gate: ten native Linux/macOS build/test/lint jobs, all four oracle jobs and
+coverage succeeded; all ten container jobs and all five Windows
+build/test/lint jobs failed. The last two Windows logs (jobs `117013355393`
+and `117013355624`) also show exactly the two Markdown checks failing with
+15/17 inventory tests passing; both equality pairs differ only by CRLF.
+Partial successes from this run do not satisfy the single-run requirement.
+
+Before the authorized repair commit on 2026-10-19, the local 8/8 Node
+regressions, YAML syntax/step validation, Rust 1.95 formatting, and native
+suite/case checks passed again (100 suites, 12,511 cases). A read-only check
+of the Windows VM's final proof reconfirmed its successful 8/8 Node and
+17/17 Rust tests plus both CLI checks. All four validated input SHA-256
+values still match the local repair, so the Windows evidence applies to
+these exact changes. No production source or compatibility data changed
+since that validation.
+
+#### Repaired-source hosted run (2026-10-19; in progress)
+
+The authorized checkout repair is commit
+`9805be9ee6c91c0cc7cc71db2d51e65bbf683c31`, pushed to
+`feature/bluets-integration`. A fresh complete workflow was dispatched as
+[run 39180823440](https://github.com/ephoton0210/blueice/actions/runs/39180823440),
+with that exact head SHA; this is not a retry of the failed `e7a642179` jobs.
+Acceptance requires all 25 build/test/lint platforms, four pinned oracle
+platforms, coverage and the aggregate gate: 31 successful jobs in this run.
+The workflow retains the 90% workspace and independent 88% BlueJS line
+floors and the existing four process-entry exclusions; no gate was relaxed.
+
+At 2026-10-19T01:41:15Z, 24 dependency jobs had succeeded and six were still
+running, with no failures. The aggregate gate had not yet been created.
+All 25 platform checkout-regression steps had passed. All ten RHEL/SUSE
+container jobs had completed successfully; their saved logs each confirm
+all 17 strict inventory tests and the three checkout regressions pass.
+Four Windows platform jobs had completed: Server 2025 x86_64, Server 2025
+VS2026 x86_64, Windows 11 arm64 and Windows 11 VS2026 arm64. Their logs also
+confirm 17/17 inventory tests and all three checkout regressions. The
+previously failing generated-Markdown equality assertions remain unchanged.
+
+The completed Ubuntu and macOS oracle logs each match all 244 selected
+ignored function names from the immutable catalog across 100 nonempty
+suite targets. Their raw log SHA-256 values are respectively
+`4e26d67bf447e06079a6c0c99533fba781de52094603508f6435c4e78f2f164a`
+and `a495c9068ed1ec475b6db7baff977bd183f3a681c530fba56399325323386c1a`.
+The remaining dependency jobs at that observation were Windows Server 2022
+x86_64, both Intel macOS platforms, both Windows oracle platforms, and
+coverage. These are progress observations, not AC-K14.3 acceptance. Its
+checkbox remains open, and this checkpoint must not be committed until
+the same complete repaired-source run has passed every required job.
+
+At 2026-10-19T01:43:56Z, coverage job `117832998670` passed its workspace
+90% line gate and started the independent BlueJS 88% line gate. The job's
+head SHA and run id match this repaired source. This intermediate result
+does not yet establish coverage-job or whole-workflow success.
+
+At 2026-10-19T01:59:17Z, all four oracle jobs had completed successfully
+on the same repaired source. Their logs were checked against the exact
+selected function-name multisets, not just their exit badges:
+
+| Oracle platform | Selected ignored tests / nonempty suite targets | Elapsed job time |
+| --- | ---: | ---: |
+| `ubuntu-24.04` | 244 / 100 | 72m 35s |
+| `macos-15` | 244 / 100 | 67m 08s |
+| `windows-2025` | 243 / 99 | 90m 56s |
+| `windows-11-arm` | 243 / 99 | 89m 20s |
+
+Both Windows logs print all 25 named symlink exclusions. The Unix-only
+`pinned_build_records_owner_gate_difference` function explains the
+one-test/one-suite difference; exclusions are not Windows passes or proof
+that the Unix-scoped 12,511 case observations all ran on Windows. The raw
+Windows x86_64 and arm64 log SHA-256 values are respectively
+`f7ee63ca03598bd97650ec033c842f1c04279930edb447dfb91a733f33612070`
+and `c21a0ab4ea73f6017251511337c8483453b6c17dd764b172b8fa8c2fc0759ca9`.
+The slowest oracle job is 5,456 seconds, below the existing 180-minute
+bound, leaving 62.11% of its 240-minute timeout unused. The five Windows
+build/test/lint jobs have also completed, with all 17 inventory tests and
+both strict generated-Markdown equality assertions verified on each.
+The remaining dependency jobs at this observation are both Intel macOS
+platforms and coverage: 27 succeeded, three still running. The aggregate
+gate and AC-K14.3 remain unaccepted; no checkpoint commit is made for this
+partial result.
+
+At 2026-10-19T02:31:19Z, the macOS 26 x86_64 job `117832999078`
+in run `39180823440` concluded failure. Its
+[GitHub failure annotation](https://github.com/ephoton0210/blueice/actions/runs/39180823440/job/117832999078)
+states: "The hosted runner lost communication with the server."
+The Test step retained `in_progress` with no conclusion; subsequent steps
+were pending, and the downloadable log blob was unavailable. No concrete
+Rust assertion failure was reported or recoverable at this observation.
+This does not establish a code defect or a successful test. The run is
+not accepted for AC-K14.3, regardless of its remaining coverage result.
+
+A fresh complete workflow was dispatched at 2026-10-19T02:34:50Z as
+[run 39190633613](https://github.com/ephoton0210/blueice/actions/runs/39190633613)
+on the same committed `9805be9ee6c91c0cc7cc71db2d51e65bbf683c31` source.
+The source, workflow, platform set and thresholds are unchanged. This is
+a full 31-job retry after an authoritative terminal runner failure, not
+a restart due to an observation timeout or a retry of only the failed
+platform. The existing coverage job was left running. No new commit was
+created, no TODO item was checked, and prior partial successes will not be
+combined with the replacement run to claim a complete hosted gate.
+
+The replacement run's openSUSE Tumbleweed x86_64 job `117862427456`
+failed at `Install SUSE prerequisites` at 2026-10-19T02:40:26Z, before
+checkout or any Rust build/test. Its log records a repository metadata
+download timeout (Curl 28), mirror 404 responses, and zypper exit 106.
+The [official Tumbleweed zypper manual](https://manpages.opensuse.org/Tumbleweed/zypper/zypper.8.en.html)
+defines 106 as `ZYPPER_EXIT_INF_REPOS_SKIPPED`, a repository refresh
+failure. The code is not ignored or reclassified as a passing prerequisite.
+Log SHA-256: `e3d07b05f43ff06007897ee3e652d2acb0d0234af917ed4e5fb99198ec53fe68`.
+
+[GitHub's supported job re-run](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs?tool=cli)
+retains the original SHA/ref; the
+[run id also remains unchanged](https://docs.github.com/en/actions/reference/workflows-and-actions/variables).
+Recovery can therefore rerun this entire failed infrastructure job and its
+dependent gate within `39190633613`, without new source or a commit. The
+acceptance condition remains all 31 configured jobs and the aggregate gate
+successful in that same run; failed attempts are retained and must be
+reported. No result from `39180823440` is imported into this acceptance.
+The first specific-job rerun request was rejected at 02:46 UTC while the
+run remained in progress, with `run_attempt` still 1. No rerun started;
+the current handle remains authoritative until its actual terminal state.
+
+The rejected run `39180823440` subsequently completed with 29 successful
+jobs and two failures (the lost macOS runner and the dependent CI gate).
+Its coverage job passed both floors: workspace 94.54% (218,725 lines,
+11,941 missed), independent BlueJS 99.23% (82,528 lines, 633 missed).
+Coverage log SHA-256:
+`9c6d2b46f2402e2c0a08fa8c5b4df3363419568272aef7660bd2b5670bc61f9e`.
+These are diagnostics of that rejected run, not acceptance evidence for
+the replacement run or a reason to check AC-K14.3.
+
+At 02:55 UTC the raw job-rerun API response confirmed HTTP 403 with
+"The workflow run containing this job is already running". The installed
+CLI 2.97.0 had hidden that response message behind its generic rejection.
+The same run remained `in_progress`, `run_attempt` 1; no rerun was created.
+Recovery therefore waits for the authoritative run's terminal state.
+
+#### AC-K14.3 Accepted local/VM evidence (2026-10-19)
+
+The user reconfirmed that Windows VM 82/82 plus complete local testing is
+sufficient. This checkpoint reuses the existing accepted native/VM executions
+after checking their source relationship; it does not impose another fresh-run
+requirement merely because documentation or checkout configuration changed.
+It makes no claim that all hosted platforms or a hosted aggregate gate passed.
+
+The Windows x86_64 VM evidence is the completed AC-K14.2 execution of
+`cargo test -p blueice-bluets --test typescript_oracle -- --ignored`, using
+Rust 1.95.0 MSVC, the pinned TypeScript 5.9.3 command and normal libtest
+parallelism. All 82 compiled ignored function names match the source inventory
+and the 82 passed names; the six ordinary path/shim tests filtered by
+`--ignored` are not missing oracles. The accepted independent proof is
+`B:/BlueIce/tmp/bluets-k132-20261016-166bzf/k142-core-oracle-validation-accepted.json`;
+the raw `k142-typescript-82-accepted.log` has SHA-256
+`6d4b0242e13f30b406fcce877312e268b62626c890a5378e55f9ef0c1c402d58`.
+The later native Windows checkout validation also passed 17/17 inventory tests,
+8/8 Node tests and both inventory checks. These are the previously verified
+executions, not new VM results from this acceptance update: the attempted
+read-only SSH retrieval on 2026-10-19 did not connect, and a subsequent SSH
+diagnostic was not executed because its automatic approval review failed.
+
+The accepted complete native macOS `cargo test --workspace` execution is
+`/private/tmp/bluets-k142-workspace-accepted.log`. Its actual raw bytes were
+re-read on 2026-10-19: all 568 result groups succeeded, 7,231 tests passed,
+zero failed, and the SHA-256 remains
+`3de79b1f5e8a44f5b53d03457ea1ff8f4156bf1b679e29c14a0933bb8d4a3da7`.
+No group or process-boundary failure is waived in that accepted execution.
+The ordinary run's ignored functions are not counted as passes.
+
+The separate complete pinned-oracle measurement was also re-audited against
+all 100 retained raw logs, every passed function-name set and every per-log
+digest: 524/524 checks, including all 244 selected ignored functions, with no
+failed, still-ignored or filtered selected tests. The 524 include ordinary
+checks and must not be added to the workspace total as disjoint tests.
+`COMPATIBILITY_MEASUREMENT.json` still has SHA-256
+`8d15eb2ffb2222cb2df45eeab1b9038651c4b99b719cf27b9b49c2251acf78a3`.
+
+Evidence applies to the current `9805be9ee6c91c0cc7cc71db2d51e65bbf683c31`
+implementation: `git diff --exit-code e7a642179 HEAD -- backend Cargo.toml
+Cargo.lock .cargo` exits 0, and the current source-graph and case-measurement
+checks both pass (100 suites, 12,511 case observations). The production
+compiler/runtime and original oracle inputs are unchanged from `26a3941b2`;
+the frozen 12,535-input graph is still
+`db2181d2f945df56e5d52729e93cc7dd9ced4f77626f0932460f035c6b67204d`.
+The K.14 inventory-tool additions were included in the accepted native run;
+only checkout configuration, regression tooling and documentation changed
+after its tested Rust/Cargo inputs. This reuse is not a claim that a stale
+test run validates changed implementation code.
+
+Fresh local validation on 2026-10-19 additionally succeeds:
+
+- `RUSTFMT=/Users/ephoton/.rustup/toolchains/1.95.0-aarch64-apple-darwin/bin/rustfmt cargo fmt --all -- --check`
+  exits 0. Final log: `/private/tmp/bluets-k143-local-fmt-final-20261019.log`
+  (empty success log, SHA-256 `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`).
+- `cargo clippy --workspace --all-targets --offline -- -D warnings` exits 0
+  under Homebrew Rust 1.98.0 with incremental/dev/test debug growth disabled.
+  Log: `/private/tmp/bluets-k143-local-clippy-20261019.log`, SHA-256
+  `7ad6070a52f055c7a75ee51ee4576501aa9d022b0a1cd7d25e332aed5216796e`.
+- The checkout, measurement and Windows-exclusion Node regression files
+  pass all 8 tests. Log: `/private/tmp/bluets-k143-local-tools-20261019.log`,
+  SHA-256 `ef6d9d59e171ab351ca638076bf6cecab2e9f8f9170e18972556a48ba3c408f1`.
+- `target/debug/examples/compatibility_inventory --check` and `--check-cases`
+  both exit 0; `git diff --check` is clean.
+
+For transparency, the additional restricted-sandbox workspace attempt on
+2026-10-19 is **not accepted as a passing run**: Cargo exits 101 with 6,993
+passed and 238 failed across the same 568 groups. Every group's selected
+test count and ignored count matches the accepted native execution. The log
+contains 233 `Operation not permitted` messages at TCP/Unix socket creation
+and child-server binding, with associated startup/socket-wait failures.
+Log: `/private/tmp/bluets-k143-local-workspace-20261019.log`, SHA-256
+`29d316b840306a6dfdc990caac76c1f93691a84deb1d88c5b7f23f5e3205eadf`.
+A native-environment rerun of all six affected crates was requested, but
+the first automatic permission review timed out and that request did not
+execute. Its one permitted retry subsequently ran in the native local
+environment and **succeeded** (Cargo exit 0): 29 result groups, 1,174 passed,
+zero failed and zero ignored, including the 55 launcher real-process tests.
+The command reruns every ordinary test of all six affected crates, not only
+selected failed functions:
+
+```sh
+cargo test -p blueice-engine -p blueice-extension-host -p blueice-ipc \
+  -p blueice-launcher -p blueice-mcp-server -p blueice-net \
+  --no-fail-fast --offline --quiet
+```
+
+It uses the same disabled incremental/dev/test debug-growth settings and
+explicit `BLUEJS_REGEXP_WORKER` as the restricted attempt. Native retry log:
+`/private/tmp/bluets-k143-local-native-recovery-20261019.log`, SHA-256
+`60304d6243137e11bd2e4c7025d47fa18d727c3f84f4c87272993c46b7b428dd`.
+No implementation, test, fixture, assertion or selection changed between
+these runs; only the test process's OS socket permissions differ. The
+restricted full-run failure remains recorded as a failure, not relabelled
+as a successful single invocation. No failing function was skipped or
+weakened. Acceptance uses the retained complete native/VM successes on
+unchanged inputs, the full-scope restricted attempt and this successful
+all-affected-crate native recovery, not partial hosted jobs. The 1,174
+recovery tests overlap the workspace total and are not additional cases.
+
+AC-K14.3 is complete under the user's local/VM acceptance decision.
+AC-K14.4 through AC-K14.6 remain open. Coverage policy and CI configuration
+remain unchanged, and full parity is still off.
+
+### AC-K14.4 Scoped row accounting (2026-10-19)
+
+The case report's schema 2 adds typed `closed` / `open` / `refused` labels,
+explicit case scope and assertion/measurement evidence pointers. Suite
+status gives open cases precedence over refusals; otherwise it is closed
+only for the finite asserted properties. An unmeasured or foreign-source
+suite listing stays open instead of acquiring an unsupported success label.
+Both generated suite tables use these same evidence-bound records.
+
+| Accounted unit | Records | Closed within stated scope | Open | Refused |
+| --- | ---: | ---: | ---: | ---: |
+| Suite records (shown in two views, not added together) | 100 | 93 | 2 | 5 |
+| Suite-qualified case observations | 12,511 | 12,493 | 6 | 12 |
+| Existing G-* feature IDs | 23 | 1 | 22 | 0 |
+| Direct runtime profile (not a `tsc` parity claim) | 1 | 0 | 1 | 0 |
+| Production refusal sites | 213 | 0 | 0 | 213 |
+
+These units overlap and are not summed. The 12,493 closed case rows include
+482 native-only reference controls and one BlueTS-only owner control;
+direct agreement remains 12,010/12,028, not 12,493/12,511. G-C2's closure
+remains limited to its measured strictness controls. Every other broad
+feature row and the unmeasured direct-profile breadth remains open.
+
+The existing refusal scanner now emits each condition with an explicit
+refused label and repository-relative source-line witness. The row accounting
+tool regenerates that entire source-derived section, checks all existing
+feature IDs and resolves each feature's measurement pointer. Its write path
+uses UTF-8/LF explicitly. Rust regressions in the ordinary workspace suite
+independently check every case/suite label, all feature rows and refusal
+source-line locations without adding a Python dependency to platform CI.
+
+Stale G-E5/G-M2/G-M3 prose now records the delivered bounded K.11 source-map,
+K.12 incremental/watch and K.13 hosted-oracle work, while retaining their
+unmeasured breadth and Windows symlink exclusions. The dangling G-L1 reference
+now points to G-T7's actual library inventory. No production compiler/runtime,
+oracle fixture, owner boundary or expected comparison changed.
+
+Removing only the new accounting metadata from schema 2 reproduces the
+previous schema-1 case data at `a4373f003` exactly, including every selector, classification,
+reason, denominator and numerator. The original complete measurement and
+suite catalog remain unchanged, as does the frozen compiler/oracle graph.
+Focused validation passes 20 Rust and four Python tests, including negative
+checks for missing/forged labels and evidence, unknown classifications,
+missing/duplicate feature IDs and unsafe assertion paths.
+
+The complete K.0 command succeeds under native macOS Rust 1.98.0 with the
+existing pinned TypeScript 5.9.3 and Acorn 8.15.0 executables:
+
+```sh
+BLUEICE_BLUETSC_ORACLE=/private/tmp/bluets-k132-local-DY315j/node_modules/typescript/bin/tsc \
+BLUEICE_ACORN_ORACLE=/private/tmp/bluets-k132-local-DY315j/node_modules/acorn/bin/acorn \
+BLUEJS_REGEXP_WORKER="$PWD/target/debug/bluejs-regexp-worker" FORCE_COLOR=0 \
+  cargo test -p blueice-bluets -p blueice-bluets-bluejs \
+    --no-fail-fast --offline -- --include-ignored
+```
+
+Incremental and dev/test debug growth are disabled. All 160 result groups
+succeed: 1,542 passed, zero failed and zero ignored. A separate name audit
+matches every one of the 244 ignored functions to its source-inventoried
+harness across all 100 oracle suites; no selected function is absent or
+duplicated. Log `/private/tmp/bluets-k144-complete-k0.log` has SHA-256
+`1413b3cac44ede08194c91a8d3074eb8133193e059f5793a9ca2b7221a93fd58`.
+
+The sequential all-target two-crate warnings-denied Clippy check and full
+workspace Rust 1.95 rustfmt check both exit 0. Clippy log:
+`/private/tmp/bluets-k144-clippy.log`, SHA-256
+`6b555dafc224fd6e9e0ef5f5b19cc71f3297097c144010906e4eef8aabf2821d`.
+The four Python regressions and all eight existing Node tool regressions
+also pass, and all three documented inventory `--check` commands exit 0.
+No changed source file approaches the 1,200-line review threshold: the expanded
+Rust integration harness is 867 lines and the new typed accounting module
+is 70 lines; the Python row checker is a separate focused module.
+
+The schema-2 case artifact SHA-256 is
+`c1fdccd9f1ea12c1399c60378a0f15bc06d1a56830cfa7696aecbf834d6752fc`.
+The suite catalog and complete measurement retain their original SHA-256
+values `9c54e8ebbaaf8b5fe546ad27c34f1aaea835ccd47a9a95488a34ff383e29a390`
+and `8d15eb2ffb2222cb2df45eeab1b9038651c4b99b719cf27b9b49c2251acf78a3`.
+The frozen compiler/oracle graph remains unchanged. AC-K14.4 is complete;
+the decision and four-document consistency checks (AC-K14.5/AC-K14.6)
+remain open, and full parity stays off.
+
+### AC-K14.5 Compatibility decision (2026-10-19)
+
+<!-- BEGIN K14 COMPATIBILITY DECISION -->
+
+**Decision: full TypeScript parity is OFF and must not be advertised.**
+The completed phase work establishes a checked, measured subset, not a
+drop-in replacement for every `tsc` language form, option or platform.
+Closing this worklist does not change that decision while required open
+gaps or non-agreeing/refused comparisons remain.
+
+The approved narrower statement is:
+
+> For pinned TypeScript 5.9.3, BlueTS/BlueTSC has 12,511 versioned,
+> suite-qualified case assertions: 12,028 direct comparison observations
+> plus 482 native-reference controls and one BlueTS-only owner control.
+> Recorded expectations pass for all 12,511 assertions. Direct agreement
+> is 12,010/12,028 (99.8503%), with six documented open differences and
+> twelve refused comparisons. This is a checked, measured subset;
+> full TypeScript parity is not claimed.
+
+Here **N = 12,511** counts versioned assertions, not unique programs or
+all directly paired compiler comparisons. Observations may overlap across
+suites and explicit configurations. Passing an assertion can confirm a
+known difference or refusal; it does not make that observation agree.
+The 12,493 scoped closed case rows include 483 reference/owner controls;
+they are not another agreement numerator or a language-wide percentage.
+
+The evidence is `COMPATIBILITY_CASES.json` schema 2 and its bound complete
+`COMPATIBILITY_MEASUREMENT.json` at source
+`26a3941b2625ab924db9de824a83b49ac8085172`, with the unchanged frozen graph
+`db2181d2f945df56e5d52729e93cc7dd9ced4f77626f0932460f035c6b67204d`.
+The 100 suites and 244 selected ignored Rust functions are harness/function
+counts, not additional program denominators. AC-K14.4 independently checks
+every case/suite status and evidence pointer; its fresh complete K.0 run
+passes all 1,542 tests, including every selected oracle.
+
+Non-agreements remain explicit in those versioned records:
+
+- Three `diagnostic_source_families` observations return no BlueTS diagnostic
+  for the recorded TypeScript tuple-index and empty/newline-throw errors.
+- Three `project_build_invalidation` observations intentionally refresh
+  owner-current manifest, nearer-package or repointed-symlink inputs where
+  the pinned default TypeScript reuse policy retains recorded stale output.
+- Twelve refused comparison observations retain their exact reasons and
+  selectors, covering the documented language/diagnostic/lowering subset
+  boundaries and the canonical reference-owner escape. Some forms appear
+  in more than one suite; these are not twelve independent language features.
+
+Beyond those finite comparisons, 22 of the 23 stable G-* feature rows remain
+open for broader unmeasured behavior. G-C2 is closed only for its compared
+strictness subset. The direct BlueJS runtime profile has a separately open
+scope and is not a `tsc` parity claim. The 213 diagnostic refusal sites in
+11 source areas are condition-specific source locations, not 213 measured
+failing programs and not another case denominator.
+
+The complete case measurement is Unix-scoped (`darwin-arm64`). The accepted
+Windows x86_64 VM 82/82 core oracle result and complete local testing satisfy
+the user's AC-K14.3 decision; they do not establish that all 12,511 Unix
+observations ran on Windows, Windows symlink parity or arm64 parity. Historical
+hosted observations keep their original source/platform scope. A green test
+or CI badge, scoped row closure or a completed TODO cannot promote this
+decision to full parity. Owner-root confinement, default-denied metadata,
+opaque-handle boundaries and runtime budgets retain their existing authority.
+
+<!-- END K14 COMPATIBILITY DECISION -->
+
+This is a documentation-only decision leaf. Review re-ran the source/case
+inventory checks and complete row-accounting check, recomputed the ratio from
+the versioned numerator/denominator, and read every one of the 18 non-agreeing
+comparison records and all G-* labels. No implementation, fixture, oracle,
+measurement, refusal rule or runtime grant changed; the completed AC-K14.4
+K.0 evidence therefore remains applicable. AC-K14.5 is complete. AC-K14.6
+still owns the four-document current-number consistency check.
+
+### AC-K14.6 Current-status consistency (2026-10-19)
+
+The unique current-status blocks in root `CLAUDE.md`, this plan, `TODO.md`
+and `COMPATIBILITY_INVENTORY.md` now state the same evidence-derived numbers
+and scope. `tools/check_compatibility_status.py --check` recomputes the
+summary from the validated schema-2 cases, source-bound suite catalog,
+SHA-256-bound complete measurement, all feature labels and the current
+production-source refusal inventory. It rejects missing/duplicate markers,
+changed numbers, foreign evidence and widened parity/platform claims.
+It is a consistency checker, not a replacement for runtime validation.
+
+The shared summary reports TypeScript 5.9.3, N = 12,511 suite-qualified
+assertions, 12,010/12,028 direct agreements (99.8503%), six open and twelve
+refused observations, and 483 separate controls. It also distinguishes
+12,493 scoped closed case rows from the agreement numerator, 100 suites
+and 244 ignored functions from case counts, 22 broader open feature rows
+from the measured observations, and 213 refusal sites in 11 source areas
+from failing programs. Full parity remains OFF. Windows VM 82/82 plus the
+complete local gate remains the accepted AC-K14.3 criterion; hosted CI
+and coverage remain supplementary.
+
+The previously missing BlueTS summary in `CLAUDE.md` is now present. Stale
+current-work/decision descriptions in TODO and the inventory are corrected.
+Earlier measurements remain dated and scoped rather than globally replacing
+old numbers in their historical evidence. The generated suite/case tables,
+versioned JSON, compiler/oracle inputs and all 23 stable feature IDs are
+unchanged. No new checklist item is introduced.
+
+Test-first validation first failed for the absent checker, then for the
+four absent status blocks. After implementation, these commands exit 0:
+
+```sh
+python3 -m unittest discover -s development/browser_core/phase-18-bluets/tools -p 'test_*.py' -v
+python3 development/browser_core/phase-18-bluets/tools/check_compatibility_status.py --check
+python3 development/browser_core/phase-18-bluets/tools/account_inventory_rows.py --check
+target/debug/examples/compatibility_inventory --check
+target/debug/examples/compatibility_inventory --check-cases
+env CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 cargo test -p blueice-bluets --test compatibility_inventory --offline
+node --test development/browser_core/phase-18-bluets/tools/*.test.cjs
+env CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 cargo clippy -p blueice-bluets -p blueice-bluets-bluejs --all-targets --offline -- -D warnings
+env RUSTFMT=/Users/ephoton/.rustup/toolchains/1.95.0-aarch64-apple-darwin/bin/rustfmt cargo fmt --all -- --check
+git diff --check
+```
+
+Results: ten Python tests (six new consistency regressions), 20 Rust
+inventory tests and 13 Node tool tests pass; no ignored or filtered Rust
+inventory tests. Negative cases cover changed numerator/denominator,
+version, parity, platform scope, markers, source binding, suite selection,
+case counts, feature labels and refusal counts; historical text outside
+the current block remains permitted. Formatting and warnings-denied
+all-target two-crate Clippy pass.
+
+This leaf changes only documentation and its isolated Python checker/tests.
+No Rust source, Cargo input, fixture, oracle, measurement, refusal policy or
+runtime authority changes. The complete AC-K14.4 K.0 runtime evidence and
+AC-K14.3's accepted complete local/Windows VM evidence remain applicable;
+they are not represented as newly executed by this documentation check.
+All existing worklist items are complete within their recorded scope.
+A final diff audit preserves all 89 existing checklist entries and changes
+only AC-K14.6 from unchecked to checked; no checkpoint is added or removed.
+AC-K14.6 is complete; a completed phase checklist does not close the broader
+required gaps or authorize a full-parity claim.
+
+## Phase L — G-C1 implementation
+
+Started from `debb6893f5c255083e12bbfb66da2edd99db6c19`, the committed and
+pushed TODO refresh. Implementation and its immutable-tree measurement are
+prepared together before committing either. Final acceptance is recorded below;
+the finite scope does not establish full diagnostics/CLI parity.
+
+### Frozen comparisons
+
+- The existing `diagnostics/source-families.json` supplies the nine G-C1
+  observations named in TODO. `gc1_source_diagnostics.rs` compares their
+  entire primary diagnostic arrays (codes, messages, positions and lengths)
+  and output verdicts, with the original strict ES2022 configuration.
+- `gc1_source_controls/cases.json` and its native-produced `reference.json`
+  define 18 positive/negative controls at strict ES2020/ESNext. They include
+  the three newly accepted forms, wrong-type uses, tuple aliases, contextual
+  names, valid/invalid catch annotations and line-terminator controls.
+  All three runtime programs compare actual Node exit/stdout/stderr with
+  native output; Acorn 8.15.0 parses the BlueTS output at ES2020.
+- `gc1_explain/cases.json` and its native-produced `reference.json` define
+  four owner-local projects: ordered explicit files, imports, path references
+  and an explicitly selected owned type library. The target/module are
+  ES2020/CommonJS, with `noEmit`, `lib: []` and owned global declarations.
+  Complete CLI stdout/stderr and exits are compared, normalizing paths and
+  line endings only. This is not the physical default TypeScript library
+  catalog, external package tracing or full CLI parity.
+
+The finite new comparison scope is 9 + 18 + 4 = 31 program/configuration
+observations, not a new language-wide agreement denominator. Separate CLI
+controls cover configuration/false overrides, owner confinement and invalidation
+of pre-fix build-state version 4; they are not additional TypeScript agreements.
+
+### Implementation and regression history
+
+Shared statement diagnostics handle throw operands and catch annotations;
+tuple reads retain TS2493 even when discarded. Array aliases are resolved for
+rest argument checking without losing generic binders. Proven compatible
+function fields and setter destructuring no longer incur their former false
+refusals. Unknown compatibility and existing resource/owner policies remain
+bounded. Contextual `type`/`asserts` aliases retain their native acceptance.
+
+`native_cli/explanations.rs` consumes only the already-authorized project graph
+and configuration provenance; it does not open files or grant resolver access.
+New responsibilities are separate modules. Changed production files remain
+below 1,000 lines; `parser.rs` (1,191) and `compiler.rs` (1,006) are unchanged.
+Build-state version 5 prevents reusing successful checks from before this fix.
+
+The new focused binaries, built by the complete-gate invocation below, pass
+**9/9** with no failures/ignored tests: five CLI tests and four source tests.
+This includes live TypeScript 5.9.3, three native/BlueTS Node executions,
+Acorn 8.15.0 and cold/warm/old-epoch cache behavior. Logs:
+`/private/tmp/bluets-gc1-focused-explain.log` and
+`/private/tmp/bluets-gc1-focused-source.log`.
+
+The initial ordinary regression run failed six integration targets; it is not
+accepted evidence. It exposed a genuine contextual-type-alias regression,
+obsolete false-refusal expectations and stale refusal source lines. Those
+issues were corrected without changing the valid-program goldens. The initial
+failed log remains `/private/tmp/bluets-gc1-ordinary.log`.
+
+The six previously failing ordinary integration binaries were rebuilt and
+replayed: **160 passed, 0 failed, 5 ignored**. Those five ignored functions
+are not credited as live oracles by this replay; the complete gate includes
+them. The existing inventory Python tests pass 10/10 and the selected Node
+inventory/selection/checkout/shard tooling tests pass 13/13.
+
+The first complete two-crate gate finished **1,550 passed, 1 failed, 0 ignored**
+and is not accepted. Its one failure was an obsolete expected build-state
+version 4 in `project_referenced_declarations`; the corrected target subsequently
+passed all 14 tests with ignored oracles included. Command:
+
+```sh
+env CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
+  BLUEICE_BLUETSC_ORACLE=/private/tmp/bluets-k132-local-DY315j/node_modules/typescript/bin/tsc \
+  BLUEICE_ACORN_ORACLE=/private/tmp/bluets-k132-local-DY315j/node_modules/acorn/bin/acorn \
+  BLUEJS_REGEXP_WORKER=/Users/ephoton/git/blueice-bluets/target/debug/bluejs-regexp-worker \
+  FORCE_COLOR=0 cargo test -p blueice-bluets -p blueice-bluets-bluejs \
+  --offline --no-fail-fast -- --include-ignored
+```
+
+Its failed log is `/private/tmp/bluets-gc1-complete-k0.log`. Rebuilt focused
+tests then passed **48/48**, with no failures or ignored tests, in
+`/private/tmp/bluets-gc1-final-focused.log`: 22 inventory/immutable-tree tests,
+three source-family tests, five CLI tests, four G-C1 source tests and 14
+referenced-declaration tests. The stronger outside-path assertion initially
+exposed a genuine loader disclosure: an OutsideRoots error appended the
+resolved external path. The CLI now keeps the authority denial without that
+physical path. The empty-related-diagnostic assertions also pass.
+
+A preliminary ordinary two-crate regression passed **1,306 tests, 0 failed,
+247 ignored** in `/private/tmp/bluets-gc1-final-ordinary.log`. This does not
+credit ignored functions as oracle passes. The source-frozen complete
+measurement then passed **533/533 Rust tests across 102/102 suites**, including
+all **247** selected ignored functions. Every suite has zero failures, ignored
+tests and filtered tests. The source, suite catalog and 55 oracle-tool hashes
+are unchanged across execution. Log: `/private/tmp/bluets-gc1-measurement-run.log`;
+per-suite logs: `/private/tmp/bluets-gc1-measurement-diV7B1/`.
+
+### Atomic source binding and measured accounting
+
+The user requires implementation and corresponding measurement to be ready
+before either is committed. Pre-commit measurement therefore supports
+`backend-tree:<40-digit Git tree id>`: freeze the staged backend subtree,
+then require the relevant index blobs and working files to match it exactly.
+The implementation/data commit must contain that same backend tree; this is not a synthetic
+source commit or a measurement attributed to the old HEAD. The measurement
+runner checks source/catalog consistency both before and after execution.
+The normal published `--check` / `--check-cases` still compare committed HEAD;
+explicit `--check-staged` / `--check-cases-staged` are pre-commit checks only.
+
+Frozen source: `backend-tree:1352de76d7b75e448a8b0186efddc2cb85bd3aab`;
+input graph SHA-256:
+`24778a4ba7a79d7f7dc42943da41974524bdf757792d67208ae9428b85662288`.
+The staged-source check passes and the finite-source audit finds 102 suites,
+247 ignored functions and no missing case provider. The completed measurement records 12,543
+suite-qualified observations: the old 12,511 are retained, plus the new
+27 source comparisons, four CLI comparisons and one separate owner control.
+An old/new case-identity audit confirms **zero removals** and unchanged source,
+selector, label and unit for all 12,511 old rows. Exactly nine old observations
+change comparison: the three documented missing diagnostics and six former
+refusals now agree. No native-reference control is silently upgraded.
+The runner also content-hashes the actual oracle
+tool scripts before/after execution instead of attributing uncommitted
+tool changes to the old HEAD.
+
+Regenerated artifacts report **12,050/12,059 direct agreements (99.9254%)**,
+three open and six refused observations, plus **482 native-reference / two
+owner controls** excluded from that ratio. The remaining three open rebuild
+policy observations and six refusals retain their original scope. Source
+refusal accounting remains 213 sites in 11 areas, not 213 failing programs.
+Both staged suite/case checks and the four-document consistency check pass.
+The broad G-C1 feature row stays open for unmeasured CLI/default-library tracing
+and diagnostic-recovery compositions; this does not invalidate the explicitly
+finite TODO acceptance. Full parity remains OFF.
+
+Measurement JSON SHA-256:
+`fa9821ca2854de013b01f672239dbb7c91810bdecd69b42c5639ab9321142717`.
+Complete oracle-run log SHA-256:
+`1a7fb420378ad8f18f4859f742ccaa8b61ecdea0eb44746942e78cf84f41fd41`.
+
+### Final scoped acceptance (2026-10-19)
+
+The ordinary two-crate replay against the regenerated data passes **1,306
+tests, 0 failures, 247 ignored**, across 162 libtest summaries. Its log is
+`/private/tmp/bluets-gc1-accepted-ordinary.log`, SHA-256
+`e004861c2aee3fa939f1fa9f2977620837310cc0c17cbe552f66933d0c5ad24a`.
+Together with the complete 102-suite cohort (including all 247 ignored
+functions), every test in both crates is covered on the frozen source. The
+533 cohort tests include 286 ordinary tests also present in the ordinary run;
+do not add overlapping runs as independent test counts.
+
+Final gates all pass:
+
+- `cargo test -p blueice-bluets -p blueice-bluets-bluejs --offline --no-fail-fast`
+  with the common no-incremental/no-debug environment and the existing regexp worker.
+- `node development/browser_core/phase-18-bluets/tools/measure_compatibility_cases.cjs
+  --output-dir /private/tmp/bluets-gc1-measurement-diV7B1 --staged-source` with
+  the pinned TypeScript/Acorn commands and `FORCE_COLOR=0`; 102/102 suites,
+  533/533 tests, zero failures/ignored/filtered, all 247 selected ignored tests.
+- Workspace rustfmt check with Rust 1.95 rustfmt; two-crate all-target Clippy
+  with `-D warnings` (log `/private/tmp/bluets-gc1-accepted-clippy.log`).
+- 22 Rust inventory/immutable-tree tests in the ordinary gate; 11 Python
+  status/accounting tests and 15 Node tooling tests. Both staged inventory
+  checks, refusal accounting, four-document consistency and `git diff --check`.
+- All 55 recorded oracle-tool hashes still match; the backend working files
+  match the frozen index. No prior failing run is credited as acceptance.
+
+The complete measurement is **darwin-arm64**, Rust 1.98.0 / TypeScript 5.9.3;
+its UTC execution interval is 09:08:43–09:41:01 on 2026-10-19. This is the
+G-C1 leaf gate, not a new full-workspace/Windows milestone run. AC-K14.3's
+Windows VM 82-core / local-workspace evidence retains its original source;
+final/milestone requirements are unchanged and hosted CI is supplementary.
+
+G-C1's frozen checklist scope is complete. Only that existing Phase L item
+is checked. Implementation, regressions and corresponding measurement data
+are ready together before one coherent commit; no implementation or measurement
+commit was made in advance. The next unchecked implementation item is G-T1.
+
+## Phase L — G-T1 implementation
+
+### Frozen matrix and baseline (2026-10-20)
+
+The finite matrix is `backend/bluets/tests/fixtures/gt1_flow/cases.json`:
+44 strict ES2020/ESNext programs, TypeScript 5.9.3, declaration output on,
+default ES2020 libraries, no explicit predicate annotation on inferred cases.
+`tools/record_gt1_flow.cjs` obtains expectations independently from the pinned
+native compiler; `reference.json` records complete primary/related UTF-16
+module diagnostics and exact accepted declarations. The public compiler
+test checks output presence as well as every diagnostic and declaration.
+
+- 22 predicate observations: named functions, concise/braced arrows and a
+  function expression; unknown/union/non-null/negated/second-parameter forms;
+  local boolean aliases and lexical shadowing. Negative inference controls
+  include reassignment, a nested writer, explicit boolean, multiple/implicit
+  returns, a one-sided conjunction, primitive truthiness and boolean identity.
+  Positive/negative call branches check both expression assignments and
+  inferred exported return types; a reassigned-parameter call must still fail.
+- 11 exceptional-flow observations: normal and handler assignment/exit joins,
+  an exceptional-entry negative control, finalizer writes, normal-only
+  continuation, return/throw overrides, return-path narrowing rejection,
+  catch shadowing, nested finalizers and a loop break through a finalizer.
+- 11 capture observations: delayed dotted reads, IIFE reads/writes, stable
+  locals, later reassignment, escaping writers, mutable dotted aliases,
+  alias-local versus other-owner writes, shadowing and a const snapshot.
+
+The first failing replay found 28 mismatches, before implementation. Three
+fixture locals were then renamed from the contextual type keyword `number`
+to `amount` so the flow matrix does not depend on unrelated declaration-name
+parsing. The row count/forms were not reduced. The cross-alias row was renamed
+to describe its actual native behavior: TypeScript retains the other binding's
+property narrowing after an alias write. Likewise, native declaration
+inference includes try return types even when finally overrides them; this
+matrix records native behavior, not a replacement control-flow language.
+Four existing accepted rows additionally record actual native Node executions.
+
+Implementation and acceptance are in progress. G-T1 remains unchecked; no
+new aggregate compatibility measurement or completed-gate claim is made here.
+
+### Current implementation and outstanding acceptance
+
+Predicate synthesis uses the existing bounded lexical flow algebra and proves
+both positive and negative implications for the same unmodified parameter.
+Boolean parameters, explicit result annotations, asynchronous/generator results,
+multiple/implicit returns and one-sided truthiness are not silently promoted.
+Const boolean aliases are followed only while their referenced bindings remain
+unmodified. Captures keep their lexical identities; delayed dotted properties
+are not copied into a closure, while proven IIFEs share the actual call state.
+
+Return inference is republished after flow construction instead of reusing
+binding-time results. It consumes retained graph returns, including opaque
+unbraced statements, and expression-local facts. Finalizers have a broad
+all-completion observation path plus a normal-only transfer copy; an abrupt
+try exit cannot become a downstream continuation just because finally returns
+normally. Transfer-only copies do not overwrite the finalizer's broad local
+facts. Graph-node expansion stays within the existing work budget. Cache state
+epoch 6 and `lexical-flow-v10` prevent reuse of pre-fix diagnostics/declarations;
+both old state epochs 4 and 5 are forced through a cold rebuild.
+
+The original 44-row matrix now matches every verdict and complete diagnostic.
+One exact declaration still differs: `finally-return-override` emits
+`"discarded" | 1`, while pinned TypeScript emits `1 | "discarded"`.
+All 34 accepted outputs pass independent pinned-TypeScript import/type-equality
+consumers, Acorn ES2020 parsing and four actual Node execution comparisons.
+The consumer has a deliberately widened-predicate mutation control which must
+fail with native TS2344; it cannot equate a boolean result with a predicate.
+The exact-output test remains strict and failing for that one observation.
+
+A global numeric-first literal sort was tested and rejected: it breaks the
+existing exact `infer-return-decl-unions` oracle (`"one" | 1`). The old string
+literal priority is restored; only broad primitive precedence is corrected.
+A separate native probe confirms that the default library's literal interning
+changes these orders: with `noLib`, the two unions print in source order;
+with ES2020 libraries, `"one"` precedes 1 and 1 precedes `"discarded"`.
+No source-specific literal table, raw-oracle rewrite or silent normalization
+has been added. At this checkpoint an explicit question asked whether this
+nonsemantic ordering could use a documented native type-equivalence exception.
+The later reviewed decision below allows only a first stage; final exact-output
+compatibility remains required and G-T1 is still unchecked.
+
+An additional bare-return control was discovered during return-inference
+review and appended transparently (`predicate-bare-return`), bringing the
+case list to 45 rather than dropping an unsupported form. Native expectations
+are recorded before fixing that control. It checks that a graph's value-return
+facts cannot erase an earlier bare return and lose `undefined`.
+
+Focused evidence so far (not complete acceptance):
+
+- `/private/tmp/bluets-gt1-flow-focused.log` exposed the consumer virtual-directory
+  issue and the rejected global union sort. Neither failing run is credited.
+- `/private/tmp/bluets-gt1-regression-order.log`: all six existing inferred-return
+  matrix tests, including their live native oracles, pass after restoring the
+  literal priority. The G-T1 exact-output mismatch remains.
+- `/private/tmp/bluets-gt1-final-focused.log`: G-C1 CLI 5/5, corrupt-state 10/10,
+  watch 10/10 and referenced-declaration 14/14 pass, including selected ignored
+  oracles. G-T1 has three passing tests (native recorder, consumer/syntax/runtime
+  plus negative mutation, and below/above graph-budget control), and its strict
+  diagnostic/declaration matrix fails only on the literal union order.
+- `/private/tmp/bluets-gt1-clippy.log`: two-crate all-target Clippy with
+  `-D warnings` passes on the then-current source. Later source changes require
+  another run. Production responsibilities are split into dedicated predicate
+  and immediate-call modules; no modified production file exceeds 1,200 lines.
+
+The first ordinary two-crate exploratory run was interrupted after subsequent
+source edits made it stale; its log is
+`/private/tmp/bluets-gt1-ordinary-initial.log`. It is not a complete gate. The
+old G-C1 aggregate artifacts have not been replaced with partial successes.
+No G-T1 implementation/data commit or push has been made.
+
+The appended bare-return case reproduces a second mismatch in
+`/private/tmp/bluets-gt1-bare-before.log`, before its fix. Return inference now
+queries whether its owning graph contains a bare return rather than resetting
+that fact while replacing value-return candidates. The replay in
+`/private/tmp/bluets-gt1-current-focused.log` confirms that this control is
+repaired. The 45-row matrix has **44 exact agreements and one exact declaration
+ordering mismatch**; all verdicts and full diagnostic arrays agree. All 35
+accepted declarations pass pinned native type-equivalence consumers, syntax
+checks and the four recorded executions, including the negative consumer
+mutation control. The graph-budget control and all four public return-inference
+regressions pass. The aggregate test run is still **failed**, not accepted,
+because its strict matrix retains the ordering difference. No complete current
+two-crate/all-oracle measurement is claimed.
+
+Final local hygiene on this WIP passes workspace rustfmt (Rust 1.95), two-crate
+all-target Clippy `-D warnings`, Node syntax checking and `git diff --check`.
+Current focused log SHA-256:
+`617ffedf8f02ca32d2c6c56df3129d1c32a56e5aee6d7fa7c8358905e9bebcb9`.
+Current Clippy log (`/private/tmp/bluets-gt1-current-clippy.log`) SHA-256:
+`a96c0a7eee3c14c1c0d032843706b4816664c1d6366f812fa1b59c951ccd8185`.
+The 45-row input/reference SHA-256 values are respectively
+`917d57d8800f5b3d49264b2b86066d543f7a6897c243408c0cd2b1a9c8763302`
+and `0b09fdc69ba1838ad5812b56c43ab85fda5be7a39dcfece0085b1807e89e6aca`.
+These identify local WIP evidence, not an immutable backend-tree complete
+measurement. No G-T1 source or measurement has been staged or committed.
+
+### Reviewed two-stage acceptance (2026-10-20)
+
+The user permits union-order/type-equivalence acceptance **as a first stage**,
+but explicitly requires `.d.ts` to become byte-for-byte compatible. This is a
+reviewed sequencing decision, not deletion or completion of the exact-output
+gap. The parent G-T1 checkbox stays open until both stages meet their gates.
+The existing 45 native inputs and raw expectations remain unchanged.
+
+**First stage — bounded type agreement.** Keep exact acceptance/rejection and
+complete primary/related diagnostics, all existing source, runtime, syntax and
+owner-budget controls. The only temporary exception is the named
+`finally-return-override` declaration. Require both:
+
+1. A bounded structural/text check proving that the difference is solely a
+   permutation of the same union members, preserving member text, grouping and
+   all surrounding declaration text. No member addition/removal/widening, alias
+   substitution or other formatting difference is accepted. Tuple, parameter,
+   overload and intersection ordering must never be normalized by this rule.
+2. Independently compiled TypeScript 5.9.3 consumers proving type equivalence,
+   with negative controls which reject a widened predicate or changed union
+   member. A successful `typeof import(...)` consumer alone does not establish
+   arbitrary declaration-file equivalence or cover pure type-only exports.
+
+Retain both raw declarations and classify the byte mismatch as **open** in
+exact-output accounting. Record stage-one type agreement separately; do not
+inflate byte-for-byte agreement or claim full parity. A first-stage checkbox
+or coherent implementation/data commit requires the complete common gates and
+source-frozen measurements; it does not check the parent G-T1 item. No such
+stage completion or commit is claimed by this documentation update.
+
+**Second stage — exact `.d.ts` compatibility, still mandatory.** Fix declaration
+ordering and remove the temporary exception. All accepted entries in the matrix
+and existing exact-declaration regressions must match the pinned native output
+under the same options. Do not replace actual output with sorted snapshots,
+change native expectations, or accept type equivalence as final evidence.
+Existing explicitly documented platform normalization remains unchanged; no new
+normalization is introduced to hide declaration differences. Include regression
+coverage for the competing literal orders already observed, so repairing
+`1 | "discarded"` cannot regress the existing `"one" | 1` output. Repeat full
+common gates and source-bound measurement before checking G-T1. Broader `.d.ts`
+compositions and the full-parity claim remain subject to their open inventory
+scopes; this finite matrix does not certify every TypeScript declaration.
+
+This turn records the approved sequence only. It does not modify the compiler,
+test comparator, native oracle bytes, generated compatibility measurements or
+existing test results, and makes no new runtime-pass claim. Both stages remain
+unchecked pending their implementation and evidence.
+
+### First-stage implementation and source-frozen replay
+
+The ordinary public-boundary matrix now checks every diagnosis/verdict exactly.
+The sole named order exception additionally requires the exact raw BlueTS/native
+pair in `gt1_flow/stage1-order.json` and a bounded lexical proof: exactly two
+distinct literal return members exchange positions, while surrounding bytes and
+the ` | ` separator are unchanged. The guard rejects member removal/addition,
+widening, substitution, duplicates, grouping, tuple/intersection replacements,
+signature/name changes, whitespace/newline/comment changes and extra exports.
+A quoted pipe remains part of its string member. The 4-KiB guard limit fails
+closed. This test helper changes no production declaration or native snapshot.
+
+The pinned consumer checks the exported value surface in both directions, with
+separate mutations proving that a widened predicate and a changed union member
+fail with native TS2344. The exact mismatch remains open in case accounting;
+the two guard/graph-budget controls remain separate from TypeScript agreement.
+No native expectation or original 45-row case identity was removed.
+
+The deliberately empty first implementation of the guard reproduces three
+failures in `/private/tmp/bluets-gt1-stage1-guard-before.log`. The implemented
+guard then passes all 28 focused tests, including selected ignored native
+oracles, in `/private/tmp/bluets-gt1-stage1-focused.log`. The six suites are
+catch flow, G-C1 CLI, G-T1, guards, inferred returns and lexical narrowing.
+Preliminary all-target two-crate Clippy passes; the full final replay remains
+required after generated data is ready.
+
+Preflight found and corrected a case-adapter assumption about calls inside
+assert macros: the union guard's actual negative-case array is now the source
+of its control evidence. This occurred before measurement began. The final
+frozen source is `backend-tree:b23a336fae6eac305f82d034cceb8a85d82bdeb4`, graph
+SHA-256 `4abe00d07c5396d163146f173bed6e3028c679ad0dc7481a3fc5a8b84d678641`.
+The exact staged-source check passes. The source audit finds 103 suites,
+249 selected ignored functions, no missing provider, and 47 G-T1 observations:
+44 direct comparisons, one open raw-order difference and two separate controls.
+These are source-audit counts, not a completed measurement or pass-rate claim.
+
+The complete source-frozen run has passed, log
+`/private/tmp/bluets-gt1-stage1-measurement-run.log` and per-suite evidence in
+`/private/tmp/bluets-gt1-stage1-measurement-pxGf3A/`: 103/103 suites and 540/540
+Rust tests, including all 249 selected ignored oracle functions, with no failed,
+ignored or filtered tests. It finished at `2026-10-20T01:44:38.624Z` on
+darwin-arm64 / Rust 1.98.0. The local 82-test core oracle passes in this cohort;
+this is not a new Windows VM run.
+
+All compiler inputs and oracle tools were unchanged throughout the run. The
+measurement preserves its actual 56 before/after tool hashes. After completion,
+only the unused documentation formatter `check_compatibility_status.py` and its
+tests changed: current-status dates now derive from the completed measurement
+instead of the hardcoded previous day. Their recorded bodies remain available
+in `runner_base_revision`; the other 54 tools still match their recorded hashes.
+The measurement hashes have not been rewritten. All 13 Python and 15 Node tool
+tests pass after this documentation-only correction.
+
+Generated case/suite/measurement evidence now records N = 12,590: 12,094/12,104
+direct agreements, four open and six refused observations, 482 native-reference
+and four owner controls. All 12,543 original suite-qualified identities and
+their source/selector/label/unit/comparison fields are retained; 47 are added.
+The ordinary two-crate replay passes: 1,311 passed, zero failed, 249 ignored
+(all separately executed in the complete cohort). Workspace Rust 1.95 rustfmt,
+two-crate all-target Clippy `-D warnings`, staged source/case checks, row
+accounting, all four status summaries and `git diff --check` pass. First-stage
+acceptance is complete. The second-stage and parent checkboxes remain open;
+the single raw exact-output difference is not counted as agreement.
+
+Reproduction commands use one shared target, sequential Cargo invocations,
+`CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0`:
+
+```sh
+node development/browser_core/phase-18-bluets/tools/measure_compatibility_cases.cjs --output-dir /private/tmp/bluets-gt1-stage1-measurement-pxGf3A --staged-source
+cargo test -p blueice-bluets -p blueice-bluets-bluejs --offline --no-fail-fast
+cargo clippy -p blueice-bluets -p blueice-bluets-bluejs --all-targets --offline -- -D warnings
+```
+
+The cohort additionally sets pinned TypeScript/Acorn paths, `FORCE_COLOR=0`
+and the built `BLUEJS_REGEXP_WORKER`; its producer validates source before and
+after. Log SHA-256 values:
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Full cohort log | `753c98c4964f1b82bdae4c549f408e372a724bf6813c5ed88d860af25645de5f` |
+| Ordinary test log | `d920a6c02a819b33d96b16d9ee0cd106156e021396d582ad752e829163a5e95c` |
+| Final Clippy log | `5d9cd10c4e26fdf7c5c37f711099068bc3580f84594fef14f01443588ffa8f35` |
+| Versioned measurement | `88d086383682dcbfdf525a45c5d791126c8db78f09d44eb4c4b034c9ded56050` |
+
+These facts and the implementation are submitted together, not as an advance
+source-only commit. This leaf does not replace final workspace/VM milestone
+acceptance or broaden the inventory's still-open feature scope.
+
+### Second-stage exact declaration implementation (2026-10-20)
+
+First stage is committed/pushed as `d16d69c90`. Stage two adds the frozen
+`gt1_declaration_order/cases.json` matrix before implementing presentation:
+15 forms × ES2020/ES2022 × default/explicit/no-library = 90 programs. Native
+5.9.3 accepts all 90. The forms cover both competing library-sensitive orders,
+new string/number first occurrences, numeric fresh literals, zero, arrows,
+prior runtime expressions, unused type-only aliases and quoted property names,
+explicit return/overload annotations, embedded pipes and escaped strings.
+The no-library profile receives the same ten owner-supplied global interfaces
+on both sides; it grants no runtime binding.
+
+`tools/record_gt1_declaration_order.cjs` independently derives native declarations
+and 33 library allocation profiles (11 targets × three library modes). Metadata
+stores ordered literal values and SHA-256 library identities, not TypeScript
+source code, fixture-specific return tables or a runtime TypeScript dependency.
+The cutoff is frozen before introspection, and uses existing **fresh**, not
+regular, literal type identities. The native reference/profile files exactly
+match the earlier independent temporary prototype, SHA-256 respectively
+`0834c9bf2e94c34268f02e3f602d10a58c65f26d519ed8e21829bc0d6a95856f` and
+`bf6507b0cd12b96723fa058cf2a29c5e2bd1fce5299bc02c6b3369bc8edea2db`.
+All 33 profiles are separately labelled native-reference controls, not extra
+public compiler agreements.
+
+The first exploratory test exposed a harness setup error (no-library BlueTS
+was missing those owner interfaces), not evidence of a declaration fix. After
+correcting the harness, leaving the new ordering operation unimplemented
+reproduces 52 exact-output failures in `/private/tmp/bluets-gt1-stage2-red.log`.
+The implemented operation then passes all 90 in
+`/private/tmp/bluets-gt1-stage2-green.log`; these focused runs alone are not final
+acceptance.
+
+The separate `emitter/literal_order.rs` module seeds the selected library's
+observed fresh-literal precedence, then the source's runtime literal occurrence
+order. Erased type-only spans and static specifiers are excluded; property-name
+literals do not allocate runtime expression types. Only an unannotated named
+function or directly initialized block-bodied function with a proven pure
+literal return union is reordered. Nested owners are excluded, nonliteral or
+unproven returns retain existing presentation, and the exact returned member set
+must match. Both declaration emission paths use the same order. Explicit
+annotations, overload order, getters, tuples, intersections, checker identities,
+runtime output and host permissions are unchanged. The existing parser limits
+bound lexing; no new unbounded evaluator or normalization comparator is added.
+Declaration fingerprints include the new producer version; build-state epoch 7
+forces pre-stage-two (4/5/6) caches cold.
+
+The original 45 flow cases and their native reference bytes remain intact.
+Their public comparator is now unconditional byte equality: the named stage-one
+exception is removed. Raw `stage1-order.json` and its negative structural guards
+remain historical/control evidence, never an alternative expected output.
+All 90 new declarations additionally have pinned bidirectional type consumers
+and unchanged-JavaScript checks with declaration emission on/off.
+
+The first existing exact-return replay found a real oracle setup mismatch:
+BlueTS CLI used the default library, while native `tsc` used explicit ES2022.
+Those profiles legitimately differ (`1 | "one"` versus `"one" | 1`). The
+legacy exact-return test now supplies the native target/library explicitly to
+BlueTS too; its original cases/expectations are retained. Default and explicit
+profiles are each compared independently in the new matrix. The two formerly
+type-only `unreachable`/`finally` controls now additionally require raw byte
+equality, preserving their historical identities and consumer checks.
+
+Full source-frozen measurement, ordinary two-crate tests, final Clippy/rustfmt
+and evidence accounting are still required. Stage two and the parent G-T1
+remain unchecked; no stage-two implementation/data commit is made in advance.
+Other declaration/global-interning compositions remain in G-T8/G-E4, broader
+unmeasured inferred-flow compositions remain open in the G-T1 inventory row,
+and full TypeScript parity remains OFF.
+
+Preflight passes all 56 tests across G-C1 CLI, G-T1 flow, G-T1 declaration order,
+inferred returns, corrupt-state, watch and referenced declarations, including
+their selected native oracles. Warnings-denied two-crate all-target Clippy,
+workspace Rust 1.95 formatting, all 15 Node tools and all 13 Python tools pass.
+The Python recheck exposed a documentation-only first-stage omission after its
+publication: the manually revised G-T1 prose lacked the row generator's exact
+evidence-link suffix. `account_inventory_rows.py --write` restores that suffix;
+no compiler/native/measurement input changes. Subsequent Python checks pass.
+
+The stage-two source is frozen at
+`backend-tree:d438921836da6f3212f64e5952baa00aae596597`, input graph SHA-256
+`32972eee1f43a32ef6e9fc4cad308c52ccde64b2f52ea4b007801ca899f15f8b`.
+Staged-source validation passes, with 104 suites / 251 selected ignored
+functions and no missing provider. The complete run has passed at
+`/private/tmp/bluets-gt1-stage2-measurement-C6lN7p/`, with aggregate log
+`/private/tmp/bluets-gt1-stage2-measurement-run.log`: 104/104 suites, 544/544 Rust
+tests, including all 251 selected ignored functions, zero failed/ignored/filtered.
+It finished at `2026-10-20T02:40:25.962Z` on darwin-arm64 / Rust 1.98.0. The local
+82-test core oracle passes; this is not a new Windows VM run. Compiler inputs,
+the catalog and all 57 oracle-tool bodies were stable throughout the run and
+still match their recorded hashes afterward.
+
+Generated authorities record N = 12,713: 12,185/12,194 direct agreements,
+three open and six refused observations, 515 native-reference controls and four
+owner controls. Suite labels are 98 scoped closed, one open and five refused.
+All 12,590 first-stage suite-qualified identities are retained, with no lost
+source/selector/label/unit fields. Exactly one comparison changes: the original
+`finally-return-override` row goes from open to compared only after actual raw
+byte agreement. The 123 additions are the 90 public programs and 33 separate
+native profile controls. The original flow input/native/raw-history files are
+unchanged. The first-stage inventory prose's "44 declarations" is corrected:
+44 were program observations (including rejected programs); there were 35
+accepted declarations, of which one differed at that stage. Stage two compares
+all 35 exactly, plus the 90 added configurations.
+
+The complete ordinary two-crate replay passes in
+`/private/tmp/bluets-gt1-stage2-ordinary.log`: 1,313 passed, zero failed, 251
+ignored (all independently executed in the full native cohort), zero filtered.
+Workspace Rust 1.95 rustfmt, warnings-denied two-crate all-target Clippy,
+staged suite/case/source checks, source refusal/row accounting, all four current
+status summaries, 13 Python and 15 Node tool tests and whitespace checks pass.
+All per-suite log hashes and test counts match the completed measurement.
+
+Both reviewed stages and the parent finite G-T1 package are accepted. The
+first-stage commit remains `d16d69c90`; stage-two implementation and its own
+measurement are submitted together, with no advance source-only commit. The
+broader inventory row stays open for unmeasured compositions, full parity stays
+OFF, and the next finite package is G-T3. These leaf gates do not claim a new
+workspace-wide/Windows milestone or add a hosted-CI prerequisite.
+
+Reproduction uses the same sequential Cargo and pinned tools as stage one:
+
+```sh
+node development/browser_core/phase-18-bluets/tools/measure_compatibility_cases.cjs --output-dir /private/tmp/bluets-gt1-stage2-measurement-C6lN7p --staged-source
+cargo test -p blueice-bluets -p blueice-bluets-bluejs --offline --no-fail-fast
+cargo clippy -p blueice-bluets -p blueice-bluets-bluejs --all-targets --offline -- -D warnings
+```
+
+Log/file SHA-256 values:
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Red exact-order baseline | `0bf801c3589fe9f07f03c9650dec550e750c4a474781b6339c5d0af55f34b4ec` |
+| Final 56-test focused replay | `43436aecc8866135fd0d354a8b13c139be3bc0a0107552f03ba7de8280e584f5` |
+| Full cohort log | `298a62eb68845c7a444d37cb2c10542ba3caf81676f8d012bd743f083d7f4f70` |
+| Ordinary test log | `22aa7d0bbcd92e3c9df6c65fc087967c046e4a250dee83de2bc2c1884a9646ee` |
+| Final Clippy log | `c3ddc282413c3edde53c5023b0b217f1ea090c816945cb68e99838024bc781bc` |
+| Versioned measurement | `d3d53db36dc80de404db028872dffa9bdd0b3278d7ee834dbf2b6b7bb25a9332` |
+
+## Phase L — G-T3 implementation
+
+### Frozen native matrix and failing replay (2026-10-20)
+
+The G-T3 matrix is `backend/bluets/tests/fixtures/gt3_operators/cases.json`.
+Pinned TypeScript 5.9.3 independently records every verdict, full primary/related
+diagnostic (code, text, UTF-16 module/start/length) and every accepted declaration
+in `reference.json`. Options are strict, ESNext modules, LF, declarations on,
+empty ambient package list and the default ES2022 library; the explicit older
+array-key gate uses ES2020. Source begins with a non-BMP comment so byte offsets
+cannot accidentally pass as UTF-16 coordinates. No BlueTS output determines
+native expectations.
+
+The initial 34 forms / 68 programs reproduce **52 mismatches** before production
+changes in `/private/tmp/bluets-gt3-before.log`. During distribution review two
+additional positive/negative controls were appended, not substituted: a concrete
+union alias and a direct indexed check must remain non-distributive. Rebuilding
+the first 68-row native record gives the original SHA-256
+`0fa846e843cdc593f2268a8ea8c25e301c5836e277186aa96939ab02a044c282` exactly.
+Further review appends a distributed true-branch member and a shared well-known
+symbol identity, again as positive/negative pairs. The first 72 rows retain
+SHA-256 `cea0cfec61405718c2c0856fbaa9a03785c76ef7bd8561e6c7f76b0922cfb021`.
+The final list is 38 forms / **76 programs**, 38 accepted and 38 rejected:
+
+| Area | Paired forms | Programs / compared boundary |
+| --- | --- | --- |
+| Nested operators | 9 | 18; conditional filters, mapped/indexed projection, infer records/arrays, delayed distributivity, branch-member rebinding, remaps, optional removal and non-distribution controls |
+| Template patterns | 10 | 20; Unicode/hex/dollar/backtick escapes, escaped delimiters/substitutions, adjacent/repeated/numeric infer and recursive paths |
+| Callable queries | 6 | 12; both overload orders, `typeof`, callable records/intersections and parameter-tuple inference |
+| Primitive/library keys | 9 | 18; number/string/boolean/bigint/symbol, mutable/readonly arrays, primitive method projection and ES2020/2022 member gates |
+| Symbol index types | 4 | 8; symbol key sets, shared well-known identity, symbol indexed access and broad-symbol mapped projections |
+
+All accepted cases require actual `.d.ts` byte equality and pinned bidirectional
+consumers; Acorn validates the selected JS edition, and three accepted sources
+have real Node exit/stdout/stderr comparisons. There is no union-order exception
+or formatting normalization. Three separate controls require default-budget
+acceptance and low-work/parser-depth refusal with no output and no invented
+TypeScript diagnostic. They are owner controls, not TypeScript agreements.
+
+Final input/reference SHA-256 values are respectively
+`633df840ebdddc2aeda5628daee59cb3fc182ebc187395a3d12879ef399bf02a` and
+`6cbdffa086b2c3c39f893bf8d277c899e424c881359601bb1d7b0c92e22941e1`.
+The original 68/72-row records and all pre-existing suites remain intact.
+
+The input also contains three separate authority controls. Under
+`require_declared_global_calls`, the key expression alone passes, calling the
+same-named `toFixed` global fails without owner typing, and an explicit owner
+declaration enables that call. No call is executed by these controls. They are
+owner-authority checks, not TypeScript agreements or inferred runtime grants.
+All three pass at the public compiler boundary.
+
+### Implementation and preflight history
+
+Alias arguments used as naked conditional checks reduce union/never results
+before substitution, so both branches rebind each selected member. A separate
+scope-aware helper respects mapped/infer/function binders, preserves ordinary
+and nominal aliases, and shares the existing expansion budget. Concrete
+alias/indexed checks remain non-distributive.
+Callable matching reads the last non-constructor signature, excludes overload
+implementations and binds inferred rest parameters to labelled tuples. Lexical
+value queries retain the source overload order in a separate scope helper.
+
+Template evaluation cooks escapes without rewriting retained source syntax.
+Repeated inferred slots combine candidates, and constrained numeric inference
+retains a literal only for its canonical native numeric spelling. Broad mapped
+property-key sets become bounded indexed records instead of remaining opaque.
+Primitive indexed methods reuse the existing apparent property lookup.
+
+`type_operator_profiles.rs` owns immutable type-only key facts, separate from
+checking and declaration formatting. `tools/record_gt3_key_profiles.cjs`
+independently regenerates 22 target/library profiles, retaining native library
+SHA-256 identities, actual key unions/diagnostic spelling and regular string
+allocation order. Default/explicit ECMAScript key sets must agree. Binding adds
+only reserved internal type identities, only for installed library interfaces;
+it installs no public identifier, method signature, runtime value or host
+permission. Diagnostic spelling is selected only for the exact real observed
+key union, not a fake permissive type. A well-known symbol has one identity
+across library interfaces, not a separate identity per key-set owner. These profiles are native-reference
+controls, excluded from direct agreement. The frozen matrix does not promise
+the full method surface (G-T7) or computed-symbol expressions (G-T5).
+
+Declaration rendering recursively preserves nested operator/record formatting,
+required array/infer/function grouping, index signatures and query-dependent
+private overloads. The first broader replay exposed a CommonJS regression:
+a function already exported with `export =` incorrectly acquired an extra
+private-export sentinel. Its retained/private classification is corrected;
+native snapshots were not changed. Both compiler fingerprint producer version
+and build-state epoch 9 invalidate pre-G-T3 and intermediate results, including epochs 4–8.
+No modified production code file reaches the 1,200-line review threshold.
+
+Warnings-denied two-crate all-target Clippy and Node tool checks pass at the
+preflight checkpoint. A broader ordinary preflight now runs all compiled test
+binaries except `compatibility_inventory`: that one deliberately requires the
+new immutable source/measurement pair, which does not yet exist. This exclusion
+is explicit and preliminary, not a replacement for the final no-exclusion
+two-crate Cargo gate after measurement. Its log is
+`/private/tmp/bluets-gt3-ordinary-preflight.log`.
+
+That explicit preflight completes successfully: 162/162 compiled test targets,
+1,295 passed, zero failed, 253 ignored. It does not execute the ignored oracles
+or the excluded current-inventory checks, and is not the final complete gate.
+The new G-T3 harness's four ordinary tests pass, including all 72 raw native
+observations, three budget controls and three owner-authority controls. A final
+13-suite include-ignored replay is running in
+`/private/tmp/bluets-gt3-focused-final.log` before source freeze.
+
+That final focused replay passes **85/85 tests in all 13 suites**, with no failed,
+ignored or filtered functions. It includes the repaired CommonJS declaration,
+G-T1's byte-exact regressions, G-T3 native diagnostics/key profiles/consumers,
+operators/more-types/overloads and G-C1/corrupt-state/watch/reference cache tests.
+Final preflight Clippy, workspace Rust 1.95 rustfmt, Node syntax/tool tests and
+whitespace checks pass. Source refusal accounting remains 213 sites / 11 areas.
+
+The first immutable source was
+`backend-tree:54cc872f038e95aee15e54b6dd84d787d0ee3508`, graph SHA-256
+`2ce10db4b2221632eaf959fd9f29d4e661cb27c05f37190a2806984d31e7f5f5`.
+The staged-source check at that point passed, with 105 suites, 253 ignored functions and no
+missing source provider. The first complete run was attempted at
+`/private/tmp/bluets-gt3-measurement-cvqXT0/`, aggregate log
+`/private/tmp/bluets-gt3-measurement-run.log`. Backend inputs, the suite catalog
+and all oracle-tool bodies were frozen for it. It was deliberately stopped at
+2026-10-20T04:22:58.984Z after review reproduced incorrect acceptance of `5` for
+`Keep<Source[keyof Source]>`, where `Keep<T> = T extends string ? T : never` and
+`Source = {a: 'left'; b: 5}`. Its 72 completed suites do not constitute a gate;
+suite 73 records the intentional SIGTERM and the report concludes failure.
+The 76-case regression first reproduces three mismatches (the incorrect member
+plus both shared-symbol verdicts) in `/private/tmp/bluets-gt3-branch-before.log`.
+No completed-run claim or new Windows VM run is made at this point.
+
+Preflight evidence SHA-256:
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Explicit 162-target ordinary preflight | `33555c878f10a333f3f3488687c024e7840e190d25a6d2391df5393c54fd4607` |
+| Final 85-test focused native replay | `8a4539fd3a1261a3ec58bb5d6786be3a734ff313a2bfee782161958c1c2a6bf2` |
+| Final preflight Clippy | `b7108e97013c3084fad69f3ea68ce980f9577253ee8f0af739cd21ac579022f3` |
+
+The first broad focused run passes all five G-T3 tests, including its live
+native recorder/profile validation and consumers/runtime checks, but fails the
+CommonJS declaration regression described above. It is not credited as a full
+gate. Source-frozen complete measurement, the ordinary two-crate suite, final
+warnings-denied Clippy/formatting and inventory/document consistency remain
+required. G-T3 stays unchecked; no advance implementation/data commit or push
+is made. Broader unmeasured compositions and full parity remain open/OFF.
+
+### Revised source freeze after the stopped run
+
+The appended four cases first fail as expected, then the revised implementation
+passes all six G-T3 tests: 76 native observations, 38 exact declarations and
+bidirectional consumers, selected-edition syntax, three execution comparisons,
+22 native key profiles and six separate budget/authority controls. The original
+68/72 native record hashes remain unchanged. The separate helper does not
+increase the configured budget or erase ordinary/nominal alias identities.
+
+The revised 13-suite focused replay passes 85/85 with no ignored/filtered tests
+in `/private/tmp/bluets-gt3-focused-76.log`. Two-crate all-target warnings-denied
+Clippy, workspace Rust 1.95 formatting and 15/15 Node tooling tests also pass.
+Refusal accounting remains 213 sites / 11 areas. These are preflight checks,
+not substitutes for complete source-frozen replay and the final ordinary gate.
+
+The replacement immutable source is
+`backend-tree:320bc0f44243235a9dd0f1accd06b5381f3ec75f`, graph SHA-256
+`e81ed2d16823bed49217e6105905eda8b0b8a2d79fa030a5693b176b0888c853`.
+The 105-suite catalog and staged source agree; no source provider is missing.
+A fresh complete run succeeds at 2026-10-20T05:17:37.179Z in
+`/private/tmp/bluets-gt3-76-measurement-Ew40nN/`, aggregate log
+`/private/tmp/bluets-gt3-76-measurement-run.log`: **105/105 suites, 550/550 Rust
+tests, all 253 ignored functions executed**, with no ignored/filtered functions
+in the complete replay. Source and catalog checks pass before/after execution;
+all 59 oracle/tool body hashes remain unchanged.
+
+The generated N is **12,817 suite-qualified assertions**: 12,261/12,270 direct
+agreements, three open and six refused observations, plus 537 native-reference
+and ten owner controls excluded from direct agreement. The 104 additions are
+exactly 76 direct G-T3 observations, 22 native key profiles and six owner controls.
+All 12,713 prior identities, selectors, labels, units, classifications and
+reasons remain unchanged. All 105 per-suite log hashes and complete test counts
+have been checked against the completed report. Versioned measurement SHA-256:
+`77170c2fa5fa007f3bfeac5724426dfc64983ed1bba4c5a4a027f2ebf9edc09a`.
+
+### Final acceptance (2026-10-20)
+
+The no-exclusion ordinary two-crate gate passes **1,317 tests in 165 targets**,
+zero failed/filtered, with 253 ignored functions already executed separately in
+the complete replay. Its log is `/private/tmp/bluets-gt3-ordinary-final-76.log`;
+unlike the preliminary preflight it includes all inventory tests and doc-tests.
+Final two-crate all-target warnings-denied Clippy, workspace Rust 1.95 rustfmt,
+13/13 Python and 15/15 Node tool tests, whitespace, staged source/case checks,
+case/refusal accounting and four-document consistency all pass. Modified
+production Rust files remain below 1,200 lines (largest: 1,126); the new argument,
+overload-query and native-profile responsibilities have separate modules.
+
+G-T3's frozen finite package is complete. Implementation and its complete
+measured data are submitted together, with no advance source-only commit.
+The broader G-T3 inventory row remains open for unmeasured recursive/operator,
+query-context, augmented-library and key/index combinations. There are 19
+unchecked Phase L packages; the next is G-T2. This is darwin-arm64 compiler
+evidence, not a new Windows VM/workspace-wide milestone or full-parity claim.
+The previously accepted VM/local runtime baseline retains its original scope;
+hosted CI/coverage is supplementary, not a new prerequisite.
+
+Reproduction uses the pinned tools and sequential shared-target Cargo settings
+recorded for G-T1, with no extra target directory:
+
+```sh
+node development/browser_core/phase-18-bluets/tools/measure_compatibility_cases.cjs --output-dir /private/tmp/bluets-gt3-76-measurement-Ew40nN --staged-source
+cargo test -p blueice-bluets -p blueice-bluets-bluejs --offline --no-fail-fast
+cargo clippy -p blueice-bluets -p blueice-bluets-bluejs --all-targets --offline -- -D warnings
+```
+
+The measurement directory must be empty for a fresh replay; retain the existing
+run and use a new empty directory when reproducing it. A staged replay requires
+the exact source-matched backend tree above.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Initial 68-case failing replay | `3122531e49f2fddf286b80d1736a879b6ee7662a71c432120df15ec79086342e` |
+| Appended branch/symbol failing replay | `b89f1d3231830997729967c09523f1bf393cc08bf984eef8d8ed23c57f023147` |
+| Revised 85-test focused replay | `39d40c0e4923068aa2047b30bbd0b21b15e5b88b614cbbcedd5572932af41ed9` |
+| Complete 105-suite cohort log | `2ede25217e64f98c19ba44877a4e147c1eee7f7b410898170e0fb42ba5dc5489` |
+| No-exclusion ordinary test log | `045d03234bd2ca40771055468ee7fff5b426b7bbfbf1614606581929624baf14` |
+| Final Clippy log | `4ddc61e93a34a57902a8c3ead110e79bdd49d19cf5cc71ac1dae39b8398ef7b7` |
+| Versioned measurement | `77170c2fa5fa007f3bfeac5724426dfc64983ed1bba4c5a4a027f2ebf9edc09a` |
+| Preserved-case/log/tool identity audit | `d1cdb6b95e85406a50820627da6d7189811e631a9b27729bcd08460eb6abd534` |
+
+## Phase L — G-T2 implementation
+
+### Frozen native requirements and failing replay (2026-10-20)
+
+`backend/bluets/tests/fixtures/gt2_inference/cases.json` freezes 38 paired forms,
+76 programs (38 accepted / 38 rejected), strict ES2022/ESNext with default
+libraries, declarations and LF, no ambient packages. A non-BMP source prefix
+makes accidental byte/UTF-16 coordinate agreement observable. The native-only
+`tools/record_gt2_inference.cjs` records complete primary/related diagnostics,
+all accepted raw declarations and four actual Node exit/stdout/stderr results.
+Native consumers compare the complete exported module type in both directions;
+Acorn 8.15.0 checks ES2022 syntax. There is no declaration-order/format allowance.
+
+The six areas are recursive record/array/alias/indexed/conditional/reverse-mapped
+inputs; callback-first/last and both object property orders; contextual returns
+and concrete `Mapper<A,B>` composition; dependent defaults and constraints;
+covariant/contravariant candidates; and generic selected-signature results.
+The two signature kinds retain their exact observable result tags and types.
+These are concrete pinned programs, not a claim to implement a new higher-kinded
+language feature. Unrelated contravariant record candidates are natively
+rejected; they must not be accepted by inventing an intersection. Valid subtype
+candidate order controls and a real rejected candidate keep that distinction.
+
+The initial 33 forms / 66 programs reproduce **26 differences** and a separate
+default-budget recursive-alias failure in `/private/tmp/bluets-gt2-before.log`.
+Five pairs were appended for genuine no-candidate `unknown` and callback-body
+negative checks in both argument/property orders. The first 66 native rows
+retain SHA-256 `a0e51055f14d760e82536b83768eb484e0bde4e9054053428c78a9b1d4c64a1b`.
+The final input/reference SHA-256 values are respectively
+`d9291ec1796c8d206f100f67f2f43b9061d5741cf84c16c8ade35317305c3b9b` and
+`cc062445f8ae3c478c4eed76788f3ede1f27ed36ae052d91567a7a2586d9aeac`.
+No BlueTS output determines native expectations. The historical case id
+`noninferable-conditional` is in fact observed by native TypeScript to infer
+`"a"`; its raw declaration, not that provisional name, is the requirement.
+
+Three separate controls require default-budget acceptance and low-expansion/
+parser-depth failure without output or invented TypeScript diagnostic. These
+are BlueTS owner controls, excluded from direct native agreement. Configured
+budgets, owner authority, existing native fixtures and deliberate policy
+boundaries are not weakened. G-T2 remains unchecked until its complete gates.
+
+### Implementation and preflight history
+
+Candidate buckets retain direction until solving; independent structural
+collection tracks active template/argument/direction pairs to terminate
+recursive aliases without exhausting the default budget or suppressing sibling
+evidence. A separate reverse-mapped helper reconstructs homomorphic property
+candidates. Context-insensitive evidence is gathered before callbacks are
+contextually read, including evidence in later arguments. Provisional cached
+contexts are not reused as independent evidence. The appended body negatives
+verify the context inside callbacks, not just their externally inferred result.
+
+Constrained conditional branches preserve their actual literal context, and
+post-substitution indexed/operator results are reduced without erasing ordinary
+alias names. True no-candidate results use strict `unknown`, not a permissive
+fallback. Defaults and constraints remain dependency-ordered. Checker-proven
+freshness is separately passed to declaration emission; literal unions keep
+their checking precision while mutable exported declarations widen as native
+TypeScript does. Missing contravariant properties retain related-information
+origins, and named callable aliases retain their nested rejection reason.
+
+The inference producer version and build-state epoch 10 invalidate old results,
+including epoch 9. New responsibilities have separate modules. The complete
+source-frozen measurement, final no-exclusion two-crate suite, warnings-denied
+Clippy/formatting and inventory/document checks remain outstanding. No G-T2
+implementation/data commit or push is made at this incomplete checkpoint.
+
+The first focused native replay now passes **91/91 tests in all 14 suites**,
+with zero ignored/filtered functions, in `/private/tmp/bluets-gt2-focused.log`.
+It includes G-T2's 76 observations, 38 exact declarations/consumers and four
+executions, G-T1/G-T3, the existing 74-case inference matrix, operators/more-types,
+overloads, declaration/return inference and epoch-10 recovery/watch/references.
+The original 66-row native reference hash remains unchanged after appending ten
+controls. Node tooling passes 15/15; refusal accounting remains 213 / 11 areas.
+
+A broader ordinary preflight is running in
+`/private/tmp/bluets-gt2-ordinary-preflight.log`: it executes all compiled test
+binaries except `compatibility_inventory`, which needs the new source/complete
+measurement pair. `--no-run` does not produce doc-test executables. Those two
+preliminary exclusions are explicit, and neither is permitted in the final
+ordinary gate after measurement. No completed G-T2 gate is claimed from it.
+
+The explicit preflight succeeds: **163/163 compiled test targets, 1,298 passed,
+zero failed, 255 ignored**. Warnings-denied two-crate all-target Clippy and
+workspace Rust 1.95 formatting also pass. This does not replace the final
+no-exclusion ordinary Cargo gate after a completed source-bound measurement.
+
+### Source freeze and complete replay
+
+The immutable backend source is
+`backend-tree:f7812ea669944e6e3885ac308cc5a05758da0171`, graph SHA-256
+`f8a0a51890b8c93e8b60936c9760f100e36fc1ffa47d10f15b4c292d8a30b7f8`.
+The staged source/catalog check passes: 106 suites, 255 ignored functions, and
+no missing inline provider. A fresh complete replay succeeds at
+2026-10-20T06:55:39.115Z in
+`/private/tmp/bluets-gt2-measurement-YfMpOu/`, aggregate log
+`/private/tmp/bluets-gt2-measurement-run.log`: **106/106 suites, 555/555 Rust tests,
+all 255 ignored functions executed**, no ignored/filtered functions left in
+that replay. Source/catalog checks pass before and after execution, and all
+60 oracle/tool body hashes remain unchanged.
+
+Generated N is **12,896 suite-qualified assertions**: 12,337/12,346 direct
+agreements, three open and six refused observations; 537 native-reference and
+13 owner controls are separate, not direct agreements. Exactly 79 G-T2 assertions
+were added: 76 native observations and three owner budget controls. Every prior
+12,817 identity, selector, label, unit, classification and reason is preserved.
+The first 66 native reference rows also retain their original hash. All 106
+per-suite log hashes and complete compiled test counts match the completed
+report. Versioned measurement SHA-256:
+`ec67634e83f722822eed7987a10bf4a3da4577ca78f05a319e6e32532695de52`.
+
+The final no-exclusion ordinary two-crate gate succeeds in
+`/private/tmp/bluets-gt2-ordinary-final.log`: **166 targets, 1,320 passed, zero
+failed/filtered, 255 ignored** (all separately executed in the complete replay).
+It includes inventory tests and doc-tests, unlike the preliminary preflight.
+
+| Preflight evidence | SHA-256 |
+| --- | --- |
+| Initial 66-case failing replay | `ca49d2230a1f5bc20d904fd66b8ebd50a9d0b91679a7ef57c1877d9d540fda26` |
+| 91-test focused native replay | `fe595c604425fd48fe2c7e1c6fc219495c6e41d9ea764ca2b288aa98a2011ebd` |
+| Explicit 163-target ordinary preflight | `53a37d83eab2209295ab7d6ccd5abea92f5ea8180d341b28a41ee11ac777b4d0` |
+| Preflight warnings-denied Clippy | `0faaa6b989dd81412d4f94d8fca45732f0bd5357bd452b1abf1e6bb3d1733707` |
+
+### Final acceptance (2026-10-20)
+
+Final two-crate all-target warnings-denied Clippy, workspace Rust 1.95 rustfmt,
+13/13 Python and 15/15 Node tool tests, whitespace, source/case checks, refusal/
+case accounting and four-document consistency all pass. Source refusals remain
+213 sites / 11 areas. Modified production Rust files remain below 1,200 lines
+(largest: 1,178); candidate collection/selection, mapped inference, callback
+context, conditional literals, diagnostic origins and declaration freshness
+each have small, separate modules.
+
+G-T2's frozen finite package is complete. Implementation and its corresponding
+complete measured data are submitted together, without an advance source-only
+commit. The broader G-T2 row stays open for arbitrary recursive/conditional/
+reverse-mapped forms, quantified generic callbacks, imported context composition
+and broader variance/flag combinations beyond the frozen matrix. There are
+18 unchecked Phase L packages; G-T5 is next. Full TypeScript parity remains OFF.
+
+This is darwin-arm64 compiler evidence, not a new Windows VM/workspace-wide
+milestone. The accepted historical VM 82-core-oracle/local baseline retains its
+original source scope; hosted CI/coverage is supplementary, not a new gate.
+
+Reproduction uses the same pinned tools and sequential shared-target Cargo
+settings as G-T1/G-T3, without a second target directory:
+
+```sh
+node development/browser_core/phase-18-bluets/tools/measure_compatibility_cases.cjs --output-dir /private/tmp/bluets-gt2-measurement-YfMpOu --staged-source
+cargo test -p blueice-bluets -p blueice-bluets-bluejs --offline --no-fail-fast
+cargo clippy -p blueice-bluets -p blueice-bluets-bluejs --all-targets --offline -- -D warnings
+```
+
+The measurement directory must be empty for a fresh replay: retain the existing
+run and use a new empty directory to reproduce it. A staged replay requires the
+exact source-matched backend tree above.
+
+| Final evidence | SHA-256 |
+| --- | --- |
+| Complete 106-suite cohort log | `105a121ab93d2bf936591268bc3087badf9cb107ed1456656498f69267e2a02b` |
+| No-exclusion ordinary test log | `3706f54aac0f06b8380a83fdfa591f9de192e22ecc1992b62a297b30929008c8` |
+| Final warnings-denied Clippy | `afb5e4c62a9a33554d8c9d5e5eb2459ac5468f91c2e743d623f39fa1355368a2` |
+| Versioned measurement | `ec67634e83f722822eed7987a10bf4a3da4577ca78f05a319e6e32532695de52` |
+| Preserved-case/log/tool identity audit | `454f5023d24452041e930588fee8c3af63bfb9eb95de26c56714290ba33ea180` |
+
+## Phase L — G-T5 implementation
+
+### Frozen native requirements and failing replay (2026-10-20)
+
+`backend/bluets/tests/fixtures/gt5_compositions/cases.json` freezes 43 paired
+forms / 86 programs (43 accepted, 43 rejected): 34 symbol, 32 tuple, 10 const
+and 10 flow observations. Strict ES2022/ESNext, default libraries, LF,
+declarations and no ambient packages are fixed. Per-form overrides retain both
+`noUncheckedIndexedAccess` and `exactOptionalPropertyTypes` controls. The non-BMP
+prefix checks UTF-16 rather than coincidentally equal byte offsets. The native
+recorder uses TypeScript 5.9.3 only; expectations never come from BlueTS.
+
+The initial 30 pairs / 60 programs reproduce **28 differences** in
+`/private/tmp/bluets-gt5-before.log`. Thirteen pairs were appended for separate
+symbol/string and readonly key domains, unique-symbol readonly/keyof/identity,
+required rest prefixes, readonly variadic optionals, nested assertion chains,
+narrowed unknown tuple values, invalid computed-key domains and a native-valid
+broad symbol computed type and named readonly fields taking precedence over
+writable string/symbol indices. The last two rejects reproduce actual wrong
+acceptance in `/private/tmp/bluets-gt5-named-precedence-before.log` before the
+precedence repair. Native accepts broad symbol computed types: they are not
+refusal controls. Two separate default/low expansion and parser-depth controls retain
+owner-limit failures without output or invented TypeScript diagnostics.
+
+Final input SHA-256:
+`3ffcb7141a1df890a9c44c1dc8378bf9a508ba1c73f9e37e7c1a498be880f16d`;
+reference SHA-256:
+`70c8153dcbceffee5d4bc1bc402147a32bf0df539f78033f98d55d2e105009e2`.
+The intermediate 82 complete primary/related diagnostics, positions and
+verdicts, 41 raw byte-exact declarations and bidirectional native consumers, ES2022 Acorn 8.15.0
+syntax checks and six Node exit/stdout/stderr comparisons pass in
+`/private/tmp/bluets-gt5-focused-final82.log`. Exported type-only `Bag` also has
+an explicit read/reverse-mapped assignment consumer. Separate modules allocate
+different `unique symbol` identities even for identical declaration bytes;
+the cross-module consumer explicitly aligns exported identities only after
+the byte comparison. No declaration normalization or union-order allowance is
+used. The type-only consumer checks the original private-symbol declaration
+independently under the same candidate path for each producer.
+
+### Implementation and outstanding acceptance
+
+Small modules own computed names/identities, index domains, symbol diagnostics,
+tuple optional presentation and nested literal diagnostics. Computed entity
+names have separate internal spellings from the measured ordinary string properties. Symbol index signatures
+do not constrain string fields or borrow their readonly policy. Computed reads
+retain their actual key domain; tuple rest/dynamic reads add undefined only
+where unchecked-index policy requires it. Tuple writes use the annotation,
+not the read type; optional writes honor exact-optionals. Variadic contexts and
+errors expand concrete spreads without raising any budget.
+
+The ordinary preflight passes 164 compiled targets / 1,301 tests, with 257
+ignored functions and explicit inventory/doc-test exclusions in
+`/private/tmp/bluets-gt5-ordinary-preflight.log`, before the final named-field
+precedence repair. It caught and repaired an unrelated extra `export {};` on
+value re-exports introduced by private dependency retention. This preflight is
+not final acceptance of the last repair. Node tooling passes 15/15 and Python
+13/13 after regenerating source refusal locations; refusals stay 213 / 11 areas.
+
+Chained assertions are parsed independently, so `as const satisfies` cannot
+discard its constraint. An already asserted nested operand retains its own
+tuple and mutability instead of being const-inferred a second time. Nested
+satisfies errors preserve both property origins and element errors. Explicit
+unqualified never assertions remain never, and declarations retain private queried values
+and computed-key dependencies. Final build-state epoch 12 and composition
+producer version 2 invalidate old results, including the unpublished epoch 11.
+
+The complete source-frozen oracle cohort, final no-exclusion two-crate gate,
+warnings-denied Clippy, formatting and evidence/document consistency checks
+are still required. G-T5 stays unchecked and no implementation/data commit or
+push is made at this incomplete checkpoint. The broader inventory row remains
+open and full TypeScript parity stays OFF.
+
+The final 86-observation focused gate passes **54/54 tests in seven suites**,
+zero ignored/filtered functions, in `/private/tmp/bluets-gt5-focused-final.log`.
+It includes all 43 exact declarations/consumers, the two named-field precedence
+repairs, the unchanged 100-case more-types and operator witnesses, and epoch-11
+recovery/watch/referenced-declaration oracles. Workspace Rust 1.95 formatting,
+warnings-denied two-crate all-target Clippy and Python tooling also pass.
+All modified production files remain below 1,200 lines (largest: 1,081).
+The staged backend tree now freezes these sources for the complete replay;
+staging is not an advance implementation-only commit.
+
+### Source freeze and complete replay
+
+The immutable source is
+`backend-tree:966db7ad35a5a07c815ac1c4d9c109a36dac7305`, graph SHA-256
+`f26ad7523d8002ce7e734c9881882f8781776f8b59391ac069c5fa7520351d00`.
+The staged source/catalog check passes: 107 suites, 257 ignored functions,
+and no missing primary-case provider. The first complete replay was started in
+`/private/tmp/bluets-gt5-measurement-4KXNKu/measurement.json`; runner output is
+`/private/tmp/bluets-gt5-measurement-run.log`. It was deliberately stopped after
+71 completed suites, before changing the frozen source, when an independent
+public-boundary probe found that `host as never` erased runtime readonly
+qualifiers. Its last test exits SIGTERM; the partial report is not published
+and is not acceptance. The original 86 native observations are unchanged.
+
+Three additional paired owner controls now retain array, nested and opaque
+readonly qualifiers through never assertions, in strict and legacy modes,
+while their mutable counterparts remain accepted. Pinned native TypeScript
+accepts both sides: these are deliberately separate owner-policy controls,
+not extra agreement cases. The actual failing regression is recorded in
+`/private/tmp/bluets-gt5-readonly-before.log`; the corrected CLI rejects the
+original probe in `/private/tmp/bluets-gt5-readonly-probe-after.log`.
+
+The bounded qualifier scan preserves the operand type rather than replacing
+it with any/unknown; existing readonly depth/work limits are not raised.
+Opaque strict unknown follows the same default-denied readonly policy as
+legacy checking. Plain mutable/primitive never casts are not blanket-refused.
+The new 13-target focused gate passes **333 tests, zero failed/ignored/filtered**
+in `/private/tmp/bluets-gt5-readonly-focused.log`, including all 252 library unit
+tests, all 86 native observations, 43 exact declarations, six executions, the
+three owner pairs, G-C1/G-T1/G-T2/G-T3, more-types/operators and epoch-12 guards.
+A new frozen source and fresh complete cohort are required; the interrupted
+cohort must not be reused as a successful measurement.
+
+The corrected immutable backend source is
+`backend-tree:b6bb5836a062cb245d57b32b106438cf60b96d30`, graph SHA-256
+`f21643e02180f56e3ec0f8704fc8c895abae49e51445a1ca8edb7b3d1f2c222e`.
+Source/catalog validation passes again (107 suites / 257 ignored functions),
+with no missing case provider. Warnings-denied all-target Clippy, formatting
+and 15 Node tool tests pass. All original 86 native observations and two
+budget controls reconstruct the earlier reference byte-for-byte (SHA-256
+`ca8c7e3d4979962ab013d9c8d9deb974b4c1040877daf05bde2332cb60551d91`).
+
+The new complete replay starts from suite 1 in the fresh directory
+`/private/tmp/bluets-gt5-final-measurement-ufOtcC/measurement.json`, with runner
+log `/private/tmp/bluets-gt5-final-measurement-run.log`. No result from the
+interrupted tree is carried forward. The corrected source and oracle tooling
+remain frozen for this entire replay. Final ordinary tests, source/case/log/
+tool identity audit, document checks and the completion commit remain pending.
+
+The corrected complete replay succeeds at **2026-10-20T10:31:56.694Z**:
+**107 suites / 561 tests**, including every one of the **257 ignored Rust
+functions**, with zero failed/ignored/filtered functions in the replay.
+The 61 oracle tool bodies and source/catalog are revalidated at completion.
+Versioned measurement SHA-256:
+`3d15d681f6bbb334373a7c1275779d0bf350979c124730644488cf8d4f962ca7`.
+
+Independent case/log/tool audit passes in
+`/private/tmp/bluets-gt5-final-identity-audit.json`: all **12,896 previous
+assertion identities and expectations remain unchanged**. The 91 additions
+are exclusively G-T5's 86 native observations and five owner controls.
+N = **12,987**; direct agreement **12,423/12,432**, with the same three open
+and six refused observations. The 537 native-reference and 18 owner controls
+are separate; scoped closed is 12,978. Suite labels are 101 scoped closed,
+one open and five refused. All 23 broader feature rows retain their scope:
+one scoped closed, 22 open; full parity remains OFF.
+
+The final no-exclusion two-crate ordinary test gate is running in
+`/private/tmp/bluets-gt5-ordinary-final.log`, including inventory tests and
+doc-tests. G-T5 remains unchecked until that gate and final consistency checks
+pass; implementation and its completed measured data are not yet committed.
+
+### Final acceptance (2026-10-20)
+
+The no-exclusion ordinary gate succeeds: **167 targets, 1,324 passed, zero
+failed/filtered, 257 ignored** (every ignored function is separately executed
+in the complete source-frozen cohort). Inventory tests and both doc-test
+targets are included. Final workspace Rust 1.95 formatting, warnings-denied
+two-crate all-target Clippy, 13 Python tests and 15 Node tests also pass, as do
+source/case checks, refusal/row accounting, whitespace and four-document status
+consistency. Source refusals remain 213 sites / 11 areas.
+
+G-T5's frozen finite package is complete. The implementation and its completed
+measurement data are committed together, without publishing the interrupted
+cohort or an advance implementation-only commit. The broader G-T5 row stays
+open for scoped/imported/class/interface computed keys and structural, tuple,
+assertion, flow and flag compositions outside the frozen matrix. The readonly
+policy differences remain explicit owner controls, not TypeScript agreement.
+There are **17 unchecked Phase L packages; G-T6 is next**. Full parity stays OFF.
+
+Reproduction uses the pinned TypeScript 5.9.3 / Acorn 8.15.0 tools and sequential
+shared-target settings used above (`CARGO_INCREMENTAL=0`, dev/test debug info
+disabled, `FORCE_COLOR=0`, no second target directory):
+
+```sh
+node development/browser_core/phase-18-bluets/tools/measure_compatibility_cases.cjs --output-dir /private/tmp/bluets-gt5-final-measurement-ufOtcC --staged-source
+cargo test --offline -p blueice-bluets -p blueice-bluets-bluejs --no-fail-fast
+cargo clippy --offline -p blueice-bluets -p blueice-bluets-bluejs --all-targets -- -D warnings
+```
+
+The recorded measurement directory is no longer empty; preserve it and choose
+a fresh empty directory to reproduce the run. A staged replay needs the exact
+source-matched backend tree above. This is darwin-arm64 compiler evidence, not
+a new Windows VM/full-workspace milestone. The historical accepted VM 82-core
+oracle/local baseline keeps its own source scope; hosted CI is supplementary.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Initial 60-program failing replay | `a749c6b19aef83d63835cdea6c4854d047ae6553e58af272fe4a0ad107da3792` |
+| Named readonly precedence failing replay | `681faa9b91680223c9b0cd9fd71b94b393ce109dbe5987d735e86bc76f2e9276` |
+| Never-cast readonly policy failing replay | `5bbfb83e34c4e6b801dd07df21aa8f2ae53fe5cb1a1ee7687c392cc6fe45204b` |
+| Corrected 333-test focused gate | `5255525429d4648794e761c8f893d65db4316a9f03dce68efebbb2b5c190abe9` |
+| Complete corrected 107-suite cohort log | `5f7c590a111b1784adfb2d871876b00a010fac02453cc2e4609073a77808ab2e` |
+| No-exclusion ordinary gate | `22f530f2f77435d76c5aa9b48829e411f2958b76f64499fc1dd3e7d702b3f2c9` |
+| Final warnings-denied Clippy | `35fc72bacfe065673ddba4b566b6467dc5b94a887c640891f8cbf1f5e1028448` |
+| Versioned measurement | `3d15d681f6bbb334373a7c1275779d0bf350979c124730644488cf8d4f962ca7` |
+| Preserved-case/log/tool identity audit | `f8ca99ed32938a6dc6ac97e21b71abeccde0c355050300ebb301270ce3f8e9e6` |
+
+## Phase L — G-T6 implementation
+
+### Frozen scope and test-first baseline (2026-10-21)
+
+The finite package adds `gt6_structural`, independently recorded with native
+TypeScript **5.9.3**, strict ES2022/ESNext and LF declarations. Its 28
+accepted/rejected pairs contain **56 observations**; all 28 accepted declarations
+must match byte-for-byte and pass bidirectional native consumers and Acorn
+8.15.0 ES2022 parsing. Two accepted programs compare Node exit/stdout/stderr.
+The source includes an astral UTF-16 control; diagnostics compare every code,
+message, primary span and related-information span, not just the first error.
+
+The pairs cover computed literal keys, conditional branches, spreads and stale
+values at **assignment, argument and explicit return** boundaries; nested
+function, generic and higher-order callbacks; method and generic producer
+protocols; strictFunctionTypes enabled/disabled and both values of
+exactOptionalPropertyTypes/noUncheckedIndexedAccess. Distinct mutable/stale and
+method-bivariance witnesses prevent a blanket excess-property or callback
+refusal. Two parser-depth/type-work boundary controls are listed separately,
+not counted as TypeScript agreement.
+
+Input SHA-256: `1300e5736011c387139bfa00419d0c40a0e23698d34dbaac1005cb2cd385dec9`.
+Reference SHA-256: `8bc72a5b270c0b5f93dbda5e0e2ab25652b434eb6893d5c06be915c5b54f6a2e`.
+These native observations were frozen **before production edits**. The public
+compiler test initially fails with **17 mismatches**, including nine incorrect
+acceptances for computed/conditional fresh properties and eight diagnostic
+differences. The original failing run is
+`/private/tmp/bluets-gt6-before.log`; no reference expectation was loosened.
+
+### Implementation and preflight
+
+Freshness now keeps explicitly written computed keys separate from spread
+properties and traverses conditional branches. Assignment/argument boundaries
+retain the native union diagnostic chain; explicit returns retain the property
+diagnostic and its declaration origin. A small `freshness/members.rs` module
+owns key extraction and diagnostic literal presentation. A separate
+`diagnostics/structural.rs` explains rejected nested/generic protocol relations
+using directed bounded comparisons; it does not decide acceptance. Nested
+optional-property failures retain TS2375 at the containing property when exact
+optional checking is enabled, and indexed undefined failures retain their
+complete reason. Existing checking flags, budgets and readonly/opaque owner
+policy remain unchanged; no any/unknown substitution is added.
+
+The artifact producer includes `bluets-structural-boundaries/1`; build-state
+epoch **13** rejects old epochs 4–12 and tests cold/warm/rebuild behavior.
+The focused gate passes **all five tests**, including both ignored native
+oracles, raw declarations, consumers, syntax, execution and owner budgets:
+`/private/tmp/bluets-gt6-focused-oracles.log`.
+
+Completion still requires a successful whole source-frozen oracle cohort,
+complete ordinary tests for both compiler crates, formatting, warnings-denied
+Clippy, preserved-case/log/tool identity audit and document/accounting checks.
+G-T6 stays unchecked until those gates pass. Implementation and the matching
+completed measurement must be committed together. The broader row remains open
+for expression/variance/library combinations beyond this finite matrix; full
+parity stays OFF. This leaf is darwin-arm64 compiler evidence, not a new Windows
+VM or full-workspace milestone, and does not impose hosted CI as an acceptance
+condition.
+
+### Source-bound complete replay
+
+The ordinary preflight succeeds: **165 targets / 1,305 passed**, zero
+failed/filtered, 259 ignored. This preflight deliberately excludes the
+not-yet-regenerated inventory suite and doc-tests; it is not the final ordinary
+gate. Warnings-denied two-crate all-target Clippy, workspace formatting,
+13 Python and 15 Node tests also pass before freezing the source.
+
+Immutable backend tree: `5fe62da9ab3b24bd8ea2590078bef66933fd0670`.
+Source graph SHA-256:
+`33a3a979564490c9622623ef8de060e482b8f8fbc37b8a0ce2531c7350c4d16a`.
+Base HEAD: `6a1b93f230f662407024fe69b2264dd84461545f`.
+Source and primary-provider checks pass with no missing inline providers.
+The complete **108-suite / 259-ignored-function** replay used this frozen
+tree and unchanged oracle tooling, without fixture-write/filter environment
+variables, in `/private/tmp/bluets-gt6-measurement-GxNiqI`; driver log:
+`/private/tmp/bluets-gt6-measurement-run.log`. Only the driver's complete success
+is publishable evidence. No implementation-only commit or partial-cohort
+evidence is submitted.
+
+This host now reports **Rust 1.98.0 (Homebrew)**, which is recorded verbatim in
+the measurement; this is not relabelled as the earlier Rust 1.95 build. Formatting
+uses the repository's existing Rust 1.95 rustfmt executable. Native observations
+remain pinned to TypeScript 5.9.3, Acorn 8.15.0 and Node 26.7.0.
+
+The complete replay succeeds at **2026-10-21T01:10:24.949Z**: **108 suites /
+566 tests**, including all **259 ignored Rust functions**, with zero
+failed/ignored/filtered functions. The driver rechecks source/catalog and all
+**62 oracle tool bodies** at completion. Versioned measurement SHA-256:
+`cb124ee681954b7a61b6963efb851ee4385ad6726350a7e00258fc0ba477a4a8`.
+
+Independent audit `/private/tmp/bluets-gt6-final-identity-audit.json` verifies
+every completed log and tool hash and all **12,987 previous assertion identities
+and expectations** remain unchanged. Exactly **58 additions** belong to G-T6:
+56 native observations and two owner-budget controls. Frozen input/reference
+hashes remain unchanged; no prior native fixture was edited. The versioned
+measurement bytes equal the original successful run. N = **13,045**;
+direct agreement **12,479/12,488**, with the same three open and six refused
+observations. The 537 reference-only and 20 owner controls remain separate;
+scoped closed is 13,036. The broader feature rows remain one scoped closed /
+22 open, not a full-parity claim.
+
+Source/case checks, row accounting and all four generated current-status blocks
+agree with the new evidence. The no-exclusion final ordinary gate is recorded in
+`/private/tmp/bluets-gt6-ordinary-final.log`; it includes the inventory suite and
+both doc-test targets omitted by the preflight. Its results and the final
+formatting/Clippy/tool/document checks determine acceptance below.
+
+### Final acceptance (2026-10-21)
+
+The complete two-crate ordinary gate passes **168 targets / 1,327 tests**,
+zero failed/filtered, 259 ignored. All 259 ignored functions separately pass
+in the complete source-frozen cohort. The ordinary gate includes all 22
+inventory/measurement-integrity tests and both doc-test targets. Final workspace
+Rust 1.95 formatting, warnings-denied two-crate all-target Clippy, **13 Python
+and 15 Node tests**, source/case checks, log/tool identity audit, row/refusal
+accounting, whitespace and four-document status consistency pass. Refusals remain
+213 sites / 11 areas. No budget or owner-policy allowance was loosened.
+
+G-T6's frozen finite package is complete; implementation and its matching
+completed measurement are submitted together. The broader G-T6 row stays open
+for non-literal computed keys and expression, generic-variance or library
+relations outside the matrix. **16 Phase L packages remain unchecked; G-T4 is
+next. Full parity remains OFF.** This does not claim a new Windows VM,
+full-workspace or hosted-CI acceptance run.
+
+Reproduction uses the pinned oracle paths in
+`/private/tmp/bluets-gt6-oracles-5c8vA3/node_modules/.bin/` (`tsc` and `acorn`),
+Node 26.7.0 and the shared-target environment `CARGO_INCREMENTAL=0`,
+`CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0`, `FORCE_COLOR=0`,
+with `BLUEICE_BLUETSC_ORACLE`, `BLUEICE_ACORN_ORACLE` and
+`BLUEJS_REGEXP_WORKER` set explicitly. No second target directory is used.
+
+```sh
+node development/browser_core/phase-18-bluets/tools/measure_compatibility_cases.cjs --output-dir <fresh-empty-directory> --staged-source
+cargo test --offline -p blueice-bluets -p blueice-bluets-bluejs --no-fail-fast
+cargo clippy --offline -p blueice-bluets -p blueice-bluets-bluejs --all-targets -- -D warnings
+```
+
+The original measurement directory is no longer empty; preserve it and select
+a fresh directory for replay. The staged backend must match the immutable tree
+above; remove all `BLUETS_*` filter variables and fixture-write overrides.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Initial 56-program failing replay | `4ee5079b3c3b1ad9e86b59a21c40b2eb03559ea14ddcb86640c793e39e734bb0` |
+| Focused native/consumer/runtime gate | `8285af3a80a00b1244e13944a3e0dda602f80d986cbbe3a5f23c9694d8fad303` |
+| Complete 108-suite cohort log | `1a5de116814b3712936616d2c6eb02116758a334c657bda47539995834dd1669` |
+| Versioned measurement | `cb124ee681954b7a61b6963efb851ee4385ad6726350a7e00258fc0ba477a4a8` |
+| No-exclusion ordinary gate | `e5b07f2864dfc522b69ddfe7dbdb6594a956ad52eb751a6794da76a5f2732ab8` |
+| Final warnings-denied Clippy | `35fc72bacfe065673ddba4b566b6467dc5b94a887c640891f8cbf1f5e1028448` |
+| Preserved-case/log/tool identity audit | `f7c4d384443ea91cbc4d08a2988132c720b64e2b3ea32c34a02b1f7c4119c1a8` |
+
+## Phase L — G-T4 implementation
+
+### Native-first scope and regression controls (2026-10-21)
+
+`gt4_overload_chains` freezes TypeScript **5.9.3**, strict ES2022/ESNext,
+LF declarations and explicit strictFunctionTypes/strictNullChecks controls.
+The initial **84 observations** were recorded before production changes;
+the public compiler replay failed with **37 mismatches** in
+`/private/tmp/bluets-gt4-frozen-before.log`. They include optional/non-null
+call refusals, a wrongly accepted parenthesized call through an unknown
+result, generic method precision and duplicate implementation diagnostics.
+
+The original input/reference hashes are
+`caa2adb6e54fe8545883e94bd6cb95179b7ba6dec522f0cd532f2bcb8e927457` /
+`9ab6eaab7589fa4495183f43a995da27c3a19c4c0df4446dd4c30c238c19dd20`.
+Reconstructing the original 42 forms / first 84 reference observations with
+empty readonly controls reproduces those exact hashes. No initial source,
+native expectation or configuration was changed to make the implementation pass.
+
+Eighteen additive native observations cover nested argument/abstract-constructor
+checks, null and combined-nullish guards, strictNullChecks disabled and unary
+logical-not erasure and candidate-context isolation. These controls were
+reproduced natively and failed at the relevant public boundary before their
+corrections. The final matrix has **51 accepted/rejected pairs / 102 observations**,
+with complete diagnostic arrays
+(codes, messages, UTF-16 primary and related spans), **51 byte-exact declarations**,
+bidirectional native declaration consumers, Acorn **8.15.0** ES2022 syntax and
+**four Node exit/stdout/stderr comparisons**. Both signature orders are retained
+for direct, generic/specific, literal-priority, construct, method, optional-call
+and merged-interface witnesses; variance flags, receiver/member/callee/result/
+argument assertions, nullability and no-match/implementation origins are explicit.
+
+Final input SHA-256:
+`51f175f86dd91d3181c5a36410d853d01c45dcf1bc89356c58135aa3f23c88f9`.
+Final native reference SHA-256:
+`d4c530a5b91042d90194531efca5286a13f368e51f88712e66e83f06ef5faa8b`.
+Two parser-depth/type-work controls and two readonly/never controls with mutable
+positives, each in strict and legacy checking, remain **owner boundary controls**,
+not native TypeScript agreement. Native cast acceptance does not authorize
+discarding runtime readonly qualifiers.
+
+### Modular implementation and focused acceptance
+
+`call_chains` separates postfix syntax, callee/receiver resolution, selected-call
+freshness and checking. It reuses the existing overload selector, type-argument,
+receiver and bounded inference paths. Short-circuit undefined stays distinct
+from a member's own optional type: an unchecked nullable callable is refused,
+while optional/non-null calls retain exact selected results. Nullable diagnostics
+distinguish null, undefined and both, and honor strictNullChecks disabled.
+The new route does not return before nested argument/construction, restricted
+member, mutation and readonly checks. The nested regression replay previously
+accepted invalid calls/construction; the corrected controls now reject them.
+
+Context-sensitive unannotated callback inputs widen their literal seeds without
+changing explicitly typed callback evidence. Selected identity-call freshness
+passes through optional/non-null chains into declaration emit; nullable fresh
+literal unions widen only at that declaration boundary. Tuple return errors
+retain the incompatible element and complete diagnostic reason. The declaration
+dependency fixed point retains private base classes required by the selected
+constructor result. Implementation incompatibility reports only the first
+failing overload per implementation, matching the native diagnostic array.
+
+Type erasure recognizes optional explicit type arguments and postfix non-null
+calls. The added execution control caught an intermediate regression that erased
+unary `!` before parentheses (`/private/tmp/bluets-gt4-unary-before.log`); postfix
+context now distinguishes it, without dropping native runtime evaluation effects.
+No runtime globals/capabilities, opaque compatibility types or larger budgets
+are introduced. New routing modules stay small; modified production files remain
+below the 1,200-line review threshold.
+
+The producer includes `bluets-overload-chains/1`; build-state epoch **14** rejects
+epochs 4–13 and retains cold/warm/rebuild controls. The corrected focused
+regression gate succeeds: **123 existing frontend tests plus six G-T4 tests**,
+including both ignored native oracles, with zero failures, ignored or filtered
+tests (`/private/tmp/bluets-gt4-regression-focused.log`).
+
+The first ordinary two-crate preflight stops with two return-diagnostic category
+regressions (`/private/tmp/bluets-gt4-preflight.log`); it is not accepted evidence.
+Tuple element counterparts now preserve BTS `ReturnTypeMismatch`, without
+reclassifying unrelated resource or readonly failures. A separate native/CLI
+probe also finds candidate-context contamination: a later generic callback
+widened the first candidate's `result = 1` to `result: number`. Both native
+signature-order controls are appended unchanged; literal context now belongs
+to the first preserving candidate, not a union of unrelated candidates.
+
+The corrected ordinary preflight restarts from its first target and succeeds
+in `/private/tmp/bluets-gt4-preflight-final.log`: **166 targets / 1,309 passed**,
+zero failed/filtered, 261 ignored. It excludes the not-yet-regenerated inventory
+suite and doc-tests, so it is not the final ordinary gate. Warnings-denied
+two-crate all-target Clippy and workspace formatting pass. Refreshing generated
+refusal source locations (not counts/classifications) resolves the preliminary
+tool-test stale-document failure; **13 Python and 15 Node tests** pass.
+
+G-T4 remains unchecked until a
+complete source-frozen oracle cohort, the final no-exclusion ordinary gate,
+formatting, warnings-denied Clippy and case/log/tool/document audits all pass.
+Implementation and completed measured data must be committed together. The
+broader G-T4 row stays open beyond this finite matrix; full parity stays OFF.
+
+### Source-bound complete replay
+
+Immutable backend tree: `d00654ecc8b9709700a260998ab6fffbd2897db5`.
+Source graph SHA-256:
+`e445f7e75f37c6056e5eaab96aae8cfcfb39f21ae5f9dbd29db27cdce5e1f476`.
+Base HEAD: `a0d6e391e85dab4404512cec66cec594d0da633e`.
+Source/case-provider checks pass with no missing inline providers. The complete
+**109-suite / 261-ignored-function** cohort succeeds from this frozen source/catalog
+and unchanged tool bodies, without fixture-write or filter environment overrides,
+in `/private/tmp/bluets-gt4-measurement-VIivAu`; driver log:
+`/private/tmp/bluets-gt4-measurement-run.log`. The run begins at
+`2026-10-21T02:43:25.704Z` and ends at `2026-10-21T03:20:57.519Z`:
+**572 passed, zero failed/ignored/filtered**, with all 261 pinned ignored
+functions actually executed. The original successful report is published
+byte-for-byte; no incomplete implementation or partial-cohort data is committed.
+
+The independent identity audit preserves all **13,045 previous assertions**
+(IDs, labels, source, selectors, units, classifications, scopes and reasons),
+plus the original 84 G-T4 observations. Exactly **106 additions** belong to
+this package: 102 native comparisons and four separate owner controls.
+The audit checks every original log hash and parsed result, all **63 oracle
+tool bodies**, the immutable source graph and the versioned report's exact
+bytes. Source/case checks and four-document status agree at **13,151 assertions**:
+**12,581 / 12,590 direct agreements**, 537 native-reference and 24 owner
+controls excluded, three open and six refused observations unchanged.
+
+This is **darwin-arm64 / Rust 1.98.0 (Homebrew)** compiler evidence, with Rust
+1.95 rustfmt, TypeScript 5.9.3, Acorn 8.15.0 and Node 26.7.0. It is not a new
+Windows VM/full-workspace milestone and does not impose hosted CI as a new gate.
+
+### Final acceptance (2026-10-21)
+
+The complete no-exclusion two-crate ordinary gate succeeds in
+`/private/tmp/bluets-gt4-ordinary-final.log`: **169 targets / 1,331 passed**,
+zero failed/filtered, 261 ignored. It includes all **22 inventory-integrity
+tests** and both doc-test targets. All 261 ignored functions separately succeed
+in the complete source-frozen oracle cohort; they are not unexecuted evidence.
+Final workspace Rust 1.95 formatting, warnings-denied two-crate all-target
+Clippy, **13 Python and 15 Node tests**, recorder syntax, source/case/catalog
+checks, independent log/tool/preserved-case audit, row/refusal accounting,
+whitespace and all four current-status blocks pass. Refusal accounting stays
+**213 sites / 11 areas**. No owner-policy allowance or budget was loosened.
+
+G-T4's finite package is complete; implementation and the corresponding
+completed measurement are submitted together. The broader inventory row stays
+open for candidate/operator/variance and imported/computed-chain compositions
+outside the frozen matrix. **15 Phase L packages remain unchecked; G-T8 is
+next. Full parity remains OFF.**
+
+Reproduction uses the pinned `tsc` and `acorn` commands in
+`/private/tmp/bluets-gt6-oracles-5c8vA3/node_modules/.bin/`, Node 26.7.0 and
+the shared-target environment `CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=0`,
+`CARGO_PROFILE_TEST_DEBUG=0`, `FORCE_COLOR=0`. Set `BLUEICE_BLUETSC_ORACLE`,
+`BLUEICE_ACORN_ORACLE` and `BLUEJS_REGEXP_WORKER` explicitly, with no fixture-write
+or `BLUETS_*` filter variables and no second target directory:
+
+```sh
+node development/browser_core/phase-18-bluets/tools/measure_compatibility_cases.cjs --output-dir <fresh-empty-directory> --staged-source
+cargo test --offline -p blueice-bluets -p blueice-bluets-bluejs --no-fail-fast
+cargo clippy --offline -p blueice-bluets -p blueice-bluets-bluejs --all-targets -- -D warnings
+env RUSTFMT=/Users/ephoton/.rustup/toolchains/1.95.0-aarch64-apple-darwin/bin/rustfmt cargo fmt --all -- --check
+python3 -m unittest discover -s development/browser_core/phase-18-bluets/tools -p 'test_*.py' -v
+node --test development/browser_core/phase-18-bluets/tools/*.test.cjs
+target/debug/examples/compatibility_inventory --check-cases
+target/debug/examples/compatibility_inventory --check
+python3 development/browser_core/phase-18-bluets/tools/account_inventory_rows.py --check
+python3 development/browser_core/phase-18-bluets/tools/check_compatibility_status.py --check
+```
+
+The original measurement directory is no longer empty; preserve it and choose
+a fresh directory for replay. The staged backend must equal the immutable tree
+above. Before committing, use the explicit `--check-cases-staged` /
+`--check-staged` source checks; the strict HEAD checks above run after commit.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Initial 84-observation failing replay | `1e0d093297dd2fff524ed23d1b5ca640b05dd33222c59148c308f1dc8f44ff50` |
+| Corrected frontend/G-T4 focused gate | `d690270d29d87c87fcda6175ae6a73d51264f1b42734166c5c2b526451a93d47` |
+| Corrected ordinary preflight | `9ad0024d3194b6c13ae1b3d75f5375a33efc2349dcb7122ab013fb93308e1253` |
+| Complete 109-suite cohort log | `19e0f0680e59c488661dabe970b3225682ed1184ec8df0c66bdae3296bfb7d60` |
+| Versioned measurement | `5dd0ee81551e51ec05a964612e2a1c146b4fbd9f009f282029bca2d17b94c07f` |
+| No-exclusion ordinary gate | `437a74c412981685260e70144453cc78cf44636d0d2025200d01d86c5b7b0196` |
+| Final warnings-denied Clippy | `40108eb5c2e432741fc7f36afdf5c793ec02b19e7b1ce5e51bdd2ba377bd26cb` |
+| Preserved-case/log/tool identity audit | `6ff4259abe62d4fbce00298522941c899b8fad9a0ad3acd6e8410613cbe0968a` |
+
+## Phase L — G-T8 implementation
+
+### Native-first scope (2026-10-22)
+
+Base HEAD: `b6b6f44e4f856c128bda48444c6821048422a87e`.
+The unmodified production compiler is replayed against pinned TypeScript
+**5.9.3**, strict ES2022/ESNext, an explicit ES2022 library, LF and no ambient
+type packages. `gt8_return_context` fixes **40 accepted/rejected pairs / 80
+producer observations** across all six named areas: freshness, contextual
+returns, getter/method members, async results, generators and local recursion.
+Each accepted graph retains exact declarations: **40 graphs / 47 files**,
+native bidirectional consumers, **80 downstream accept/reject diagnostic
+observations**, Acorn **8.15.0** syntax and **four Node executions**.
+Verdict/diagnostic arrays include UTF-16 primary and related module spans.
+
+The preliminary value-import consumer harness correctly hits the existing
+declaration-only owner boundary; those refusals are not 40 language bugs and
+are not removed from production. Consumers now use type-only imported value
+queries and declared local observations, so they remain entirely static.
+A separate owner control requires the original value-import source to stay
+refused in both strict and legacy checking, while native TypeScript accepts it.
+Two configured return-expansion/parser-depth controls also remain separate
+from TypeScript agreement. All **80 original producer observations** retain
+identical sources, options, verdicts, diagnostics, declarations and execution;
+only the consumer harness and its independently re-recorded native positions
+change. No existing versioned fixture or production code is edited at this point.
+
+The corrected public-boundary replay fails with **79 mismatches** in
+`/private/tmp/bluets-gt8-static-consumers-before.log`: imported freshness,
+contextual returns, unknown object getter/method results, readonly getter
+surface, class forward returns, async-generator inference, mutual recursion
+diagnostics and concrete type-query diagnostic presentation. The retention,
+owner-policy and resource-control tests pass; no new expectation is softened.
+The earlier mixed owner/language result is retained in
+`/private/tmp/bluets-gt8-frozen-before.log` and is not the corrected baseline.
+
+Frozen input SHA-256:
+`f33c634a33f4bbf6d917a4ce249e8909c843c1e4712658f1a9969d7710380419`.
+Frozen native reference SHA-256:
+`176074abced288fff1349e19d305a30a0bfaad792d7406316ab135848688270c`.
+Implementation must preserve these native expectations, all **13,151** prior
+case assertions, source/owner confinement, readonly/runtime policy and existing
+budgets. G-T8 remains unchecked until its complete ordinary/oracle, format,
+Clippy and evidence/document gates pass; implementation and matching completed
+measurement are committed together. The broader G-T8 row remains open and
+full parity stays OFF. This is a darwin-arm64 compiler leaf, not a new Windows
+VM/full-workspace milestone or a new hosted-CI prerequisite.
+
+### Modular implementation and regression acceptance
+
+Return inference separates expression contexts and literal provenance into
+`return_inference/context.rs` and `freshness.rs`. Contexts guide actual return
+expressions; they never substitute an expected type for an unproven result.
+Object/union/array returns retain their contextual members. Object methods and
+getters reuse structured bodies, inferred defaults and the receiver surface;
+getter-only properties remain readonly. A bounded class-member fixed point
+resolves forward method/getter dependencies without raising expansion limits.
+
+Freshness follows lexical bindings and only already-authorized import edges,
+distinguishing unannotated literal origins from annotations and const assertions.
+Fresh call/getter results keep checker precision while mutable declaration
+unions widen at the declaration boundary. Async results await their values;
+generator yields preserve regular literals, and async generators publish
+`AsyncGenerator` rather than a synchronous wrapper. Mutual local inference
+cycles diagnose every participating function; direct tail recursion and the
+configured failure controls remain bounded.
+
+The declaration consumer requires static readback of the compiler's own output.
+Declaration-only classes accept signatures but reject method/getter bodies,
+field initializers, static blocks and decorators; they emit no JavaScript.
+An import **inside a declaration module** is a static graph edge, including
+native value-style import spelling used only by declarations. This does not
+make a source consumer's value import of that declaration runtime-backed:
+the original strict/legacy denial remains tested. Canonical loader authority,
+opaque handles and runtime capability policy are unchanged. Declared exported
+variables, class-method record formatting, imported private alias display and
+query/property diagnostic origins retain exact native output.
+
+The original async-generator consumer reaches the configured expansion limit
+only because its otherwise identical library arguments use different string
+quote spellings (`/private/tmp/bluets-gt8-last-relation-trace.log`). A narrow
+library-instantiation identity comparison decodes equal string literal arguments
+before repeatedly expanding the recursive iterator protocol. It grants no
+subtyping shortcut for different arguments, owner replacements or readonly
+qualifiers, and no budget or `any`/`unknown` allowance is enlarged. Temporary
+diagnostic tracing is removed from production.
+
+Regression checks find real intermediate failures; none is accepted as a
+completed gate. The first selected replay stops at six G-T1 exact declarations:
+flow analysis treated an unannotated arrow's own pre-flow provisional signature
+as a contextual return expectation. Source-context selection now distinguishes
+that initializer from an actual annotation. The second replay exposes G-T2
+callback parameters shadowing a module variable with the same name: provenance
+now uses lexical binding identity instead of following that module namesake.
+It also exposes two G-T6 diagnostic reasons expanded past the native generic
+argument comparison; the original named comparison is retained. All old native
+sources and expectations remain untouched.
+
+The corrected replay restarts from its first target and passes **13 targets /
+185 tests**, with zero failed/ignored/filtered functions, in
+`/private/tmp/bluets-gt8-regression-third.log`. It covers the 123 frontend tests,
+G-T1's flow and 90 exact library-profile declarations, G-T2 through G-T6, G-T8,
+the previous return/declaration matrices and async-generator context, including
+every ignored oracle in that selected set. It is not the complete oracle cohort.
+All six G-T8 tests pass, including 80 producer observations, 47 exact declaration
+files, 80 static downstream observations, four executions and the owner/budget
+controls. Source data hashes above remain unchanged.
+
+The producer includes `bluets-return-context/1`; build-state epoch **15** rejects
+epochs 4–14 and retains cold/warm/rebuild controls. Modified production files
+remain below the 1,200-line review threshold. Complete two-crate ordinary tests,
+the source-frozen full cohort, formatting, warnings-denied Clippy and all
+source/case/log/tool/document checks still determine final acceptance. G-T8 is
+not checked or committed on selected-test results alone.
+
+The first complete ordinary preflight stops at `diagnostics_matrix`: verdicts,
+codes and positions pass, but ten existing class/private-property presentation
+observations lose their nominal explanation. This failure is retained in
+`/private/tmp/bluets-gt8-preflight.log`, not accepted as green evidence. The
+original nominal/generic reason now takes priority; structural expansion is
+only a fallback when that original reason is empty. No expected diagnostic,
+private identity or owner-policy allowance is changed. The complete two-crate
+preflight restarts from its first target in
+`/private/tmp/bluets-gt8-preflight-second.log`, collecting every target result.
+
+The corrected ordinary preflight succeeds: **167 targets / 1,313 passed**, zero
+failed/filtered, 263 ignored. It deliberately excludes the inventory suite and
+doc-tests until the completed case measurement is regenerated; it is not the
+final ordinary gate. Warnings-denied two-crate all-target Clippy, workspace
+Rust 1.95 formatting and 15 Node tool tests pass. The one Clippy nested-if lint
+is fixed by combining the unchanged declaration guard conditions. The final
+G-T8 focused replay passes all **six tests**, including both ignored native
+oracles, in `/private/tmp/bluets-gt8-focused-final.log`.
+
+### Source-bound complete replay
+
+Immutable backend tree: `b2070eb084f03cff84b53e25269844e2d100a3d8`.
+Source graph SHA-256:
+`09671b3ebdc55053d03abcc0e067eeb9fa94776f3dd284f5f06ef5c1275393aa`.
+Base HEAD: `b6b6f44e4f856c128bda48444c6821048422a87e`.
+Suite/catalog checks and primary-provider audit pass with no missing inline
+providers. The complete **110-suite / 263-ignored-function** cohort runs from
+this frozen source/catalog and **64 unchanged oracle tool bodies**, with no
+fixture-write or filter environment variables, in
+`/private/tmp/bluets-gt8-measurement-z1WvZv`; driver log:
+`/private/tmp/bluets-gt8-measurement-run.log`. Only a complete successful replay
+is publishable evidence; no partial cohort or implementation-only commit is
+submitted. G-T8 stays unchecked until the complete final gates pass.
+
+This is **darwin-arm64 / Rust 1.98.0 (Homebrew)** compiler evidence, with Rust
+1.95 rustfmt, TypeScript 5.9.3, Acorn 8.15.0 and Node 26.7.0. It is not a new
+Windows VM, full-workspace or hosted-CI acceptance run.
+
+The first complete replay succeeds at **110 suites / 578 tests**, including
+all 263 originally ignored functions, finishing at
+`2026-10-22T02:28:43.520Z`. Its independent identity/log audit confirms all
+13,151 old assertions, all 80 original G-T8 producer observations and the
+frozen native fixture hashes remain unchanged. Publication then exposes one
+stale Python negative test: its literal `213 refusal sites` is absent after
+the measured async-generator inference removes one refusal, so the intended
+tamper changes nothing. The test now derives the actual refusal header and
+asserts its presence before replacing it with a false count. All 13 Python
+tests pass without weakening the status validator. Because this test body is
+included in the 64 tool hashes, the first replay is retained as intermediate
+evidence only; a complete new replay with the corrected tool body is required
+before final publication. No compiler, fixture, case classification or native
+expectation changes for this tool-test repair.
+
+The no-exclusion ordinary compiler gate passes **170 targets / 1,335 tests**,
+zero failed/filtered, with 263 ignored functions covered by the separate complete
+oracle replay. The 22 inventory tests and both crates' doc-tests are included.
+Log: `/private/tmp/bluets-gt8-ordinary-final.log`;
+SHA-256: `09eff00a7cefb84ede43b5009e18a198f430ba7ec6ef7f1721b02d6a7100fca4`.
+Final workspace rustfmt and warnings-denied two-crate all-target Clippy pass;
+Python tool tests pass 13/13 and Node tool tests pass 15/15. The final full
+replay restarts from suite 1 with the same immutable backend tree and graph in
+`/private/tmp/bluets-gt8-measurement-final-qJNhU6`; driver log:
+`/private/tmp/bluets-gt8-measurement-final-run.log`. Its frozen status-test body
+SHA-256 is `44f976a9d1af48ef57bc0e39a59632a03699fd5bc39fb23b07ae58d3f0371d4a`.
+No backend, native fixture or oracle tool body changes during this replay.
+
+### Final acceptance — 2026-10-22
+
+The corrected-tool complete replay succeeds from `2026-10-22T02:36:30.393Z`
+through `2026-10-22T03:11:26.984Z`: **110 suites / 578 tests**, zero
+failed/ignored/filtered, including all **263 originally ignored functions**.
+The backend tree and source graph remain exactly the frozen values above;
+the 64 tool-body hashes match both replay endpoints and the published report.
+The final G-T8 matrix passes all 80 native producer observations, 40 declaration
+graphs / 47 byte-exact `.d.ts` files, 80 downstream diagnostic observations,
+bidirectional native consumers, ES2022 syntax checks, four executions and three
+separate owner/budget controls. No union-order exception is introduced.
+
+After publishing this complete report, the ordinary compiler gate is rerun
+from its first target and passes **170 targets / 1,335 tests**, zero
+failed/filtered, with 263 ignored functions covered by the complete replay.
+All 22 inventory tests and both crates' doc-tests are included. Workspace
+Rust 1.95 formatting, warnings-denied two-crate all-target Clippy, 13 Python
+and 15 Node tool tests, staged source/case checks, row/status consistency and
+whitespace checks pass. Source refusals are **212 in 11 areas**; removing the
+old unannotated async-generator refusal does not change any of the six
+retained refused case observations. All 29 modified production files stay
+below 1,200 lines (largest: 1,091); all four new source files have MPL headers.
+
+The independent identity audit preserves every one of the **13,151** old
+assertions and every original G-T8 producer projection. It checks both frozen
+fixture hashes, all 110 log digests and exact libtest summaries, all 64 current
+tool hashes, backend/graph bindings and byte-identical published measurement.
+The **83** additions are 80 direct observations and three separate owner/budget
+controls, with no changed classification or policy allowance. Current total:
+**13,234 assertions; 12,661/12,670 direct agreements, three open and six refused;
+537 native-reference and 27 owner controls**, excluded from direct agreement.
+
+| Final evidence | SHA-256 |
+| --- | --- |
+| `COMPATIBILITY_MEASUREMENT.json` | `3abfbe48bdf7242795002ec772a7f748804b348dc0cc588161bf301dc18980d7` |
+| `/private/tmp/bluets-gt8-ordinary-accepted.log` | `64549541441e1875e20a6339cb1077ecfbf17364a0d500537bfa14479f1ff964` |
+| `/private/tmp/bluets-gt8-final-identity-audit.json` | `193eec9d7c082fd2fdcddc44f86745668a2599121674e64eae343c8ce3f883fd` |
+| `/private/tmp/bluets-gt8-measurement-final-run.log` | `195ad9af4827a22e8d6a9cc1c9f09593b389892e1d82b4ac5cb7addea6807ab3` |
+
+Commands used from the repository root (a new replay requires a new empty
+measurement directory; never overwrite the recorded cohort):
+
+```sh
+export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+export BLUEICE_BLUETSC_ORACLE=/private/tmp/bluets-gt6-oracles-5c8vA3/node_modules/.bin/tsc
+export BLUEICE_ACORN_ORACLE=/private/tmp/bluets-gt6-oracles-5c8vA3/node_modules/.bin/acorn
+export BLUEJS_REGEXP_WORKER=/Users/ephoton/git/blueice-bluets/target/debug/bluejs-regexp-worker
+export FORCE_COLOR=0
+node development/browser_core/phase-18-bluets/tools/measure_compatibility_cases.cjs --output-dir /private/tmp/bluets-gt8-measurement-final-qJNhU6 --staged-source
+target/debug/examples/compatibility_inventory --write-cases backend-tree:b2070eb084f03cff84b53e25269844e2d100a3d8 /private/tmp/bluets-gt8-measurement-final-qJNhU6/measurement.json
+target/debug/examples/compatibility_inventory --write backend-tree:b2070eb084f03cff84b53e25269844e2d100a3d8
+python3 development/browser_core/phase-18-bluets/tools/account_inventory_rows.py --write
+python3 development/browser_core/phase-18-bluets/tools/check_compatibility_status.py --write
+cargo test --offline -p blueice-bluets -p blueice-bluets-bluejs --no-fail-fast
+env RUSTFMT=/Users/ephoton/.rustup/toolchains/1.95.0-aarch64-apple-darwin/bin/rustfmt cargo fmt --all -- --check
+cargo clippy --offline -p blueice-bluets -p blueice-bluets-bluejs --all-targets -- -D warnings
+python3 -m unittest discover -s development/browser_core/phase-18-bluets/tools -p 'test_*.py'
+node --test development/browser_core/phase-18-bluets/tools/*.test.cjs
+target/debug/examples/compatibility_inventory --check-cases-staged
+target/debug/examples/compatibility_inventory --check-staged
+python3 development/browser_core/phase-18-bluets/tools/account_inventory_rows.py --check
+python3 development/browser_core/phase-18-bluets/tools/check_compatibility_status.py --check
+git diff --check
+```
+
+Tool logs are `/private/tmp/bluets-gt8-python-accepted.log`,
+`/private/tmp/bluets-gt8-node-accepted.log`,
+`/private/tmp/bluets-gt8-fmt-accepted.log` and
+`/private/tmp/bluets-gt8-clippy-accepted.log`; refusal and maintainability audits
+are `/private/tmp/bluets-gt8-refusals-accepted.log` and
+`/private/tmp/bluets-gt8-maintainability-audit.json`. Per-suite function names,
+durations and log hashes are in the versioned measurement; the driver invokes
+each compiled harness with `--include-ignored`.
+
+The finite TODO G-T8 item is complete. **14 finite packages remain; next is
+G-T7.** The broader G-T8 feature row remains open for the unmeasured
+compositions named in the inventory; full TypeScript parity stays **OFF**.
+This is darwin-arm64 compiler-leaf evidence, not a new full-workspace,
+Windows VM or hosted-CI run; the accepted historical Windows 82/82 baseline
+keeps its original source/platform scope.
+
+## Phase L — G-T7 implementation
+
+### Native-first manifest — 2026-10-22
+
+Base HEAD: `4a370cbdafed6b9d442ed978f22061fa656714fd`.
+Before production changes, correct STANDARD_LIBRARY's stale version/parser
+claims against actual v2 source selection, existing generic construct signatures
+and G-T8's static declaration classes. No parser feature is reimplemented just
+to replace a legacy library descriptor. The original declaration model and
+capability policy remain distinct from native runtime availability.
+
+Freeze **217 accepted/rejected pairs / 434 native API observations** in 19
+families, plus **14** explicit-library/ES5-emit observations (seven eligible
+ES2015–ES2022 libraries and their predecessors). There are **224 accepted
+declaration graphs/files**, **434 downstream diagnostic observations**, native
+bidirectional declaration consumers, syntax checks and **five executions**.
+Owner replacement, runtime denial, source confinement, content/version identity
+and resource bounds are **five separate controls**, not native agreement.
+
+Input SHA-256:
+`75c49e16d6c11e6525f3a6c57953d9f97d0c73144bf329cd07a8e1f1cb47ce01`.
+Native reference SHA-256:
+`b0cc75d97883aabc4cb02ca381cf4d18c333f3e54f2f98b16b9336ccdf78b275`.
+The recorder uses only TypeScript 5.9.3; BlueTS does not generate expectations.
+Native exploration corrects an initial assumption about zero-argument RegExp
+construction: 5.9.3 requires a pattern, so that named form remains a native
+rejection control rather than adopting JavaScript runtime permissiveness.
+Library-related locations are normalized to public library basenames, never
+machine-specific npm paths, with complete UTF-16 spans and related diagnostics.
+
+The initial public-boundary replay fails with 534 mismatches in
+`/private/tmp/bluets-gt7-frozen-before.log`, including a harness error: MapLoader's
+literal `.js` resolution cannot read the frozen downstream `.d.ts`. Fix only
+the fixture loader to resolve `.js` to an already-owned `.ts`/`.d.ts`, rejecting
+path traversal; retain all source/native bytes. The corrected baseline is
+`/private/tmp/bluets-gt7-static-consumers-before.log`. Owner and identity tests
+also expose real `any` constructor acceptance and missing Math declarations.
+Neither failure is accepted as completed evidence.
+
+G-T7 stays unchecked until complete implementation, regressions, source-frozen
+full replay, ordinary tests and evidence gates pass. All 13,234 previous
+assertions, native inputs, owner precedence, canonical loader confinement,
+readonly/opaque boundaries and budgets must remain intact. This is a scoped
+darwin-arm64 compiler leaf; no new VM, full-workspace or hosted-CI acceptance
+claim is inferred, and full TypeScript parity stays OFF.
+
+### Implementation and preflight — 2026-10-22 (not final acceptance)
+
+The corrected pre-implementation baseline has 531 mismatches, not the loader's
+534. Keep both frozen input hashes unchanged throughout implementation.
+The original v3 layers replace opaque constructor/member descriptors with
+parsed call/new/overload records, precise generic callback/Promise results,
+computed iterator identities, selected Intl/Reflect APIs and buffer/typed-array/
+Atomics declarations. Library selection remains independent of emit syntax.
+Owner declarations are protected before refinement; static type-only namespace
+queries do not publish runtime imports, and `require_declared_global_calls`
+also gates `new` instead of permitting an undeclared built-in constructor.
+
+Supporting inference changes are modular: candidate/index/protocol collection,
+forward generic constraints, explicit callback contexts, mapped tuple contexts,
+conditional result materialization and primitive-property literal preservation.
+Recursive comparisons of trusted library interfaces use active-pair structural
+checking, not a Promise-name acceptance shortcut. Native `unknown` generator
+inputs use the checked unknown type rather than an opaque inference placeholder.
+Embedded declaration dependency scanning no longer repeatedly charges every
+static member as an owner generic expansion; actual arguments, conditional
+evaluation, user definitions and selected relations retain the same owner
+budget. No limit, stack size, runtime capability or fixture allowance is raised.
+
+The first complete G-T7-only preflight passes all six then-current tests,
+including both native oracle functions, in 28.22 seconds:
+`/private/tmp/bluets-gt7-full-native-preflight.log`. This covers all 448 native
+API/profile observations, 224 exact declarations, downstream/native consumers,
+syntax and five executions; it is not the immutable full-cohort evidence.
+Additional regressions cover generic constraints and mapped tuples independent
+of library names, rejected Promise-like assignments, owner replacement,
+namespace type/value separation and regexp/division/comment token boundaries.
+
+The first old-suite regression exposes callback-candidate context leakage;
+the second fixes that but finds missing `Object.hasOwn` after namespace cutover
+and opaque-versus-checked generator unknown inputs. Repair those implementation
+issues without editing the old observations. The first complete ordinary
+two-crate preflight finishes with four failed targets, recorded in
+`/private/tmp/bluets-gt7-ordinary-preflight.log`: stale inventory binding,
+diagnostic presentation, invocation-local instantiation counts and target
+protocols. This is failed preflight evidence, not an accepted ordinary gate.
+Repair constructor/explicit-argument diagnostics against the old frozen records;
+derive unshadowed intrinsic symbol aliases directly from static metadata instead
+of counting them as owner instantiations. Preserve a single covariant union
+argument as a union candidate and reject the wrong literal-discriminant branch
+before collecting its payload, including optional iterator `done` fields.
+The repaired G-T7 matrix and seven reused old diagnostic observations pass in
+`/private/tmp/bluets-gt7-regressions-repaired3.log`; nested compile counters and
+target protocols also pass their focused replay. No old reference is rewritten.
+Cache epoch is 16, generic inference identity 3, lexical flow 11 and diagnostic
+metadata 4. Source-frozen measurement and final ordinary/format/Clippy/tool/
+identity checks are still required before marking or committing G-T7.
+
+### Source-frozen replay — 2026-10-22
+
+Freeze backend tree `62ccfc78ba313e40527b29b4da9af4791d77ccde` from index root
+`0eba5cbb10ba58792d6955953c906dfa2fd45312`, based on HEAD `4a370cbd`.
+The exact source graph is
+`ddbd29a71054ead392ea2b496e10cdf32b45f8a5859385f3f115c77907a781d0`.
+The source catalog selects 111 suites / 265 ignored functions. The driver
+records all 65 tool-body hashes before execution and rechecks them and the
+immutable staged source at completion. No code, native fixture or tool body
+may change during this replay.
+
+Before freezing, the 18-target focused gate passes 331 tests, zero failed,
+with 32 ignored functions deferred to the full replay:
+`/private/tmp/bluets-gt7-source-freeze-preflight.log`. Warnings-denied all-target
+two-crate Clippy and Rust 1.95 formatting pass. The modified production modules
+remain below 1,200 lines (largest 1,173), with MPL headers on new source files.
+The source-provider audit has no missing providers; G-T7 contributes 448
+compared observations plus five separate owner controls, not 453 agreements.
+
+Full replay directory:
+`/private/tmp/bluets-gt7-measurement-final.zB0WL6`.
+Driver log: `/private/tmp/bluets-gt7-measurement-final-run.log`.
+The complete replay succeeds: **111 suites / 585 tests**, including all
+**265 selected ignored functions**, zero failed, ignored or filtered tests.
+It runs from `2026-10-22T07:35:38.636Z` to `2026-10-22T08:30:36.961Z` on
+darwin-arm64 / Rust 1.98.0. Both endpoint source checks and all 65 tool-body
+hashes agree. G-T7 itself passes all seven tests in 42.04 seconds.
+The published measurement SHA-256 is
+`c6eb97f60bcb8201f99d3215c03934fc9177dd4791c0562d880c4663352fe4b5`.
+
+Publish only this complete measurement. The independent audit verifies every
+suite log digest and exact libtest summary, unchanged frozen native inputs,
+all 13,234 previous **suite-qualified** assertion identities and expectations,
+and exactly 453 additions in G-T7: 448 agreements plus five owner controls.
+The resulting denominator is **13,687**, with **13,109/13,118** direct agreements;
+the three open and six refused observations remain, alongside 537 native-only
+and 32 owner controls. Audit: `/private/tmp/bluets-gt7-final-identity-audit.json`.
+
+### Final acceptance — 2026-10-22
+
+After publication, rerun the ordinary gate from the first target with
+`--no-fail-fast`, not just the four earlier failed targets. All **171 targets /
+1,341 tests** pass, zero failed or filtered; both crate doctests succeed.
+The 265 ordinarily ignored functions have all executed in the complete native
+cohort above. The ordinary gate takes 1,569.29 seconds. Inventory's 22 tests,
+the complete diagnostic corpus, invocation-local performance counters and
+target protocols now all pass. The failed preflight remains failed history;
+none of its output is spliced into the accepted measurement.
+
+Final workspace formatting uses Rust 1.95 rustfmt; the compiler and all-target
+two-crate Clippy use Rust 1.98.0. Warnings-denied Clippy succeeds, reusing the
+unchanged source's artifacts from the 22.63-second pre-freeze Clippy gate.
+Python evidence-tool tests pass **13/13** and Node tool tests **15/15**.
+Case/suite regeneration checks, all 23 broader feature rows, 212 refusal sites
+in 11 areas, four current-status documents, log/tool digests, source identity,
+new MPL headers and `git diff --check` all pass. The 57 modified production
+modules are below 1,200 lines; the largest is 1,173 lines.
+
+All Cargo commands use the existing `target` sequentially, with
+`CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=0` and
+`CARGO_PROFILE_TEST_DEBUG=0`. The native tools are isolated, pinned installations:
+
+```sh
+export BLUEICE_BLUETSC_ORACLE=/private/tmp/bluets-gt6-oracles-5c8vA3/node_modules/.bin/tsc
+export BLUEICE_ACORN_ORACLE=/private/tmp/bluets-gt6-oracles-5c8vA3/node_modules/.bin/acorn
+export BLUEJS_REGEXP_WORKER=/Users/ephoton/git/blueice-bluets/target/debug/bluejs-regexp-worker
+export FORCE_COLOR=0
+node development/browser_core/phase-18-bluets/tools/measure_compatibility_cases.cjs --output-dir /private/tmp/bluets-gt7-measurement-final.zB0WL6 --staged-source
+target/debug/examples/compatibility_inventory --write-cases backend-tree:62ccfc78ba313e40527b29b4da9af4791d77ccde /private/tmp/bluets-gt7-measurement-final.zB0WL6/measurement.json
+target/debug/examples/compatibility_inventory --write backend-tree:62ccfc78ba313e40527b29b4da9af4791d77ccde
+python3 development/browser_core/phase-18-bluets/tools/account_inventory_rows.py --write
+python3 development/browser_core/phase-18-bluets/tools/check_compatibility_status.py --write
+cargo test --offline -p blueice-bluets -p blueice-bluets-bluejs --no-fail-fast
+env RUSTFMT=/Users/ephoton/.rustup/toolchains/1.95.0-aarch64-apple-darwin/bin/rustfmt cargo fmt --all -- --check
+cargo clippy --offline -p blueice-bluets -p blueice-bluets-bluejs --all-targets -- -D warnings
+python3 -m unittest discover -s development/browser_core/phase-18-bluets/tools -p 'test_*.py'
+node --test development/browser_core/phase-18-bluets/tools/*.test.cjs
+target/debug/examples/compatibility_inventory --check-cases-staged
+target/debug/examples/compatibility_inventory --check-staged
+python3 development/browser_core/phase-18-bluets/tools/account_inventory_rows.py --check
+python3 development/browser_core/phase-18-bluets/tools/check_compatibility_status.py --check
+git diff --check
+```
+
+Retain the complete cohort logs in the replay directory above. Additional gate
+logs and their SHA-256 digests are:
+
+| Gate | Log under `/private/tmp/` | SHA-256 |
+| --- | --- | --- |
+| Ordinary two-crate tests | `bluets-gt7-ordinary-accepted.log` | `ae4a28f894e7e07626025ed63aebcaa1df569d66113376f52a217cd71f00ef11` |
+| Warnings-denied Clippy | `bluets-gt7-clippy-accepted.log` | `5f937bcea6d29f6fa65ea37f9024f848b9cdfcc681d62f5a2e2ad029faf60b28` |
+| Workspace formatting | `bluets-gt7-fmt-accepted.log` | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| Python tool tests | `bluets-gt7-python-accepted.log` | `4764d4ff71f4d996929cdeae722302f1953cbd50aca914d080c1c93a998a59b3` |
+| Node tool tests | `bluets-gt7-node-accepted.log` | `84d96e863956cb1f0bba53e50013c144fa8247a3f90289c1a42527f62c5cbc3d` |
+| Source/case/log/tool/maintenance audit | `bluets-gt7-final-identity-audit.json` | `8cfe6ad9f9056e36f49a6caa29b4b153bdb3568a8c725fd6e285eb9957c3ded5` |
+
+The finite G-T7 checklist item is complete. **13 finite packages remain; next
+is G-T10.** The broader G-T7 inventory row stays open for the full catalogs and
+unmeasured compositions explicitly listed in `STANDARD_LIBRARY.md`; full
+TypeScript parity stays **OFF**. Owner replacement, canonical source confinement,
+type/value separation and unchanged resource budgets remain enforced. This is
+darwin-arm64 compiler-leaf acceptance, not a new complete-workspace, Windows VM
+or hosted-CI run. Historical Windows 82/82 evidence retains its original scope.
+
+## Phase L — G-T10 implementation
+
+### Native-first matrix and failing boundary — 2026-10-22
+
+Base HEAD: `26d25e02dc228f4a4b390b248f84fd9110043bd7`.
+Before changing production code, freeze 30 accepted/rejected forms and nine
+additional rejection forms in `gt10_import_types`: **133 native observations**,
+**58 accepted declaration graphs / 118 emitted `.d.ts` files**, 116 downstream
+diagnostic observations and 15 Node executions. ESM/CommonJS use ES2022 syntax;
+the verbatim controls use ESM. Compare complete diagnostics/UTF-16 positions,
+exact declaration bytes, native bidirectional consumers, complete emitted
+import retention/elision, selected-edition syntax and execution.
+
+Input SHA-256: `3648f1766c12f85e3a319c537be426a9bed0396f6231de8f2720c7a357038f1c`.
+Native reference SHA-256:
+`204e8e4266bc22c06221c61a9123eb4457b3aeb2a616ef131e4520ca2a5605a4`.
+The original recorder uses only pinned TypeScript 5.9.3. Canonicalize graph-key
+order, not declaration bytes. Normalize only its virtual project prefix in
+native diagnostic paths; keep all other message text and primary/related
+UTF-16 spans. Explicit ES2022/DOM native libs retain console-side-effect
+observations; `skipDefaultLibCheck` skips only vendor default-library checking,
+not owned `.d.ts` files. No DOM/runtime authority is granted to BlueTS.
+
+The first replay records **117 mismatches** in
+`/private/tmp/bluets-gt10-frozen-before.log`; its initial native diagnostic
+messages still contain the recorder's machine-specific virtual prefix.
+After portable path normalization and adding all five separate owner controls,
+`/private/tmp/bluets-gt10-baseline-complete.log` finishes **one passed / six
+failed / two ignored**. The matrix remains 117 mismatches; all five owner
+groups fail before production changes. These are failing baseline records,
+not completed acceptance. Native generation log:
+`/private/tmp/bluets-gt10-native-frozen.log`.
+
+The five controls are canonical host-edge confinement, declaration/runtime
+separation, shared module/edge/depth/byte/expansion limits, incremental changes/
+missing/restored type dependencies and non-execution of type dependencies.
+Keep all 13,687 old suite-qualified identities, native expectations and policy
+boundaries intact. G-T10 explicitly owns the recorded type-only-namespace
+value-import gap: only its two old refusal classifications may become
+agreements after actual native agreement, with neither case removed. Every
+other old classification/expectation remains unchanged.
+G-T10 stays unchecked until the full source-frozen cohort and all ordinary,
+formatting, warnings-denied Clippy and evidence gates pass. Implementation and
+its corresponding completed measurement must be committed together. Broader
+unmeasured compositions and full TypeScript parity remain open.
+
+### Implementation and preflight (not final acceptance)
+
+Import queries have owner-qualified internal identities and preserve their
+original source spelling in declarations. Their dependencies reuse the existing
+authorized resolver, graph limits and fingerprints. Static binding follows
+already-authorized edges once, retains private recursive alias closure and
+export visibility, and never installs an executable binding. Named/default/
+qualified generic surfaces, callable queries, merged declarations, operator
+projections and declaration-only re-exports use the existing type machinery.
+The original conditional `ReturnType` library declaration supplies the measured
+callable-query prerequisite. No work budget or stack limit was raised.
+
+Import elision uses lexical binding identities, not identifier spelling. A
+failed native execution exposed a real imported `Counter` being erased; the
+erasure index now seeds import binding identities independently of value
+checking, preserving live value uses and shadowing. Verbatim imports retain
+their source form and report native TS1484 for the measured type-only misuse.
+Inferred declarations never expose private internal query keys. Complete
+primary/related diagnostics retain imported declaration provenance and bounded
+recursive structural context rather than fixture-specific name exceptions.
+
+Checker/module-export caches advance to epoch 17 / exports v5; type operators
+advance to profile 4 and diagnostic presentation to v5. Existing stale-state
+tests reject the old epochs. The incremental owner controls check changed,
+missing and restored dependencies, including transactional retention of the
+last successful cache after failure and a valid byte-identical restoration hit.
+
+Preflight history remains separate from accepted evidence:
+
+- `/private/tmp/bluets-gt10-native-preflight2.log`: eight passed / one failed;
+  native import retention/execution caught the erased value import.
+- `/private/tmp/bluets-gt10-native-preflight3.log`: all nine tests passed,
+  including both ignored native functions, all 133 comparisons, 58 exact
+  declaration graphs, 116 downstream observations and 15 executions.
+- `/private/tmp/bluets-gt10-regressions-preflight.log`: 349 passed / one failed /
+  35 ignored. The sole failure was the stale G-C1 assertion expecting epoch 16;
+  it now requires 17 and checks stale epochs 4–16.
+- `/private/tmp/bluets-gt10-regressions-native-preflight.log`: all **23 targets /
+  385 tests passed, zero ignored**, including the focused G-T1–G-T8/G-T10 native
+  regressions, 253 library unit tests and project/cache/namespace regressions.
+- `/private/tmp/bluets-gt10-clippy-preflight.log`: warnings-denied Clippy for
+  both BlueTS crates and all their targets passed.
+- `/private/tmp/bluets-gt10-diagnostics-native-preflight.log`: all **three
+  targets / eleven tests passed, zero ignored**, including the unchanged full
+  diagnostic corpus, native presentation and project-coordinate matrices.
+- `/private/tmp/bluets-gt10-node-tools-preflight.log`: all fifteen Node tooling
+  tests passed. Workspace formatting passed with the repository's Rust 1.95
+  rustfmt; no alternate target directory was created.
+- `/private/tmp/bluets-gt10-maintainability-preflight.json`: new source headers
+  and frozen fixture hashes verified; all 38 changed production modules remain
+  below 1,200 lines (largest: parser 1,196; emitter 1,179; namespace binder 1,167).
+
+These focused results do not yet complete G-T10. The old diagnostic matrix,
+immutable-source whole oracle cohort, ordinary two-crate gate and publication
+audits must also pass before checking the item or committing.
+
+### Rejected first immutable-source cohort
+
+The staged implementation is frozen as root tree
+`df812c1a21aa6db303cad6e9112deb4cd21ee56f`, with compiler/oracle source
+`backend-tree:da4c18e1bba5fe234d1eab1ed17dfc5b65d4b219` and input graph SHA-256
+`8ff9700e3ad4307db2bd304d471064890806ff66334b03da6ec1581ee2444751`.
+The primary-source audit finds all 112 suite providers, including G-T10's
+133 comparisons and five separate controls, with no missing inline provider.
+That source audit is deliberately not publishable measurement evidence.
+
+The complete cohort runs without recording/filter variables, with
+`BLUEICE_BLUETSC_ORACLE=/private/tmp/bluets-gt6-oracles-5c8vA3/node_modules/.bin/tsc`,
+`BLUEICE_ACORN_ORACLE=/private/tmp/bluets-gt6-oracles-5c8vA3/node_modules/.bin/acorn`,
+`BLUEJS_REGEXP_WORKER=/Users/ephoton/git/blueice-bluets/target/debug/bluejs-regexp-worker`,
+`FORCE_COLOR=0`, `CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=0` and
+`CARGO_PROFILE_TEST_DEBUG=0`. Cargo commands remain sequential on the existing
+target. Tool versions are Rust 1.98.0, Node 26.7.0, TypeScript 5.9.3 and Acorn
+8.15.0 on darwin-arm64.
+
+```sh
+cargo run --offline -p blueice-bluets --example compatibility_inventory -- \
+  --write backend-tree:da4c18e1bba5fe234d1eab1ed17dfc5b65d4b219
+target/debug/examples/compatibility_inventory --cases-audit \
+  backend-tree:da4c18e1bba5fe234d1eab1ed17dfc5b65d4b219
+node development/browser_core/phase-18-bluets/tools/measure_compatibility_cases.cjs \
+  --output-dir /private/tmp/bluets-gt10-measurement.BebWR7 --staged-source
+```
+
+Source catalog log: `/private/tmp/bluets-gt10-suite-freeze.log`; provider audit:
+`/private/tmp/bluets-gt10-case-provider-audit.json`; cohort driver:
+`/private/tmp/bluets-gt10-cohort-driver.log`. Only a completed successful cohort
+may replace the versioned case/measurement artifacts. The driver verifies source,
+suite catalog and oracle tool hashes again at the end; no production, fixture or
+tool body may change during this run.
+
+**Rejected, not acceptance:** this cohort stopped at suite 63/112,
+`jsx_oracle.rs`. The first 62 suites passed 249 tests; the complete JSX oracle
+then failed on `classic-imported-factory-cjs`: elision removed the implicit
+`make` factory import and Node reported `ReferenceError: make is not defined`.
+No result from this cohort is published or spliced into a later run. Its source
+tree, logs and failed `measurement.json` remain a reproducible failure record.
+
+The repair adds a small lexical-emission JSX module. Actual JSX elements and
+fragments supply implicit factory references at their own lexical locations;
+the existing binding resolver still distinguishes imported bindings from local
+shadows. Pragma/option selection, preserved JSX and nested elements retain only
+the needed classic aliases; automatic-runtime source imports still follow their
+ordinary uses. New public-boundary coverage checks factory/fragment retention,
+unused binding elision, pragma overrides and a local factory parameter shadow.
+The unchanged original JSX oracle must pass before a fresh complete source
+freeze. No original native source, expectation or frozen G-T10 input changes.
+
+Repair preflight: `/private/tmp/bluets-gt10-jsx-repair-preflight2.log` passes all
+**seven targets / 51 tests, zero ignored**, including the original complete
+JSX oracle and G-T10. The initial command named a nonexistent `jsx_residuals`
+target and exited before testing; it is not accepted evidence.
+Before repeating the expensive complete cohort, freshly compile both crates'
+test binaries with `cargo test --offline --locked -p blueice-bluets -p
+blueice-bluets-bluejs --no-run --message-format=json`. A temporary diagnostic-only
+runner executes all 49 suites after the original failed JSX oracle, without
+filters and with `--include-ignored`: **49/49 suites / 344 tests passed**.
+Logs and a deliberately non-publishable preflight report are in
+`/private/tmp/bluets-gt10-remaining-preflight.ShD6ZL`; driver log:
+`/private/tmp/bluets-gt10-remaining-driver.log`. These are diagnostic checks, not
+resumed/spliced acceptance. They do not replace a fresh complete cohort.
+
+### Second cohort — complete native pass, ordinary stale-assertion failure
+
+After the JSX repair, workspace formatting and both crates' all-target
+warnings-denied Clippy pass (`/private/tmp/bluets-gt10-clippy-repair.log`, 22.04s).
+The replacement root tree is `c8b35a00f021cf85d1cba8fe2e2ee967565a41cc`;
+compiler/oracle source: `backend-tree:84f807ad883f80e95861fc1c01427831adc5b2b0`;
+input graph SHA-256:
+`411050d333723142f435fd2c1b748965e797c21f1b2d593f230b786b8d1b6ad9`.
+All 39 changed production modules remain below 1,200 lines, with unchanged
+frozen native input/reference hashes and MPL headers verified in
+`/private/tmp/bluets-gt10-maintainability-final.json`.
+
+Use the same pinned tools/environment above, regenerate the source catalog and
+provider audit for this replacement tree, then run the complete driver from the
+first suite with a new empty directory:
+
+```sh
+cargo run --offline -p blueice-bluets --example compatibility_inventory -- \
+  --write backend-tree:84f807ad883f80e95861fc1c01427831adc5b2b0
+target/debug/examples/compatibility_inventory --cases-audit \
+  backend-tree:84f807ad883f80e95861fc1c01427831adc5b2b0
+node development/browser_core/phase-18-bluets/tools/measure_compatibility_cases.cjs \
+  --output-dir /private/tmp/bluets-gt10-measurement2.tzkiTk --staged-source
+```
+
+The replacement catalog remains **112 suites / 267 selected ignored functions**.
+Logs: `/private/tmp/bluets-gt10-suite-freeze2.log`,
+`/private/tmp/bluets-gt10-case-provider-audit2.json` and
+`/private/tmp/bluets-gt10-cohort-driver2.log`. This fresh run completed
+**112/112 suites / 594 tests / all 267 selected ignored functions**, with zero
+failures, skipped or filtered tests. It ran from `2026-10-22T12:10:38.005Z` to
+`2026-10-22T13:09:13.290Z` (3,515.285 seconds). Both end-of-run source checks,
+the unchanged catalog and all 66 oracle-tool body hashes passed.
+
+Measurement SHA-256:
+`dcf079ef58cf6377e399bb0f1ad0acf5f2e6b685a4673dcd199bdcc59aa43f09`.
+Driver log SHA-256:
+`374ccbcb56c254e385322e134674aa650ef39dd2f5cebdc02deeb9efbd89a9b3`.
+Warnings-denied Clippy repair log SHA-256:
+`fdd76806c5151d4ec524e7eb15c92a7da30d872b68df88c5e1b0dfe38d5c96ff`.
+
+### Second-cohort native accounting and independent audit
+
+Only the successful fresh measurement is published, byte-for-byte, using:
+
+```sh
+target/debug/examples/compatibility_inventory --write-cases \
+  backend-tree:84f807ad883f80e95861fc1c01427831adc5b2b0 \
+  /private/tmp/bluets-gt10-measurement2.tzkiTk/measurement.json
+target/debug/examples/compatibility_inventory --write \
+  backend-tree:84f807ad883f80e95861fc1c01427831adc5b2b0
+python3 development/browser_core/phase-18-bluets/tools/account_inventory_rows.py --write
+python3 development/browser_core/phase-18-bluets/tools/check_compatibility_status.py --write
+```
+
+All **13,687 old suite-qualified identities and native expectations** remain.
+Only the two explicitly owned refusal classifications become agreements. There
+are **140 added assertions**: 133 frozen G-T10 comparisons, five separate owner
+controls and two newly exercised legacy namespace execution configurations.
+The latter are the unchanged `namespace-imported/value-import-of-types-only-valid.ts`
+at `namespace-checker-matrix.tsv#line:43`, under `namespace_oracle.rs`'s
+`TARGETS/0` ES2022 and `TARGETS/1` ES2020. Removing the repaired case's deferred
+allowance makes that existing harness actually compile/execute both targets;
+they were previously skipped and absent from its published case denominator.
+Both now pass the native execution oracle. They are not two extra frozen G-T10
+forms, and no old row is removed to make room for them.
+
+The first independent audit rejected the predicted 138 additions; inspection
+identified exactly those two live target selectors. The strict audit now
+permits only those exact two additional selectors alongside the 138 G-T10
+assertions, still rejects any other addition/change and preserves every old
+native input/expectation. `/private/tmp/bluets-gt10-acceptance-audit.json` passes
+the complete identity, original fixture hash, immutable backend/index,
+measurement-byte, per-suite log/summary/hash, all 66 tool-body, MPL and size
+checks. It independently totals all 594 passed tests and 267 executed ignored
+functions; the failed first cohort contributes nothing.
+
+Published accounting: **13,827 listed/checked**, **13,246/13,253 direct
+agreements**, three open and four refused; 537 native-reference and 37 owner
+controls are separate from agreement. All 13,827 recorded expectations pass.
+The 23 broader feature rows remain one scoped closed / 22 open, including open
+G-T10, and full TypeScript parity stays **OFF**.
+
+The staged-source suite/case consistency commands pass, as do all fifteen Node
+and thirteen Python tooling tests (`/private/tmp/bluets-gt10-node-tools-final.log`
+and `/private/tmp/bluets-gt10-python-tools-final.log`). The complete ordinary
+two-crate gate is still required before checking G-T10 or committing.
+
+### Ordinary-gate failure and stale namespace assertion repair
+
+The first complete ordinary two-crate run finishes **172 targets / 1,348 passed /
+one failed / 267 ignored**, exit 101, 1,706.42 seconds. Its log is retained at
+`/private/tmp/bluets-gt10-ordinary-accepted.log`; despite that intended filename,
+this is a **failed run, not acceptance**. The sole failure is the old
+`namespaces.rs` assertion requiring a blanket `UnsupportedSyntax` for
+`import { Only } from './lib.ts'; const o: Only.T = { v: 1 };`. That assertion
+contradicts the unchanged native-accepted case that G-T10 explicitly repairs.
+No second failure appears in any target, including the BlueJS bridge/doc tests.
+
+Only this ordinary regression test is corrected; production, native fixtures,
+the frozen G-T10 inputs and all oracle tool bodies remain unchanged. Its original
+positive source must now compile, keep the dependency in the authorized graph
+and erase the runtime import. A new negative control using `Only` as an actual
+value must still produce the precise existing no-runtime-members refusal and
+no output. The qualified-alias assertion remains. The test is renamed to
+describe that behavior; it is not part of the suite-qualified native case list.
+
+`cargo test --offline -p blueice-bluets --test namespaces` passes **44/44 tests**,
+zero ignored, in `/private/tmp/bluets-gt10-namespace-assertion-repair.log`.
+Workspace Rust 1.95 formatting also passes. Because the immutable source graph
+includes this non-oracle regression file, the second cohort is not relabelled
+as a measurement of the corrected tree. A new source freeze, complete native
+cohort and complete ordinary gate are required before checking or committing
+G-T10. The second cohort's source-bound evidence remains historical only.
+
+### Final source freeze after the ordinary regression repair
+
+The third freeze differs from the second only in `backend/bluets/tests/namespaces.rs`;
+production, all native inputs and all 66 oracle tool bodies are identical.
+Warnings-denied two-crate all-target Clippy passes again (1.23 seconds,
+`/private/tmp/bluets-gt10-clippy-final.log`). Root tree:
+`00f4c5698f3547a6049f1e995fa965c1d4650b99`; backend source:
+`backend-tree:c09b2f8b70b4136ecc80aa1b57ec6bb7142cae64`;
+input graph SHA-256:
+`fedcba9e69384dd7fc9cab41d9dd5c0a9d9ab17076e2c9bdceba672218c7b73b`.
+The source audit still finds all 112 providers / 267 selected ignored functions,
+and the independent maintainability/frozen-input check passes at
+`/private/tmp/bluets-gt10-maintainability-final3.json`.
+
+Using the same pinned tool environment, repeat the complete driver from suite 1;
+do not reuse either previous cohort's test logs or rewrite its measurement:
+
+```sh
+cargo run --offline -p blueice-bluets --example compatibility_inventory -- \
+  --write backend-tree:c09b2f8b70b4136ecc80aa1b57ec6bb7142cae64
+target/debug/examples/compatibility_inventory --cases-audit \
+  backend-tree:c09b2f8b70b4136ecc80aa1b57ec6bb7142cae64
+node development/browser_core/phase-18-bluets/tools/measure_compatibility_cases.cjs \
+  --output-dir /private/tmp/bluets-gt10-measurement3.qOclW9 --staged-source
+```
+
+Logs: `/private/tmp/bluets-gt10-suite-freeze3.log`,
+`/private/tmp/bluets-gt10-case-provider-audit3.json`,
+`/private/tmp/bluets-gt10-cohort-driver3.log`. G-T10 remains unchecked until this
+source's full measurement, publication, ordinary gate and final audits pass.
+
+### Final-source native measurement and publication
+
+The final-source run completes **112/112 suites / 594 tests / all 267 selected
+ignored functions**, with zero failed, skipped or filtered tests. It runs from
+`2026-10-22T13:41:13.644Z` to `2026-10-22T14:38:20.256Z` (3,426.612 seconds),
+on the exact `backend-tree:c09b2f8b70b4136ecc80aa1b57ec6bb7142cae64` /
+`fedcba9e69384dd7fc9cab41d9dd5c0a9d9ab17076e2c9bdceba672218c7b73b`
+source and input graph above. Both end checks pass; the catalog and all 66 tool
+bodies remain unchanged throughout. No prior cohort log is reused.
+
+Final measurement SHA-256:
+`14b073243a758683ee8ba57093622d035a7c758b9a5b59d5075e28678e6b2039`.
+Final driver log SHA-256:
+`4cd115a68ec2add0e38d2ec9bc04b9ed2c1e909457c0fa737ae99ef1079db6f8`.
+Final pre-freeze Clippy log SHA-256:
+`932144493512249b391182b60dfeb34473a6c6c411c375b94d0e3f3cdd447e00`.
+
+Publish only this successful final-source report, preserving its exact bytes:
+
+```sh
+target/debug/examples/compatibility_inventory --write-cases \
+  backend-tree:c09b2f8b70b4136ecc80aa1b57ec6bb7142cae64 \
+  /private/tmp/bluets-gt10-measurement3.qOclW9/measurement.json
+target/debug/examples/compatibility_inventory --write \
+  backend-tree:c09b2f8b70b4136ecc80aa1b57ec6bb7142cae64
+python3 development/browser_core/phase-18-bluets/tools/account_inventory_rows.py --write
+python3 development/browser_core/phase-18-bluets/tools/check_compatibility_status.py --write
+target/debug/examples/compatibility_inventory --check-cases-staged
+target/debug/examples/compatibility_inventory --check-staged
+```
+
+All commands pass. The final independent audit,
+`/private/tmp/bluets-gt10-acceptance-audit3.json`, again preserves all 13,687 old
+IDs/expectations, changes only the two repaired refusal classifications, and
+admits exactly 138 G-T10 plus the two named legacy target observations.
+It checks all fixture hashes, backend/index bytes, 112 log hashes/summaries,
+594 tests, 267 ignored functions, 66 tool bodies, headers and maintenance sizes.
+The final accounting remains **13,827 listed/checked; 13,246/13,253 direct
+agreements; three open / four refused; 537 reference-only / 37 owner controls**.
+Full parity remains **OFF**, and broader G-T10 remains open.
+
+All fifteen Node tooling tests and thirteen Python tooling tests pass against
+this publication (`/private/tmp/bluets-gt10-node-tools-final3.log`,
+`/private/tmp/bluets-gt10-python-tools-final3.log`). The final complete ordinary
+gate runs without target exclusions or test-name filters, with the same pinned
+environment, as:
+
+```sh
+cargo test --offline -p blueice-bluets -p blueice-bluets-bluejs --no-fail-fast
+```
+
+Log: `/private/tmp/bluets-gt10-ordinary-final.log`. This complete gate passes
+**172 targets / 1,349 tests / zero failures**, exit 0, in **1,601.90 seconds**.
+Its 267 ignored functions are the exact set already executed successfully in
+the final-source complete native cohort, not untested exclusions. No target or
+test-name filter is used. The corrected namespace regression passes all 44
+tests, including runtime elision, graph retention, alias following and the
+retained no-runtime-authority negative control.
+
+Ordinary log SHA-256:
+`341bd4afc4a345b0130b4e355786d54db3b97e35f8e4ee038600707f2ab2c57c`.
+Final handoff Clippy log (`/private/tmp/bluets-gt10-clippy-handoff.log`, 0.66s)
+SHA-256:
+`e299a21b142d460a3074f887747f65bb248f29a8395ac9ab2c80f4bf5d8198d7`.
+Workspace Rust 1.95 formatting passes again. The source/case/measurement audit
+passes again after the complete ordinary run, with the same frozen backend,
+original native fixture bytes, 66 tool bodies and complete log evidence. No
+production/test/fixture/tool source changes follow the final freeze.
+
+### Finite G-T10 acceptance decision — 2026-10-22
+
+**G-T10 is complete for its frozen checklist scope.** Implementation, fixtures,
+source-bound measurement and this acceptance record are submitted together,
+only after all required gates pass. All 13,687 old case identities and native
+expectations remain; only the two explicitly repaired refusal classifications
+change. The additional legacy observations are exactly the same repaired
+program's ES2022/ES2020 execution targets, not invented replacement cases.
+The final 13,827 expectations all pass, with expected differences/refusals kept
+separate from direct agreement and owner/reference controls.
+
+TODO has **12 unchecked finite packages; next is G-M1**. The broader G-T10 row
+remains open for unmeasured merging/type/module compositions, import attributes/
+resolution modes, private/generic/ambient combinations and decorator-metadata
+retention. Full TypeScript parity remains **OFF**. Canonical owner confinement,
+type/value separation, lexical shadowing, opaque metadata boundaries and the
+existing work limits are retained. This is darwin-arm64 compiler-leaf evidence,
+not a fresh complete-workspace, Windows VM or hosted-CI result. Historical
+Windows VM 82/82 acceptance retains its original recorded source/scope.
+
+## Phase L — G-M1 implementation
+
+### Native-first contract and failing boundary — 2026-10-28
+
+Base: `1d572921e7f97550c0c954ed6e9f63d6ed627105`, clean worktree before work.
+Before changing production, freeze 37 forms / **134 native observations**
+(67 accepted / 67 rejected), **67 exact declaration graphs / 118 declaration
+files**, 134 downstream observations and 67 actual Node executions in
+`gm1_resolver_compositions`. The finite scope is enumerated in TODO; it includes
+CommonJS package exports, `.mjs/.cjs`, JSDoc metadata, package/mapped source
+selection, directives, type libraries and composed resolver options.
+
+Input SHA-256: `f0a16ef16739c9f212d2cd08afc756024153fea4111543072289536bceb04d74`.
+Reference SHA-256: `67b828c914a1c39aec9b52011991802479ad7c6254ab2286acf057113c610214`.
+The original recorder consumes only TypeScript 5.9.3; BlueTS supplies no expected
+verdict, graph, declaration or runtime result. ES2022 libraries are explicit,
+with no skipped vendor/owned declaration checking. Only temporary project-root
+prefixes and existing platform path separators are normalized; declaration
+bytes, messages and primary/related UTF-16 positions are not relaxed.
+
+Native probing establishes that explicit existing `.js` paths targets select
+that exact JS file, while extensionless targets substitute a TS sibling first.
+Both rules have paired controls. Correct native scoped typeRoots use the actual
+scoped directory, not an assumed mangled layout. These input-construction
+corrections precede the freeze and all production changes; no frozen native
+expectation is rewritten to fit implementation.
+
+Runtime mappings are a separate frozen test-owner policy: Node's bounded hook
+uses only exact mappings from the input manifest, identically for native and
+BlueTS output. They are never derived from actual BlueTS selection. Original
+specifier retention and the selected graph are checked independently. This
+demonstrates emitted execution without pretending paths/rootDirs are runtime
+rewrites or granting a direct BlueJS package-loader capability.
+
+The previous temporary oracle packages had been cleaned, leaving dangling
+symlinks. Reinstall only pinned TypeScript 5.9.3 / Acorn 8.15.0 in
+`/private/tmp/bluets-gm1-oracles.PG2KnX`, with scripts disabled and a private
+temporary npm cache. Native freeze command (before production):
+
+```sh
+BLUEICE_BLUETSC_ORACLE=/private/tmp/bluets-gm1-oracles.PG2KnX/node_modules/.bin/tsc \
+BLUEICE_ACORN_ORACLE=/private/tmp/bluets-gm1-oracles.PG2KnX/node_modules/.bin/acorn \
+BLUEICE_WRITE_GM1=1 node development/browser_core/phase-18-bluets/tools/record_gm1_resolver_compositions.cjs
+```
+
+`/private/tmp/bluets-gm1-native-freeze2.log` records 134 observations / 67 accepted
+graphs / 118 declaration files / 67 executions. Recording is disabled during
+acceptance. The new public-boundary regression and all five owner controls
+fail before production changes: `/private/tmp/bluets-gm1-before.log` reports
+**four passed / six failed / two ignored**, including **134 mismatches**.
+G-M1 remains unchecked. All 13,827 old case identities/classifications/native
+expectations must remain; full parity remains OFF.
+
+### Implementation and diagnostic preflight
+
+Extract parser entry points and resolver file probes before extending them.
+JavaScript package admission runs after the complete typed/@types search; both
+passes retain the same canonical roots, manifest observations and terminal
+authority/exports refusals. Paths distinguish explicit existing JS targets from
+extensionless sibling substitution. `.mjs/.cjs`, package JS depth and configured
+custom conditions reach the existing loader and output suffix selection.
+
+JSDoc uses the ordinary type grammar, depth limit and shared token allowance.
+Typedefs/properties/templates and parameter/result metadata retain source byte
+spans for UTF-16 diagnostics. Erased import queries enter the authorized graph,
+file listings and declaration output without creating executable imports.
+Per-file check directives change checking while retaining the exported static
+surface. Static CommonJS function exports contribute named metadata; this adds
+no runtime global grant. Missing explicit/implicit type libraries use TS2688,
+including the explicit config-related diagnostic. Native diagnostic spelling,
+nullable/optional presentations and literal-array element origins are retained.
+
+Build state epoch 18 records the selected sources and resolver probes, including
+missing candidates, canonical targets and manifest bodies. Changed/missing/
+restored sources and manifests revalidate before warm reuse. Export metadata
+and diagnostic identities advance to v6; older state epochs rebuild. Resolver
+identity advances to v4. Owner confinement remains checked before source reads.
+
+The first complete implementation replay reports 29 mismatches, then two raw
+import-query declaration quote differences, then zero. The pinned focused gate
+in `/private/tmp/bluets-gm1-native-focused.log` passes all twelve tests, including
+the live native recorder, exact declarations/consumers/imports/syntax/execution
+and all five owner controls. This is focused evidence, not the final immutable
+source acceptance. The two-crate broad ordinary preflight is still running;
+stale source/inventory/refusal pointers fail explicitly until the full source-
+bound measurement is published. No partial rate, TODO checkmark or commit is
+published from that diagnostic preflight.
+
+The broad diagnostic preflight finds one actual presentation regression in
+`diagnostics_matrix`: `Symbol(true)` must retain `string | number | undefined`,
+while G-M1's single primitive optional/null parameter prints that primitive.
+The old expected record is unchanged. Narrow simplification to the one-member
+non-nullish case; the full matrix reports exactly that single difference in
+`/private/tmp/bluets-gm1-ordinary-preflight.log`. Final acceptance must execute
+the corrected binary, not carry forward the failed preflight result.
+
+The preflight completes all **173 targets / 1,348 passed / eleven failed /
+269 ignored**, exit 101, in **1,440.75 seconds**. Ten failures are stale
+inventory/refusal/source bindings; one is the unchanged native Symbol record.
+The final fix flattens nested unions before deciding whether only one concrete
+member remains. A first narrow fix was insufficient for Symbol's nested union;
+the rebuilt CLI now reports the exact original message including `undefined`.
+The new depth control initially used an invented case id incompatible with the
+configuration-byte recorder; isolate it in its own temporary directory while
+retaining the frozen case id. This changes no native fixture or expected result.
+
+`/private/tmp/bluets-gm1-focused-corrected.log` passes **12/12**, including all
+134 rows, both live oracle functions, changed/missing/restored JS source bodies,
+manifest invalidation, transitive package JS depth, canonical confinement and
+shared comment/graph budgets. SHA-256:
+`770c918cb5b00e3c4d73d7f7680df6d5543519e3919dcf625691b1f0a87d3a99`.
+Nested runtime-body JSDoc declarations remain explicitly unsupported rather than
+being attached to the next top-level declaration. All changed production sources
+are below 1,200 lines; `parser.rs` is largest at 1,150. MPL headers and the two
+frozen input/reference hashes still match. Rust 1.95 workspace format check and
+warnings-denied two-crate all-target Clippy pass before source freeze.
+
+Immutable staged root: `b0005e808eea8a3c090a5dca0266ae3f6450e669`.
+Backend source: `backend-tree:9223a6fc09845e5990303f2ce8babd52df673dce`.
+Source graph SHA-256:
+`c138108a6968ac71c6b35d9396301e38f3e51b09789e3aa490e6a3e5f4e043f9`.
+The source-only inventory lists **113 suites / 269 selected ignored functions**;
+the primary-source audit is not published as a measured pass rate. Start the
+complete cohort with recording/filter variables unset:
+
+```sh
+node development/browser_core/phase-18-bluets/tools/measure_compatibility_cases.cjs \
+  --output-dir /private/tmp/bluets-gm1-measurement.JIMOM0 --staged-source
+```
+
+Use the same pinned TypeScript/Acorn executables and existing target, with
+incremental/debug-info growth disabled. Driver log:
+`/private/tmp/bluets-gm1-cohort.log`. Compiler, tests, frozen fixtures and tool
+bodies are immutable from this point. G-M1 remains unchecked until the cohort,
+accepted no-exclusion ordinary gate and regenerated evidence audits all pass.
+
+Within that immutable cohort, G-M1 passes **12/12** in **17.948 seconds**,
+including both live native functions and all five owner controls. Its log is
+`/private/tmp/bluets-gm1-measurement.JIMOM0/044-backend_bluets_tests_gm1_resolver_compositions_rs.log`,
+SHA-256 `6e3f36077ef45efa11924a769a9fbf81129b0598ec58fb155497444cc0c3c8e7`.
+The unchanged 3,182-configuration diagnostic matrix also passes all primary
+codes, complete messages, related information, UTF-16 positions and its live
+native replay. The complete cohort remains in progress; these results alone do
+not close G-M1 or authorize an incomplete implementation/measurement commit.
+
+### Complete immutable native cohort and published case accounting
+
+The same frozen backend/source graph completes successfully from
+`2026-10-28T01:42:20.457Z` to `2026-10-28T02:24:30.006Z` (**2,529.549 seconds**):
+**113 suites / 606 tests / zero failed / zero ignored / zero filtered**.
+All **269 selected ignored Rust functions** execute; all **68 oracle tool
+bodies**, 113 raw log hashes and end-of-run source/index checks agree.
+Measurement SHA-256:
+`ef968394ff5339fff9ec6e4dacb7efeba4f63dbfea7343a3486d43940df99648`.
+The run is darwin-arm64 evidence; it makes no new Windows/hosted-CI claim.
+
+Publish case/suite artifacts only from this successful complete measurement.
+The ledger now contains **13,966** suite-qualified cases: **13,380 agreements /
+13,387 comparison cases**, three open, four refused, 537 reference-only and
+42 owner controls. Its 139 additions are exactly G-M1's **134 native programs /
+configurations plus five owner controls**. The original **13,827** suite-qualified
+ids, labels, units, sources/selectors, classifications, statuses, scopes and
+reasons all remain unchanged. All old native fixture bytes remain unchanged;
+only the two inventory adapter Rust files change among existing fixture files.
+Independent audit records:
+`/private/tmp/bluets-gm1-evidence-audit.json` and
+`/private/tmp/bluets-gm1-case-preservation-audit.json`.
+
+The regenerated inventory's **22/22** tests pass. Both strict staged source and
+case/measurement checks pass. All **15/15 Node tooling** and **13/13 Python
+tooling** tests pass with the published data. The former stale-pointer failures
+are resolved by complete measurement/accounting, not exclusions or relaxed
+checks. The final no-exclusion ordinary two-crate gate is now running at
+`/private/tmp/bluets-gm1-ordinary-final.log`; G-M1 remains unchecked until it and
+the final validation complete. Broader feature G-M1 remains open; full parity
+remains OFF.
+
+### Final ordinary acceptance and finite G-M1 closure
+
+The final, unfiltered ordinary two-crate command exits **0** in **1,321.25
+seconds**: **173 target/doctest groups / 1,359 passed / zero failed**. Its
+269 default-ignored functions are exactly those already executed successfully
+in the complete immutable cohort. No suite/test is excluded. Log:
+`/private/tmp/bluets-gm1-ordinary-final.log`, SHA-256
+`3143d54ffebed585b9b9294e5741dc9fca08a8642f0b8091ec98e166f881ffac`.
+Workspace Rust 1.95 format check and warnings-denied two-crate all-target Clippy
+pass again on the unchanged frozen source. No backend/tool body changes follow
+the successful cohort. All source, case, native-fixture, log and tool hashes
+remain bound to `backend-tree:9223a6fc09845e5990303f2ce8babd52df673dce`.
+
+The failed broad preflight is retained as failure evidence; its single Symbol
+presentation regression passes both the complete native cohort and final
+ordinary gate after correction. Published rates use the complete successful
+measurement, with owner/reference controls outside native agreement.
+
+Only the frozen finite **G-M1** checklist is now complete. TODO has **11
+unchecked finite packages; G-T9 is next**. The broader G-M1 feature row retains
+unmeasured declaration, library, target/flag and resolver/source compositions,
+including explicitly unsupported nested runtime-body JSDoc. Full TypeScript
+parity stays OFF. Commit implementation, frozen observations, complete matching
+measurement and updated plans together, then push under the existing user
+authorization. This leaf carries no fresh Windows VM or hosted-CI claim.
+
+## Phase L — G-T9 implementation
+
+### Native-first class matrix — 2026-10-28
+
+Start at clean `8070cbe41dac4c131b6cc09c8019509d7646289c`. Before changing
+production, freeze **28 forms / 252 observations**, CommonJS/ESNext and both
+field modes, ES2022 plus ES2020 stateful-expression controls. Native TypeScript
+5.9.3 with explicit ES2022 libraries checks declarations without skip flags.
+Acorn 8.15.0 checks the selected syntax edition; actual Node execution awaits
+asynchronous exported results and captures exit/stdout/stderr.
+
+Input SHA-256:
+`31a2b31dde388a270373a81b6d83a21552503b81f6be66d09d5fe0be10b33524`.
+Reference SHA-256:
+`24551b10e332826c9eb18f5c7b8e7338f0c8b2c688495db7a830409fbad9cecf`.
+Native freeze: `/private/tmp/bluets-gt9-native-freeze.log`, **126 accepted /
+126 rejected**, 126 declaration graphs / 138 files, 124 successful executions
+and two reproduced native runtime defects. Safe BlueTS acceptance requires
+**124 graphs / 136 exact files / 248 consumers / 124 executions**. The two
+define-mode branch-super observations have native declarations/consumers but
+throw ReferenceError before super; they stay reference-only with explicit
+BlueTS refusal. Assignment mode diagnoses TS2401. No unsafe native output is
+copied merely to improve agreement.
+
+Probe-time input corrections precede this freeze and all production changes:
+TypeScript does not expose an arbitrary suspended computed-key method as a
+statically named member. A separate public `read` contract and `in` checks now
+observe representation and actual method presence independently. Explicit
+constructor interfaces replace the preliminary generator fixture's `any`;
+key counters plus separate factories detect repeated/missing effects or shared
+stores. The executor catches both synchronous require and asynchronous import
+failures. These are native input-design corrections, not rewritten BlueTS
+expectations. `BLUEICE_WRITE_GT9` remains unset throughout later acceptance.
+
+The public CLI regression and five owner controls are added before production.
+The finite TODO minimum and gates are explicit; G-T9 remains unchecked and full
+parity stays OFF. Preserve all 13,966 old suite-qualified case identities/native
+fixtures; any allowance promotion requires actual measured repair.
+
+The corrected pre-implementation public-boundary replay reports **6 passed /
+4 failed / 2 ignored** (`/private/tmp/bluets-gt9-before-corrected.log`). A first
+harness copy retained G-M1's accepted count and is not accepted baseline proof;
+correct that assertion to the native manifest's 126 before this replay. The
+frozen native inputs/reference remain unchanged. Failures cover inherited
+getter false acceptance, generic merged surfaces, computed heritage parsing,
+generator methods, lexical suspension keys, exact declaration regressions and
+the assignment-mode TS2401 boundary. Existing undecorated auto-accessor forms
+already agree and remain controls; no new implementation claim is made for
+those passing paths. Production changes begin only after this failure record.
+
+### Class implementation and focused acceptance
+
+Merged generic interfaces now retain class binders and specialize inherited
+surfaces. Getter inference uses checked calls, control flow, local records and
+the specialized base surface; captured field initializers receive their inferred
+type without an `any`/unknown fallback. Method syntax retains async/generator
+flags through checking and direct BlueJS lowering. Setter patterns and retained
+private interface/class dependencies produce the frozen declaration bytes.
+
+Named parenthesized/called/indexed heritage gets a fresh constructor alias.
+The checker preserves its constructor capabilities and qualified imported
+identity. Alias expressions remain in lexical use analysis; emit moves them
+only after CommonJS reference rewriting. The first real-output replay exposed
+an incorrectly elided imported factory despite passing declarations; fixing
+that ordering is required, not weakening the import observation. An additional
+owner replay checks a colliding alias name and exactly one factory evaluation;
+a cross-module shadowed `typeof` parameter keeps its lexical constructor type.
+Computed heritage in broader class-expression lexical contexts is unmeasured
+and remains explicit rather than becoming a generic acceptance claim.
+
+Suspended computed keys are evaluated as outer-context arguments, in source
+order, while private/static stores remain inside each class evaluation. Native
+ES2020/ES2022 cases and direct execution retain effect counts and independent
+stores. Assignment-mode branch-super errors use native TS2401; define-mode
+native runtime defects still refuse output. New responsibilities are in small
+heritage, method-prefix and suspension modules, with no new 1,500-line source.
+Class/module/diagnostic capability versions and the build-state epoch advance
+to invalidate prior cached results.
+
+Focused `/private/tmp/bluets-gt9-twelfth-implementation.log`: **12/12 passed**,
+including both ignored native functions, 124 safe graphs / 136 exact declaration
+files / 248 consumer observations / 124 successful actual executions and the
+unchanged 252-row Native reference replay. The additional lexical constructor
+query replay passes in `/private/tmp/bluets-gt9-query-shadow-before-corrected.log`.
+The frozen input/reference hashes above remain unchanged. Full source-bound
+cohort, ordinary tests and static gates remain pending; no completion is claimed
+from focused tests alone.
+
+The broad diagnostic preflight (`/private/tmp/bluets-gt9-ordinary-preflight.log`)
+finishes all **174 targets: 1,351 passed / 18 failed / 271 ignored**, in
+1,467.40 seconds. Eight old unit/class/coverage assertions still expected
+computed heritage, inferred owned field expressions or generator members to
+be refused; replace those assertions with structured syntax/type controls,
+including ordinary/generic methods named `async`. Ten inventory checks correctly
+reject the old source-bound measurement while implementation is uncommitted.
+There are no other failing targets. This run is diagnostic, not accepted final
+evidence; the immutable measurement and an unfiltered ordinary replay must
+follow with matching source and refreshed accounting. No old native fixture
+or case classification is rewritten to conceal these failures.
+
+### Immutable G-T9 measurement — 2026-10-28
+
+The accepted backend tree is
+`8c851b1fecfaa9382fd965b339aa2810fad37beb`; input graph SHA-256 is
+`8345e5f8477bf71fdc3aea83061a7ca807d32e362d2f0b4e618b3db628eeaf5a`.
+Run `measure_compatibility_cases.cjs --staged-source` against this immutable
+source, with the same pinned tools and disabled incremental/debug growth as
+the preflight. No backend/test/tool edit occurs during or after this run.
+Environment: darwin-arm64, Rust 1.98.0 (Homebrew), Node 26.7.0, TypeScript
+5.9.3 and Acorn 8.15.0; workspace formatting uses Rustfmt 1.95.0.
+
+`/private/tmp/bluets-gt9-measurement/measurement.json` succeeds from
+2026-10-28 04:19:16.521 UTC to 05:01:02.239 UTC: **114/114 suites,
+618/618 tests**, including **all 271 ignored Rust functions**, with zero failed,
+ignored or filtered tests in the measured binaries. G-T9's source-bound suite
+is **12/12**, at measurement index 55, log SHA-256
+`8311b97baa97916ac5c1723b2320b13a5029f50a737e7cd88244fe902fb27f99`.
+It reproduces the unchanged 252 native observations and verifies 124 safe
+executions / 136 exact declaration files / 248 consumers. Both native runtime
+defects and all five owner controls retain their explicit scope. The 82 core
+oracles pass locally in the 87-test core binary; this is darwin-arm64 evidence,
+not a fresh Windows run.
+
+Publish `COMPATIBILITY_CASES.json`, `COMPATIBILITY_SUITES.json` and
+`COMPATIBILITY_MEASUREMENT.json` together only after that complete success.
+Measurement SHA-256:
+`d7867c6fe6839257b82244c1a23344a7560c3509dfa5cc2bae3f4c4845ff63c7`.
+`/private/tmp/bluets-gt9-evidence-audit.log` verifies all **114 log hashes**,
+**70 tool hashes**, frozen native fixture hashes and the original **13,966
+suite-qualified case identities/classifications** (nine assertion fields).
+Only 257 G-T9 assertions are added: 250 compared, two native references and
+five owner controls. The resulting **14,223 assertions** contain 13,630/13,637
+direct agreements, three deliberate differences, four deliberate refusals,
+539 references and 47 owner controls. No old native fixture bytes change.
+
+Fresh inventory regressions pass **22/22**; Node tooling **15/15**, Python tooling
+**13/13**, and warnings-denied two-crate all-target Clippy pass. At this point
+source stays fixed and G-T9 remains unchecked pending the final ordinary and
+source/status gates below. The broader G-T9 row remains open for
+unmeasured getter/merge, generic computed-call, lexical class, decorator and
+target/lib/flag compositions; full TypeScript parity stays OFF.
+
+### Final G-T9 acceptance
+
+With the same frozen backend tree, the complete unfiltered command
+`cargo test --offline -p blueice-bluets -p blueice-bluets-bluejs --no-fail-fast`
+passes **174 targets / 1,369 ordinary tests / zero failures**, in **1,389.93
+seconds** (`/private/tmp/bluets-gt9-ordinary-final.log`). The 271 functions ignored
+by that ordinary invocation were all executed successfully by the complete
+immutable cohort above; they are not skipped acceptance. Together this verifies
+all 1,640 suite-qualified Rust test entries without a case allowance change.
+
+Workspace `cargo fmt --all -- --check` with Rustfmt 1.95.0 passes, as does
+`cargo clippy --offline -p blueice-bluets -p blueice-bluets-bluejs --all-targets
+-- -D warnings`. The strict `--check-cases-staged` and `--check-staged` inventory
+checks match 14,223 cases / 114 suites and the frozen input graph; both Python
+accounting/status checks and Git whitespace checks pass. All production files
+changed by this leaf stay below the 1,200-line review threshold, including the
+1,172-line namespace binder and 1,155-line parser data model. New responsibilities
+live in small modules with MPL-2.0 headers.
+
+Mark the finite G-T9 checklist complete only after these gates. Ten Phase L
+packages remain unchecked; next is G-D1. Broader feature rows and the direct
+runtime profile retain their recorded open scope, and full parity remains OFF.
+Implementation, frozen observations, the complete corresponding measurement and
+updated plans form one G-T9 commit, followed by the already authorized push.
+
+## Phase L — G-D1 implementation
+
+### Native-first declaration matrix — 2026-10-28
+
+Start from clean `94b9d289423e898da436e2a8ff4446b5deb6b599`. Before modifying
+production, probe and freeze **28 forms / 416 observations** using TypeScript
+5.9.3, Acorn 8.15.0 and actual Node 26.7.0 execution. All programs use strict
+ES2022, explicit ES2022 libraries, no skipped declarations, CommonJS/ESNext,
+both field modes and both exact-optional settings. Each of 24 accepting forms
+has a paired source rejection and an independent accepted/rejected consumer;
+four additional external private-type forms freeze full TS4023/TS4058 diagnostics,
+including a non-ASCII exported name for original UTF-16 coordinates.
+
+The six anonymous forms cover disjoint arrays, function-return unions,
+conditional discriminants, nested records, const tuples and shared properties.
+Local/imported/re-exported literals and imported enum freshness, const record/
+rest generic inference, satisfies/object-method/return contexts, local/imported/
+generic overload aliases, four merged surfaces and two public external naming
+forms complete the accepted set. The private external controls cover records,
+tuples, exported function returns and generic arguments.
+
+Input SHA-256:
+`caef32a34057d810c41100712055ca2ed0a1b9f1b9039643defab29f453dadb0`.
+Reference SHA-256:
+`633784a08f3cd9559cd6b698360d778b8682c9edc9501d62f53aa61c167b14cf`.
+The Native-only freeze (`/private/tmp/bluets-gd1-native-freeze.log`) reports
+**192 accepted / 224 rejected**, **248 declaration files**, **384 consumer
+observations** and **192 successful executions**, all returning 42. Declaration
+bytes and diagnostics come solely from pinned TypeScript; BlueTS does not supply
+expectations. Keep `BLUEICE_WRITE_GD1` unset after this freeze.
+
+The new CLI regression and five separate owner controls precede production.
+G-D1 remains unchecked until implementation and all matching evidence/gates
+pass. Preserve the previous 14,223 case identities and classifications and all
+old native fixture bytes. Broader rows and full parity remain open/OFF; this
+leaf adds no fresh Windows or hosted-CI prerequisite.
+
+The pre-implementation public replay (`/private/tmp/bluets-gd1-before.log`)
+reports **8 passed / 2 failed / 2 ignored**, with **260 CLI mismatches**.
+The repeated-symbol/import owner control also fails on native-valid imported
+overload bodies. Canonical confinement, work limits, declaration/runtime
+separation and atomic publication already pass. Failures include missing or
+misformatted anonymous-union members, fresh/regular literal distinctions,
+const/contextual argument inference, overload references, merged ambient
+interfaces, public external namespace/alias naming, and full TS4023/TS4058
+diagnostic text/origins. Production work begins only after this failing record;
+the native inputs/reference above remain fixed.
+
+### Implementation and focused replay
+
+Declaration rendering is split into dedicated rendering, origin, anonymous-union
+and diagnostic modules. Inferred record order and missing optional members follow
+the frozen native output, including exact-optional `never`; explicitly annotated
+records retain their source identity. Property reads on inferred record unions
+include absent members as undefined. Fresh local/imported/re-exported literals
+and enum members retain the measured widening rules. Const-generic object/rest
+arguments preserve literal and readonly information through the existing charged
+inference path; contextual object methods receive their parameter signatures.
+Flow evaluation now visits object property expressions, preserving their local
+conditional refinements in generic overload implementations.
+
+Retained local overload declarations and imported `typeof` aliases, merged
+interface surfaces, pure-type export elision, and publicly nameable external
+namespace/renamed symbols use the admitted source graph. Unnameable exported
+variables/functions produce TS4023/TS4058 with the original name token and full
+native message; CLI physical module spellings use only already-authorized loader
+identities. No new resolver access, metadata permission or runtime value is
+granted by declaration emission.
+
+CommonJS rewrites only references resolved to module bindings, keeping same-name
+parameters/locals intact. The old ordinary test that asserted blanket refusal of
+an imported-name shadow is replaced by actual Node execution requiring `1 3`,
+empty stderr and successful exit. Existing native fixture bytes and case
+classifications remain unchanged. Semantic fingerprint versions and the disk
+state epoch (20) invalidate older declaration/inference output.
+
+The focused CLI replay (`/private/tmp/bluets-gd1-fourth-implementation.log`)
+passes all **10 ordinary tests**, including every one of the **416 full CLI
+comparisons** and five owner controls. The immutable native matrix is unchanged.
+Actual-output consumer/execution replay and complete source-bound gates are
+required before completion below.
+
+The initial broad preflight (`/private/tmp/bluets-gd1-ordinary-preflight.log`)
+runs all **175 targets**. Its 13 failures are fully localized: one inherited
+interface regression, two virtual-root diagnostic adapters and ten expected
+stale inventory/measurement checks. Expand the merged interface definition once
+instead of appending its heritage again. Both affected diagnostic adapters now
+share a helper that removes only the current canonical owner's separator-ended
+`import("<root>/` prefix; foreign owners, filenames, type/member suffixes, codes,
+related information and UTF-16 locations remain compared exactly. Neither
+adapter changes native fixture bytes or case classifications. Corrected replay
+passes all 253 library unit tests and the CommonJS runtime regression; the full
+diagnostic and declaration replay follows before freezing source. This initial
+preflight is not recorded as a passing completion gate.
+
+The corrected focused replay
+(`/private/tmp/bluets-gd1-corrected-regressions.log`) passes **279 tests across
+five targets**, including both complete diagnostic comparisons and the G-D1 and
+module-export CLI matrices. Workspace Rustfmt 1.95.0 and warnings-denied
+two-crate all-target Clippy pass on this source.
+
+### Immutable full-cohort source
+
+Freeze backend tree `7dadd56b93991faf367c2998d88c23ebf94fc820`; its BlueTS source
+graph SHA-256 is
+`5575ed432769f6b08d7807b1016efe2d35395eefb93cbc9d0ada373efab8efd4`.
+The source audit lists **115 suites** with no missing inline provider. Start
+the full `measure_compatibility_cases.cjs --staged-source` run at
+`2026-10-28T07:12:39.990Z`, using the unchanged frozen G-D1 inputs/references,
+TypeScript 5.9.3, Acorn 8.15.0, Node 26.7.0 and Rust 1.98.0 on darwin-arm64.
+The runner binds all **71 oracle tool hashes**, checks the staged source before
+and after execution, and executes every ordinary/ignored entry in each listed
+binary. Its working directory is `/private/tmp/bluets-gd1-measurement`; publish
+its report only after its conclusion is `success`. Source and tools remain
+unchanged throughout this run.
+
+### Complete source-bound measurement and accounting
+
+The immutable run finishes at `2026-10-28T07:57:18.012Z` with conclusion
+`success`: **115/115 suites / 630 tests**, including **all 273 ignored oracle
+functions**, zero failures, zero filtered entries and zero remaining ignored
+entries. Elapsed time is 2,678.022 seconds. The G-D1 suite passes all 12 of its
+ordinary/native entries, covering every frozen CLI observation, declaration,
+consumer and actual execution. The retained 82 core oracles also execute in this
+local cohort; this is darwin-arm64 evidence and does not claim a fresh Windows
+VM run.
+
+Publish the successful report unchanged with `--write-cases`, regenerate suite
+accounting, then run `account_inventory_rows.py --write` and
+`check_compatibility_status.py --write`. Published measurement SHA-256:
+`cacbc3cec38b13f8a9d7ee0bb93793251af72188c8946cc22e671943930452a2`.
+The independent `/private/tmp/audit-bluets-gd1-measurement.py` verifies all **115
+log hashes**, **71 tool hashes**, source/measurement byte bindings and every one
+of the previous **14,223 suite-qualified case identities and classifications**.
+All old native fixture bytes remain unchanged; both G-D1 frozen SHA-256 values
+above still match. Exactly **421 new cases** belong to G-D1: **416 native
+comparisons and five separate owner controls**.
+
+Regenerated accounting lists **14,644 checked cases**, **14,046/14,053 direct
+agreements**, three open differences, four refusals, 539 reference-only controls
+and 52 owner controls. The existing intentional differences/refusals are
+unchanged. Both strict staged inventory checks pass; the 22 inventory tests and
+13 Python accounting/status tests pass, as do the 15 Node tooling tests. These
+facts close only this finite declaration matrix; all broader feature rows stay
+open and full parity remains OFF.
+
+### Final ordinary gate and completed scope
+
+The unfiltered `cargo test --offline -p blueice-bluets -p blueice-bluets-bluejs
+--no-fail-fast` replay (`/private/tmp/bluets-gd1-ordinary-final.log`) passes
+**175 targets / 1,379 ordinary tests**, with no failure or filtered test, in
+1,573.49 seconds. Its 273 ordinary-run ignored entries are all executed in the
+successful immutable cohort above; together the two gates verify **1,652
+suite-qualified Rust test entries**. The initial inherited-interface and both
+diagnostic-path regressions are fixed, and all 22 inventory checks pass with
+the matching successful measurement.
+
+Final workspace Rustfmt 1.95.0, warnings-denied two-crate all-target Clippy,
+`--check-cases-staged`, `--check-staged`, Python accounting/status and Git
+whitespace checks pass. Every changed production file stays below 1,200 lines
+(maximum 1,184); declaration responsibilities are split into small modules,
+and all nine new source files retain MPL-2.0 headers. The exact measured backend
+tree and frozen native fixture hashes remain unchanged through finalization.
+
+All finite G-D1 acceptance items are complete. Mark the checklist accordingly;
+**nine Phase L packages remain unchecked, next G-D2**. Broader inventory rows
+and the direct runtime profile retain their recorded open scope, and full parity
+stays OFF. Implementation, frozen native authority, matching complete measured
+data and updated plans form one G-D1 commit, followed by the authorized push.
+
+## Phase L — G-D2 implementation
+
+### Native-first maps and isolated-declaration matrix — 2026-10-28
+
+Start from clean `9b8e8833f7a057621c8e95ef036d370048236772`. Before production
+changes, probe **31 forms / 392 observations** with pinned TypeScript 5.9.3,
+Acorn 8.15.0 and actual Node 26.7.0 execution. The 18 positive map forms include
+class fields/private field elision, generic classes and parameter properties/
+accessors, generic interfaces/aliases/functions, default/rest parameters, nested
+and merged namespaces, function/namespace and class/interface merges, merged
+interfaces, inferred records/returns/const tuples, annotated record unions,
+cross-module type imports and Unicode/JSDoc/CRLF metadata. Every such form has
+a source-rejected pair. Thirteen inference boundaries cover variable calls,
+class properties/methods/accessors, function returns, return/object shorthand,
+object spreads, mutable arrays, computed class keys, default expressions,
+parameter defaults and namespace members; each accepts with isolated checking
+off and rejects with the exact native isolated diagnostics when on.
+
+The configurations cross CommonJS/ESNext, runtime/declaration-only output and
+isolated on/off, with strict ES2022, explicit ES2022 libraries, no skip, owner
+outDir/declarationDir and noEmitOnError. Named forms add assignment-field mode,
+CRLF, relative sourceRoot/mapRoot and astral/CJK source text. Native probing
+first identifies TS5051 when sourceRoot lacks a JS sourceMap option; the metadata
+form explicitly enables it before the freeze. Only declaration maps are decoded
+and compared by this leaf; those JS-map artifact keys and execution remain
+checked, with broader JS mapping precision still owned by G-E5.
+
+Input SHA-256:
+`49750c8d6e76d71c35a36a498a8d808b96c4500eaf86c244a165155dc1877bcc`.
+Reference SHA-256:
+`71b044a104e5adfb7afe8218bec061ba2021e942d6b465bc92c8b49ab0f1f68f`.
+The native-only freeze (`/private/tmp/bluets-gd2-native-freeze.log`) reports
+**196 accepted / 196 rejected**, **204 declaration files**, **204 declaration
+maps / 4,824 complete decoded segments**, **392 consumer observations** and
+**98 successful Node executions**, all returning 42. Diagnostic code, full
+primary/related text and UTF-16 source positions are native authority; BlueTS
+supplies no expectations. Keep `BLUEICE_WRITE_GD2` unset after this freeze.
+
+The public CLI regression and six separate owner controls precede production.
+They cover work limits, source/declaration authority, output-root and symlink
+confinement, atomic failures, warm/fresh/repeated maps and symbols, and pure
+bounded map lookup rejecting malformed maps. G-D2 stays unchecked until all
+acceptance, complete source-bound measurements and gates pass together.
+Preserve all previous 14,644 suite-qualified case identities/classifications
+and old native fixture bytes. This leaf adds no fresh Windows or hosted-CI gate;
+broader feature rows and full parity remain open/OFF.
+
+The pre-production replay (`/private/tmp/bluets-gd2-before.log`) reports
+**6 passed / 5 failed / 2 ignored**, with **272 CLI mismatches**. Four owner
+controls fail on the existing non-scalar map refusal; the matrix comparison
+also fails. The frozen manifest, output-root confinement and failed-publication
+controls pass. The matrix additionally exposes adjacent generic-closing and
+assignment tokens (`Box<number>=...`) in three source forms; their legal native
+syntax must be parsed rather than edited out of the frozen input. Production
+begins only after this failing record. No old native fixture is rewritten.
+
+### Implementation and focused replay
+
+Declaration maps now pair the original and declaration-only syntax trees,
+preserving source node boundaries instead of matching arbitrary source words.
+The builder is split into declaration, type and class-member modules. Explicit
+type/signature nodes, namespace blocks, merged declarations, imports, parameter
+properties, comments and original UTF-16 positions contribute their native
+boundaries. Inferred/synthetic type bodies retain the native mapping gaps.
+Configured parser/segment limits and pure corrupt-map lookup remain enforced;
+map URLs never authorize an extra source load or write destination.
+
+Isolated checking is split into declaration traversal, literal-container rules
+and class-member rules. It validates public/protected fields, methods, accessor
+pairs, parameter defaults, default exports and namespace members, retaining exact
+related diagnostics. Private implementation fields do not acquire public types.
+Adjacent `>=` is rescanned only when the parser consumes a generic closer;
+runtime comparisons retain their tokens and original spans.
+
+Previously checked class-field and parameter-default types now reach the
+declaration-only AST without mutating the checked source AST. The private-field
+printer elides the type before requiring inference. Record-only union aliases
+use multiline declaration syntax, and inferred broad primitive array unions use
+native allocation order while annotated/regular literal unions retain theirs.
+Namespace reference edits use lexical binding identity, preserving same-name
+parameters/locals; the direct bridge retains its separate existing refusal
+policy. The ordinary namespace test now executes those forms under Node and
+keeps the unrelated multiple-declarator refusal. Semantic fingerprint versions
+and disk-state epoch 21 invalidate older output.
+
+The first implementation reduces CLI differences from **272 to 112**; the
+second leaves **eight import-map boundary differences**, then precise import
+node boundaries remove those. The focused native replay
+(`/private/tmp/bluets-gd2-focused-native.log`) passes **13/13 tests**, including
+both ignored oracle functions, every frozen diagnostic/declaration/map,
+independent consumers, actual executions and all six owner controls. Workspace
+Rustfmt 1.95.0, warnings-denied two-crate all-target Clippy and the 15 Node tooling
+tests pass. The complete ordinary preflight and source-bound cohort follow;
+G-D2 remains unchecked until all matching implementation gates pass.
+
+The ordinary preflight catches a genuine accessor regression in the retained
+K.8.2 `dtsopts-{commonjs,esnext}-i8` cases: native accepts an unannotated getter
+returning `42`, while the first member traversal rejects every unannotated
+getter. A pinned native probe also accepts a literal record and diagnoses
+shorthand/array/call returns at their specific boundaries. Accessors now use the
+same syntax-local return analysis as functions/methods, retaining TS9009 and its
+related information for a call return. Neither the old reference bytes nor the
+new frozen matrix is changed; the corrected source will be replayed by the
+immutable cohort and final ordinary gate.
+
+The same preflight also catches `rest-alias-wrong-call` in the existing G-C1
+controls: publishing defaults for an explicitly return-annotated function had
+replaced its canonicalized rest alias with the original named annotation.
+Publication now fills only missing parameter annotations, retaining canonical
+rest types, explicit binders and overload signatures. The old TS2345 expectation
+stays unchanged; this regression joins the focused correction replay.
+
+The complete ordinary preflight (`/private/tmp/bluets-gd2-ordinary-preflight.log`)
+finishes all **176 targets / 1,390 ordinary entries** in 1,720.98 seconds:
+1,378 pass, 12 fail, 275 ignored, zero filtered. Ten failures are the stale
+source-bound inventory/status checks; the two behavior failures are exactly the
+accessor and canonical-rest regressions above. No other target fails. Workspace
+Rustfmt 1.95.0 is rerun, then `declaration_options`, `gc1_source_diagnostics` and
+`gd2_declaration_maps` are replayed together with `--include-ignored` on the
+corrected source before freezing the backend tree.
+
+The correction replay (`/private/tmp/bluets-gd2-corrections.log`) passes
+**21/21 tests with zero ignored or filtered** in 70.50 seconds: both existing
+four-test suites and all 13 G-D2 tests, including live native reproducers,
+independent consumers, actual executions and the six owner controls. This
+verifies both reported regressions without changing any native expectation.
+
+### Immutable source and complete cohort
+
+After the correction replay, warnings-denied two-crate all-target Clippy passes
+again (`/private/tmp/bluets-gd2-clippy-final.log`). Freeze production, tests,
+fixtures and the 72 oracle/accounting tools for the complete measurement:
+
+- Backend tree: `aa78e53136e7b27cc8e8f1826266b888f577b5ed`.
+- Source graph SHA-256:
+  `31eca41227834e33af29d809479929895d478851d891dd383ece10a3de2c57d4`.
+- Regenerated inventory: **116 suites / 275 ignored functions**.
+- Run directory: `/private/tmp/bluets-gd2-measurement`; runner log:
+  `/private/tmp/bluets-gd2-measurement-runner.log`.
+
+```sh
+export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+export BLUEICE_BLUETSC_ORACLE=/private/tmp/bluets-gm1-oracles.PG2KnX/node_modules/.bin/tsc
+export BLUEICE_ACORN_ORACLE=/private/tmp/bluets-gm1-oracles.PG2KnX/node_modules/.bin/acorn
+export BLUEJS_REGEXP_WORKER="$PWD/target/debug/bluejs-regexp-worker" FORCE_COLOR=0
+cargo run --offline -p blueice-bluets \
+  --example compatibility_inventory -- --write backend-tree:aa78e53136e7b27cc8e8f1826266b888f577b5ed
+node development/browser_core/phase-18-bluets/tools/measure_compatibility_cases.cjs \
+  --output-dir /private/tmp/bluets-gd2-measurement --staged-source
+```
+
+The command block runs from the repository root, with incremental/dev/test debug
+growth disabled, pinned TypeScript 5.9.3 and Acorn 8.15.0, the shared-target
+`bluejs-regexp-worker` executable and `FORCE_COLOR=0`. Cargo runs sequentially;
+the runner verifies every ignored function and complete test list, hashes every
+suite log and tool, and rechecks the immutable source/catalog before success.
+No write/record/filter environment is set. Publishing and completion wait for
+the successful full cohort, final unfiltered ordinary gate and consistency
+audits below.
+
+The immutable runner completes **116/116 suites / 643 tests / all 275 ignored
+functions**, with no failure, ignored or filtered entry in its selected suites.
+Wall time is **2,994.126 seconds** (2026-10-28 11:09:50.891–11:59:45.017 UTC).
+The source/catalog and all 72 tool hashes pass the runner's final recheck.
+Measurement SHA-256:
+`c6f4257f685eeb7f58382b6b3f1aaa5bd78f8975c9e3d00757937a40c65eb450`.
+
+Publish the successful report and regenerate the case/suite inventory, row
+accounting and four-document status from that exact backend tree. The audit
+(`/private/tmp/bluets-gd2-measurement-audit.log`) verifies all **116 log hashes**,
+all **72 tool hashes**, both frozen G-D2 hashes, byte-identical published/run
+measurement and matching source/graph bindings. It preserves every one of the
+**14,644 previous suite-qualified case identities and classifications**, and
+every old native fixture byte. Exactly **398 new assertions** belong to G-D2:
+392 direct native comparisons and six owner-only controls.
+
+The generated denominator is **15,042 checked/listed assertions**, with
+**14,438/14,445 direct agreements**, three deliberate open observations and
+four refusals. The 539 native-reference and 58 owner controls stay separate;
+no difference/refusal is relabeled as agreement. Broader G-D2 remains open and
+full parity stays OFF. The complete finite map/isolated scope adds no new
+Windows or hosted-CI prerequisite.
+
+On the published matching evidence, the focused inventory gate passes
+**22/22**, Python accounting/status tools pass **13/13** and Node tooling passes
+**15/15** (`/private/tmp/bluets-gd2-inventory-final.log`,
+`/private/tmp/bluets-gd2-python-tools.log`,
+`/private/tmp/bluets-gd2-node-tools-final.log`). The unfiltered ordinary two-crate
+gate is then run on the same immutable source before completion/commit.
+
+### Final ordinary gate and completed scope
+
+The unfiltered `cargo test --offline -p blueice-bluets -p blueice-bluets-bluejs
+--no-fail-fast` gate (`/private/tmp/bluets-gd2-ordinary-final.log`) passes
+**176 targets / 1,390 ordinary tests**, zero failures and zero filtered entries,
+in **1,602.70 seconds**. Log SHA-256:
+`7125d23ab36345808b44978330edf5cda31c8f6a42d04f9b74d58434c708f9d6`.
+All 275 ordinarily ignored functions ran successfully in the immutable cohort;
+together these gates cover **1,665 suite-qualified Rust test entries**. Both
+preflight behavior regressions and all ten stale-inventory failures are resolved.
+
+Final workspace Rustfmt 1.95.0, `--check-cases-staged`, `--check-staged`, Python
+row/status checks, the complete measurement audit and staged/unstaged whitespace
+checks pass. Warnings-denied two-crate all-target Clippy passed on this exact
+source before the immutable cohort. All 25 changed production files remain below
+1,200 lines (maximum 1,185), and all nine new source files retain MPL-2.0 headers.
+No unstaged backend change, old fixture rewrite, denominator/classification loss,
+budget increase or parity claim is introduced. All evidence stays bound to
+backend tree `aa78e53136e7b27cc8e8f1826266b888f577b5ed`.
+
+All finite G-D2 acceptance items are complete. Mark its checklist accordingly:
+**eight Phase L packages remain unchecked, next G-M2**. Broader G-D2, the other
+unmeasured feature rows and the direct runtime profile retain their recorded
+open scope; full parity stays OFF. Implementation, frozen native authority,
+matching complete measurement and updated plans form one G-D2 commit, followed
+by the authorized automatic push.
+
+## Phase L — G-M2 implementation
+
+### Native-first build/state/CLI/watch matrix — 2026-10-29
+
+Start from clean `8e979d851974e4325953621a5a731a26228cf92a`. Restore pinned
+TypeScript 5.9.3 and Acorn 8.15.0 in `/private/tmp/bluets-gm2-oracles.p1cN1A`
+with install scripts disabled; no workspace dependency changes. The native-only
+recorder precedes production and freezes **296 observations**: 96 build rows
+(24 graphs × cold/retry/recover/warm), 160 state rows (32 workflows × five
+cross-use steps), 20 bare-source CLI cases and 20 actual watch cycles. Runtime
+modules cross CommonJS/ESNext under strict ES2022 and explicit ES2022 libraries;
+bare CLI controls additionally retain native defaults and parse errors.
+
+The native probe distinguishes default continuation from stop-on-error, including
+independent branches, missing upstream declarations, retry exit status and
+declaration-signature propagation. Native state seeds retain original versions,
+signatures, root/options and native library hashes. Only filesystem compiler-lib
+identities normalize to `@typescript/lib/`; no source, declaration, diagnostic or
+hash is rewritten. Pinned `readBuilderProgram` verifies actual owned file-version
+and declaration-signature maps. Native consumers must read BlueTS-produced state
+and perform both no-op and changed builds, followed by BlueTS consumption of the
+native-updated state; filenames alone prove nothing.
+
+Watch fixtures run real native polling watchers with explicit declaration roots.
+Add/delete updates the selected declaration list and imports together; burst
+writes end with different bytes. A declaration input remains owner-supplied at
+the relative location used by the emitted declaration instead of being assumed
+to copy during emit. Each of the 20 cycles passes a separate clean native build,
+artifact consumers and actual Node execution. Unlisted declaration additions
+under native wildcard watchers are not claimed by this finite matrix. The
+existing BlueTS polling implementation already passes this frozen scope.
+
+Input SHA-256: `a5d22c8a0fa872949fd85d90ee8e08f056382a04d674be76023a8a61939bc920`.
+Initial aggregate capture SHA-256 (retained as `reference.capture-v1.json`):
+`260c0b0a2c2bb3b0b16651d1d9b9ea6adf7df51629861ef20eb84e1113253e2a`.
+Pinned library-hash table SHA-256:
+`eacc1ad2ee84c994b740d50115d5fe8ed5862cb0c4e8d7bbc6f8d9e7ba14d124`.
+The native freeze (`/private/tmp/bluets-gm2-native-freeze.log`) contains **506
+declaration files**, **556 consumer observations** and **408 successful actual
+executions**. All six owner controls are separate from native agreement. Leave
+`BLUEICE_WRITE_GM2` unset after this freeze, preserve all 15,042 old case
+identities/classifications and old native fixture bytes, and keep full parity OFF.
+
+The public pre-production replay (`/private/tmp/bluets-gm2-before.log`) compiles
+and reports **5 passed / 4 failed / 2 ignored** in 19.62 seconds. The frozen
+manifest, three path controls and actual watch/clean replay pass. Build commands
+reject machine diagnostics and still stop at the first default error; native
+state seeds do not produce the required reuse; both flagged and actual file-first
+CLI forms fail. These failures establish the public boundaries before production.
+G-M2 stays unchecked until implementation, owner checks, complete source-bound
+measurement and all common gates pass together. No fresh VM/hosted-CI gate is
+added to this leaf; accepted historical Windows evidence keeps its source scope.
+
+### Implementation and complete focused replay
+
+The first implementation passes eight ordinary tests and leaves 170 build
+differences (`/private/tmp/bluets-gm2-first-implementation.log`). A `.js` reference
+was incorrectly treated as an unlisted JavaScript input once its output existed;
+coverage validation now performs native TypeScript extension substitution first.
+Failed/pending private state cannot create a cache hit, while emitted declarations
+can still let independent/default-dependent projects continue. The private disk
+epoch becomes 22. Execution, state verification/layout and publication are split
+into small modules; watch retains its working bounded polling implementation.
+
+Independent full native status probes expose a recorder omission: TS6382/TS6383
+(`not-built` propagation), TS6354 (unchanged dependency declarations) and TS6359
+(timestamp refresh) were not classified. The original aggregate and build capture
+remain byte-for-byte as `reference.capture-v1.json` and `build.capture-v1.json`.
+The native-only build recorder is corrected and rerun on the same 96 frozen
+inputs; an assertion now rejects any unclassified build/current/skip/timestamp
+status instead of silently dropping it. Raw native evidence is in
+`/private/tmp/bluets-gm2-native-retry-raw.log` and
+`/private/tmp/bluets-gm2-build-capture-correction.log`. No source, diagnostic,
+declaration, consumer or execution expectation changes. Complete corrected
+aggregate SHA-256:
+`70fa6ef84b2a14f314ecfa74e1901b7bcaa825026ffc7978b54a7082d760a643`.
+
+Signature-current projects now refresh timestamps without recompiling; default
+continuation and stop-on-error retain their native exits, including errored emit
+versus successful output/timestamp work. Missing referenced declarations report
+TS6305 at the original import span, without an unrelated refusal for a declaration
+that was never loaded; a successfully admitted declaration-only module retains
+its runtime-import refusal. The second replay leaves eight missing-output
+diagnostic differences, then import-site provenance fixes those. All six owner
+controls and the ordinary matrix pass **15/15** before live native replay.
+
+Bare-source commands now use a canonical current-directory owner without reading
+a nearby tsconfig/overlay. Native defaults, selected files, flags, diagnostics,
+source-only emission and showConfig pass both flags-first and actual file-first
+commands, while existing project-override refusals retain their measured scope.
+Native interchange verifies exact options, roots, pinned library hashes, source
+versions and declaration signatures before reuse. Metadata cannot select extra
+sources/output paths, pending/error/unverifiable states rebuild, and publication
+remains atomic and owner-confined. Production never invokes TypeScript or Node.
+
+The complete focused replay (`/private/tmp/bluets-gm2-focused-native.log`) passes
+**17/17 tests, zero ignored/filtered**, in **89.28 seconds**. It includes both
+ignored functions: full native reproduction and all 296 actual observations,
+independent consumers/executions/syntax checks, real native consumption of BlueTS
+state and subsequent BlueTS consumption of native-updated state. Every consumed
+owned version/signature map is checked against the previous producer. The six
+owner controls cover canonical references, state/hash/path/resource validation,
+failed/pending checks, bare-source boundaries, current package watch resolution
+and bounded watch lifetime. Full ordinary preflight and immutable cohort follow;
+G-M2 remains unchecked until they and the common audits pass.
+
+Workspace Rustfmt 1.95.0, warnings-denied two-crate all-target Clippy and all
+15 Node tooling tests pass. All changed production files stay below 1,200 lines
+(maximum 1,004 after the routing correction). The complete ordinary preflight
+finds one old CLI routing
+regression: `compile main.ts` was interpreted as a pair of native source names,
+losing the existing unknown-command error/usage. Routing is tightened to flags,
+pathnames with an extension or an actual existing file, preserving both native
+file-first commands and legacy command errors. The ten inventory failures at
+this point remain the expected pre-publication source/measurement mismatch;
+the remaining ordinary targets continue before the correction replay.
+
+The complete ordinary preflight finishes all **177 targets** in **1,690.19
+seconds**: 1,394 passed, 11 failed, 277 ignored and zero filtered. The failures
+are confined to those ten stale inventory checks and the one CLI routing check;
+all other ordinary regressions pass. The routing correction is replayed through
+the existing 18-test public CLI suite and the full G-M2 suite before freezing the
+implementation for its complete source-bound measurement.
+
+The corrected public replay (`/private/tmp/bluets-gm2-corrected-focused.log`)
+passes **18/18 legacy CLI tests and 17/17 G-M2 tests**, with zero ignored or
+filtered; the full G-M2 portion takes **101.71 seconds**. The two-crate
+all-target warnings-denied Clippy replay also passes
+(`/private/tmp/bluets-gm2-clippy-final.log`). The implementation and all oracle
+inputs/tools are then frozen at
+`backend-tree:281dd01815d2d999b2883ebc6d3e12894d493d0f`, input graph SHA-256
+`219bad6f15e3c3fe7a5dbd4bf5de10a629ff7e4c688d9168d4568bca91f47bf9`.
+The regenerated catalog selects **117 complete suites / 277 ignored functions**.
+The immutable full cohort is running in `/private/tmp/bluets-gm2-measurement`;
+this is not yet a completed measurement or permission to tick G-M2.
+
+### Complete immutable measurement
+
+The immutable runner subsequently passes **117/117 suites, 660/660 tests**, with
+**all 277 selected ignored functions executed**, zero failed/ignored/filtered,
+in **3,058.91 seconds**. The darwin-arm64 run starts at
+`2026-10-29T03:03:00.567Z` and finishes at `2026-10-29T03:53:54.593Z`.
+`COMPATIBILITY_MEASUREMENT.json` is byte-identical to that completed run;
+SHA-256: `5ab5f9c3be2a7d16724075fd733494dbd663191f5ee25c6b15344b9f268a5ce4`.
+Source tree and graph remain the frozen values above. The retained raw run is
+`/private/tmp/bluets-gm2-measurement` and runner log is
+`/private/tmp/bluets-gm2-measurement-runner.log`.
+
+Independent audit verifies all **117 log hashes and 76 oracle-tool hashes**,
+preserves all **15,042 previous suite-qualified identities and classifications**
+and all old native fixture bytes, and adds only **302 G-M2 assertions**: 296
+native observations plus six owner controls. The regenerated inventory records
+**15,344 checked assertions**, **14,734/14,741 direct agreements**, three open,
+four refused, 539 native-reference controls and 64 owner controls. The existing
+differences/refusals remain explicit; broader G-M2 and full parity stay open/OFF.
+
+After publishing the matching measurement, all **22 inventory tests**, **13
+Python tooling tests** and **15 Node tooling tests** pass. The final unfiltered
+ordinary two-crate run is now executing; G-M2 remains unchecked until that run
+and the final consistency/format checks finish.
+
+### Acceptance — 2026-10-29
+
+The final unfiltered ordinary two-crate run passes **177/177 targets and
+1,405/1,405 tests**, zero failed/filtered, in **1,478.95 seconds**
+(`/private/tmp/bluets-gm2-ordinary-final.log`). Its 277 ignored functions have
+all passed separately in the complete immutable cohort, so the complete gate
+covers **1,682 ordinary plus selected ignored tests**. The ten earlier inventory
+failures and the legacy CLI routing failure are all resolved. Final workspace
+Rustfmt 1.95.0 also passes (`/private/tmp/bluets-gm2-fmt-final.log`), as do
+warnings-denied all-target Clippy, all 22 inventory checks, 13 Python tooling
+tests and 15 Node tooling tests. Final staged source/case checks, all four status
+documents, log/tool hashes, fixture preservation, source headers, module sizes
+and whitespace audits pass. No implementation, fixture or oracle-tool bytes
+changed after the frozen source tree.
+
+The recorded commands use `CARGO_INCREMENTAL=0`, dev/test debug info disabled,
+`FORCE_COLOR=0`, pinned `BLUEICE_BLUETSC_ORACLE` / `BLUEICE_ACORN_ORACLE` from the
+temporary installation above, and
+`BLUEJS_REGEXP_WORKER=target/debug/bluejs-regexp-worker` as an absolute path.
+Cargo commands run sequentially on the shared target with Rust 1.98.0 and Node
+26.7.0; the compiler versions are also retained by the measurement.
+
+```sh
+cargo test --offline -p blueice-bluets --test coverage_bluets_cli --test gm2_build_interop -- --include-ignored
+node development/browser_core/phase-18-bluets/tools/measure_compatibility_cases.cjs --output-dir /private/tmp/bluets-gm2-measurement --staged-source
+cargo test --offline -p blueice-bluets -p blueice-bluets-bluejs --no-fail-fast
+cargo clippy --offline -p blueice-bluets -p blueice-bluets-bluejs --all-targets -- -D warnings
+env RUSTFMT=/Users/ephoton/.rustup/toolchains/1.95.0-aarch64-apple-darwin/bin/rustfmt cargo fmt --all -- --check
+target/debug/examples/compatibility_inventory --check-cases-staged
+target/debug/examples/compatibility_inventory --check-staged
+python3 development/browser_core/phase-18-bluets/tools/account_inventory_rows.py --check
+python3 development/browser_core/phase-18-bluets/tools/check_compatibility_status.py --check
+```
+
+G-M2 is now checked only for its frozen finite scope, with implementation and
+matching measurement submitted together. Broader continuation/configuration
+combinations, other native state versions/options, unlisted watch inputs and the
+remaining native CLI/library catalog stay in the open G-M2 inventory row. Full
+parity remains OFF. The TODO now has **seven unchecked packages; next is G-E1**.
+No fresh Windows, workspace milestone, hosted-CI or coverage result is claimed;
+accepted historical Windows evidence keeps its original source scope and the
+deferred platform work remains G-M3.
+
+## Phase L — G-E1 implementation
+
+### Native-first downlevel matrix — 2026-10-29
+
+Start from clean `ea8c528c7a2716fec3fb1a771e6021477497397f`. Freeze 38 forms /
+576 configurations using only pinned TypeScript 5.9.3 and Acorn 8.15.0, before
+production edits. Cover ES5/ES2015/ES2016/ES2017/ES2018/ES2022 and CommonJS/ESNext,
+both class-field modes for class forms, and named iteration controls. Strict
+checking, explicit ES2022 libraries, no skipped declarations, exact declarations
+and actual Node completion/stdout/stderr are required. The native probe shows
+that ES5 super-accessor accesses report TS2340; those four configurations remain
+native-rejected controls rather than invented positive requirements. No native
+runtime defects or consumer failures occur in the frozen accepted set.
+
+The native freeze (`/private/tmp/bluets-ge1-native-freeze.log`) records **500
+accepted / 76 rejected observations**, **524 declaration files**, **1,000 actual
+consumer observations** and **500 actual executions**. Sources include the
+original opaque switch generator, switch/fallthrough and exception regions,
+binary/logical/conditional/computed suspension, abrupt completion through finally,
+delegation, called/imported/indexed heritage, computed super calls and writes,
+constructor spreads, nested/defaulted/parameter bindings with iterator closing,
+async arrows/object/class/super methods, template suspension, nested awaits and
+helper-name collisions. New helpers must retain original implementation and
+bounded work; no fallback type or budget increase can stand in for the behavior.
+
+Input SHA-256: `ba68f065b87f6941c321f6908993a148f53c5bf77db48297e441a40fa54a90bf`.
+Native reference SHA-256: `6871e946a46c05643fd98ee52ed121e92486c6e849afaecd63be2be3244b1a19`.
+Keep `BLUEICE_WRITE_GE1` unset after this freeze. All 15,344 prior case identities
+and old native fixture bytes must remain; only the explicitly repaired
+opaque-generator refusal may change classification after real execution agrees.
+Six owner controls are independent from native agreement. The public CLI replay
+and boundary controls are run before production; G-E1 remains unchecked until
+the frozen scope and every common implementation/measurement gate pass together.
+
+### Public failure, implementation and complete focused replay
+
+The pre-production public replay (`/private/tmp/bluets-ge1-before.log`) passes
+eight tests, fails three and leaves two ignored in 78.45 seconds. It reports
+218 matrix mismatches. The failures expose missing yield-expression checking,
+nested pattern parsing, computed-key type precision and async annotation/lowering,
+not merely target refusal strings. The named opaque generator is refused at ES5.
+
+Original modules now retain switch/fallthrough and separate break/continue
+destinations, suspend conditions and compound expressions without moving reads,
+and preserve callee/reference/operand order. The internal emitted-code parser keeps braced for/switch
+statements separate from following returns; the earlier opaque expression path
+swallowed those tails and lost generator completion values. Nested pattern
+structure carries real projected types and source spans through scopes/checking
+and exact declaration output. ES5 projection reads once, runs defaults in order
+and closes iterators; constructor spreads use bound construction rather than
+ordinary invocation. All new helper bytes join the existing versioned helper
+fingerprint. No fallback type, filesystem/runtime grant or budget is added.
+
+Async arrows capture lexical this/arguments while methods retain their home-object
+super receiver. Named async continuation rewriting now reaches nested awaits and
+template substitutions, including async-generator completion/exception templates.
+The parser also handles adjacent generic-return/arrow tokens such as `>=>`, so
+annotations are structurally erased. Native CLI ordering uses final counterpart
+positions/codes, matching the two diagnostics on an ES5 readonly super write.
+Large responsibilities remain in separate pattern, callable, template, parameter,
+expression and switch modules.
+
+The first ordinary replay passes **11/11, two ignored**, in 87.31 seconds.
+Actual completion probes catch the swallowed return and the remaining low-target
+async syntax; these are fixed rather than treating a successful compilation as
+acceptance. Private build state moves to epoch **23**, and owned native metadata
+uses marker format **2** with the compiler state version, so earlier lowering
+artifacts cannot silently count as current. Public controls demonstrate rebuilding
+an epoch-22 disk cache, then safe warm reuse.
+
+The complete focused replay (`/private/tmp/bluets-ge1-focused-native.log`) passes
+**13/13 tests, zero ignored/filtered**, in **135.69 seconds**. This reproduces all
+576 native observations and compares all 500 accepted actual outputs: 524 exact
+declarations, 1,000 independent consumers, retained imports, selected-edition
+syntax and 500 actual Node completions/stdout/stderr. All six owner controls pass.
+The original opaque program separately passes its real native/BlueTS iterator
+completion and ES5 BlueJS parsing; all 600 earlier accepted target outputs also
+pass the real BlueJS edition gates (`/private/tmp/bluets-ge1-edition-regression.log`,
+**3/3**, including its ignored function). Its existing case ID is retained and
+only its former refusal classification is repaired. G-M2 live state-interchange
+regressions and the full common gates follow before G-E1 can be checked.
+
+The subsequent G-M2 live regression passes **17/17, zero ignored/filtered** in
+**86.01 seconds** (`/private/tmp/bluets-ge1-gm2-regression.log`), including real
+native consumption of the format-2/epoch-23 producer metadata. Warnings-denied
+two-crate all-target Clippy passes in 27.92 seconds; all 15 Node tooling tests
+also pass. All changed production files remain below 1,200 lines (maximum 1,186),
+and all 11 new source files retain their MPL headers. Frozen inputs/reference
+hashes are unchanged.
+
+The complete ordinary preflight identifies five obsolete frontend assertions
+which still require refusal of the newly supported nested bindings and compound
+yield. Independent pinned-native probes confirm all original programs are valid
+under their corresponding checking mode
+(`/private/tmp/bluets-ge1-legacy-native-probe.log`). Those assertions become
+positive checks; genuine rest/computed-parameter and invalid-generator boundaries
+remain. Two new wrong-return controls independently report TS2322 in native and
+BlueTS, demonstrating that nested projection retains number types rather than
+accepting through a fallback. No native fixture is rewritten. The running
+preflight also has the expected ten stale inventory/source-binding failures;
+all remaining targets finish before the corrected frontend replay and immutable
+measurement.
+
+The preflight completes **178 targets** in **1,750.52 seconds**: 1,397 passed,
+19 failed, 279 ignored and zero filtered. Six failures are obsolete nested/yield
+refusal assertions (five frontend checks and one variable-pattern control);
+pinned native probes establish their valid original programs before replacing
+those assertions. Ten are the not-yet-published inventory/source bindings.
+The remaining three comparisons identify one actual regression in the unchanged
+`narrow-switch-discriminant-wrong` fixture: parsing an entire source switch as
+opaque bypasses the established discriminant flow checks and misses TS2345.
+Whole-control parsing is now restricted to the internal emitted-code parser;
+the source checker retains its original narrowing path. No expected native
+diagnostic, source case or refusal allowance is edited to hide that regression.
+
+The rebuilt correction replay (`/private/tmp/bluets-ge1-corrected-regressions.log`)
+passes **147/147 tests, zero failed/ignored/filtered**, in **479.20 seconds**:
+123 frontend tests, all four diagnostics tests, all 13 G-E1 tests, all four
+narrowing tests and all three variable-pattern tests. This includes all six
+ignored functions in those suites. Full diagnostics/native reproduction passes
+in 317.94 seconds, G-E1 again completes its live native/output matrix, and the
+original narrowing fixture reports its pinned rejection with execution and
+declaration regressions intact. Final format/Clippy and immutable source-bound
+cohort measurement follow; G-E1 is still unchecked.
+
+Final workspace Rustfmt 1.95.0 and warnings-denied two-crate all-target Clippy
+pass (`/private/tmp/bluets-ge1-fmt-pre-freeze.log` and
+`/private/tmp/bluets-ge1-clippy-final.log`; Clippy 25.00 seconds). Source, tests,
+fixtures and tools are frozen at
+`backend-tree:6d14e9b542062ea9e102076aa8c0c0a6853783ee`, input graph SHA-256
+`714ebe921d05723397dd6d8b6af6fc3bc28f01cb221096f9118ffd2b60a7e2ff`.
+The regenerated catalog selects **118 complete suites / 279 ignored functions**.
+The complete immutable cohort is executing in `/private/tmp/bluets-ge1-measurement`
+with its runner log at `/private/tmp/bluets-ge1-measurement-runner.log`. Neither
+the source tree nor oracle tools may change during this measurement. G-E1 stays
+unchecked until successful publication, final ordinary tests and all audits.
+
+The immutable complete cohort succeeds in **3,036.89 seconds** including runner
+setup and source revalidation (`/private/tmp/bluets-ge1-measurement-runner.log`):
+**118/118 suites, 673 tests, all 279 ignored functions executed, zero
+failed/ignored/filtered**. The published measurement SHA-256 is
+`89f7298c083ee62780d62a2f2a6373b5d3c89e12470a1633a94d1caa1658c936`.
+Its source remains the backend tree and input graph above; all 118 individual
+log hashes and all 78 oracle-tool hashes are independently verified. The frozen
+G-E1 inputs/reference and all old native fixture bytes remain unchanged.
+
+Regeneration publishes **15,926 checked case assertions**, including
+**15,311/15,317 direct agreements, three open and three refused observations**;
+539 native-reference and 70 owner controls remain separate. All 15,344 old case
+IDs and their source/selector/unit identities are retained. Only the original
+`opaque-generator-es5` refusal changes to an agreement after real execution;
+all other old classifications stay unchanged. Exactly **582 new G-E1 cases**
+are added: 576 frozen native observations and six owner controls. The broader
+G-E1 row remains open and full parity remains OFF.
+
+Post-publication inventory tests pass **22/22**; Python tooling passes **13/13**
+and Node tooling **15/15** (`/private/tmp/bluets-ge1-{inventory,python,node}-final.log`).
+Both crates' final unfiltered ordinary suite passes **178 targets / 1,416 tests,
+zero failed/filtered**, in **1,644.67 seconds**
+(`/private/tmp/bluets-ge1-ordinary-final.log`). Its 279 ignored functions were
+all executed in the complete cohort above; the combined ordinary/oracle gates
+cover 1,695 distinct test functions. Final workspace Rustfmt 1.95.0 passes again.
+Source/case binding, inventory accounting, all four current-status documents,
+measurement/log/tool hashes, frozen native bytes and whitespace audits pass.
+All 37 changed production files remain below 1,200 lines (maximum 1,186), and
+all 11 new source files have MPL headers. No implementation or oracle-tool input
+changes occur after the immutable measurement source freeze.
+
+G-E1 is checked only after these gates pass. The TODO has **six unchecked
+packages; next is G-E2**. The completed finite profile includes the original
+opaque ES5 generator and all 38 frozen forms, with precise refusal for remaining
+unmeasured compositions such as async-super writes. The broader G-E1 row stays
+open and full parity remains OFF. No fresh Windows, whole-workspace milestone,
+hosted-CI or coverage result is claimed; the accepted historical Windows evidence
+keeps its recorded source scope. Implementation and the complete matching
+measurement are committed together.
+
+## Phase L — G-E2 implementation
+
+The unchanged implementation baseline is `c5209f2399beb8025ab8d056f5c5a813eb61ca68`.
+Before production changes, the native-only matrix freezes **2,604 configurations
+/ 24 forms** in `ge2_module_helpers/cases.json` (SHA-256
+`6e945ec5249baa238a57680a9dbfab122c44ea418d61352c2a8c4ea4773dc1ef`).
+Fourteen helper families cross CommonJS, ESNext, AMD, UMD, System and both Node16/
+NodeNext file formats, ES5/ES2015/ES2017/ES2018/ES2022, and all four helper-option
+pairs. The remaining 84 configurations retain Node import-equals, exported/type
+aliases, `.d.cts` export assignments and conditional declaration inputs, explicit
+`.mts`/`.cts`/package formats, Node16/NodeNext require-ESM differences, loader-name
+collisions and missing/incomplete helper providers. No new worklist ID is added.
+
+Pinned TypeScript 5.9.3, Acorn 8.15.0 and actual tslib 2.8.1 establish the
+authority independently of BlueTS. The ten unmodified provider files, complete
+0BSD notices and individual hashes are embedded once in the input fixture.
+The pre-implementation reference SHA-256 is
+`ab8b763f61ca71db10097aa0468abb7aee0cc73459e654ee1df7521a7f971864`
+(`/private/tmp/bluets-ge2-native-final-freeze.log`). Native accepts **2,545** and
+rejects **59**, with **3,113 declarations / 5,090 consumers / 3,442 loader
+scenarios**. The safe comparison subset has **2,527 accepted configurations,
+3,095 exact declarations, 5,054 consumers and 3,424 loader scenarios**.
+
+Eighteen native-accepted System configurations actually throw ReferenceError:
+object-rest at ES2018/ES2022 omits `__rest`, and iterator binding at ES2015 and
+above omits `__read`, under the three profiles without supplied global helpers.
+The recorded complete native outputs and independent transpile probes confirm
+the calls have no definition or import. They remain named native references;
+BlueTS must precisely refuse publication. The noEmitHelpers-only configurations
+with explicitly supplied actual tslib globals remain execution comparisons.
+The closed AMD/UMD/System fixture loaders execute in real bounded Node child
+processes; Node file formats use Node's actual import/require loaders. Actual
+post-load writes/readbacks check live cyclic bindings. Missing-global behavior
+and both UMD branches are recorded separately. These host fixtures grant no
+production compiler or runtime authority.
+
+The first focused public-boundary test fails in **3.23 seconds** because the
+ES2015 async imported-helper profile refuses `__blueice_target_async_0`
+(`/private/tmp/bluets-ge2-before-helper-boundary.log`). The complete ordinary
+G-E2 replay then fails **six tests**, with five passes and two ignored in
+**13.14 seconds** (`/private/tmp/bluets-ge2-before-full.log`): its 2,604 rows all
+encounter the unsupported explicit `ESNext.Decorators` selector before reaching
+lowering, while the direct owner tests independently reproduce the helper ABI
+refusal. This establishes the first configuration/emit boundaries to fix. The
+three new dependency/ABI-inspection tooling tests pass. Before production, a
+native-only recorder correction tracks generated createRequire aliases; only
+18 dependency inventories change, with all diagnostics, declarations, consumers,
+executions and input bytes unchanged. G-E2 remains unchecked.
+
+The implementation adds owner-resolved Node ESM import-equals through a fresh
+createRequire binding, require-mode conditional declarations and verified
+`.d.cts`/`.d.mts` runtime siblings. Unused and type-only aliases stay erased;
+exported aliases retain exact declarations. Helper selection uses the actual
+published tslib ABIs, with original continuation programs for ES5 suspension,
+fresh imports, explicit global-only omission and owner-checked provider exports.
+Versioned original helper sources and helper-selection version 2 enter artifact
+fingerprints; build-state epoch 24 invalidates previous lowering output.
+
+Focused evidence includes all 68 Node-input configurations (61 accepted and
+seven rejected), 112 CommonJS ES5/ES2015 helper configurations, and the original
+switch/narrowing regression. Accepted focused declarations and real execution
+agree. ABI inspection exposes an unnecessary constructor-spread import, fixed
+by retaining the fresh array's direct argument semantics. The first broad
+replay reports 1,323 differences: 1,291 synthetic helper-provider inputs missing
+from `--listFiles`, 18 harness refusal-message field mismatches, six System
+binding refusals and eight incomplete-provider diagnostic messages. These lead
+to source-graph traversal, diagnostic-template arguments and top-level System
+binding/hoisting fixes. Frozen native fixture hashes stay unchanged.
+
+Both crates pass warnings-denied all-target Clippy. Eighteen focused owner and
+build-epoch regressions pass with five native-only tests deferred to the full
+cohort. System binding probes match real execution and ABI when globals are
+explicitly supplied, while the known defective configurations retain their
+precise refusal. The full loader/consumer/ABI replay and common measurement
+gates are still pending; G-E2 remains unchecked and uncommitted.
+
+The first complete CLI collection passes every one of the 2,604 configurations
+(`/private/tmp/bluets-ge2-full-loader-after-node-graph.log`). The independent
+loader/ABI pass then exposes 69 differences: 32 System class-expression statement
+terminators, 15 System export-star helper/live-binding combinations and 22 Node
+ESM import-assignment dependency inventories. Class declarations now receive a
+statement terminator after conversion to assignments; class expressions retain
+their surrounding expression. System re-exports retain its original callback-
+backed forwarding instead of selecting the CommonJS `__exportStar` helper.
+
+An explicit authority erratum corrects the last group: the inspector recognized
+`node:module` createRequire aliases but missed TypeScript's `module` spelling.
+Both are Node builtins. Its regression now checks both spellings. Exactly 22
+`imports` objects are recomputed from the unchanged frozen native JavaScript;
+all 2,604 IDs, verdicts, selected inputs, diagnostics, output bytes, consumers and
+executions are deep-equal to the original reference. The input fixture hash is
+unchanged. The original reference SHA-256 is
+`ab8b763f61ca71db10097aa0468abb7aee0cc73459e654ee1df7521a7f971864`; the corrected reference SHA-256 is
+`49b1a3b4c2474fa144f20544474847e545bc72173f3baca6e816a9b7ed481f0b`.
+The compiler bridge also selects TypeScript's `module` spelling. This correction
+is not reported as a compiler agreement; the full native replay and actual
+loader matrix must pass again before completion. All pre-G-E2 native fixtures
+remain unchanged. G-E2 stays unchecked and uncommitted.
+
+The remaining System shapes pass 60 focused configurations across all five
+boundaries: 56 accepted outputs agree on declaration bytes, imported ABI and
+actual execution, and four ES5 private-name rejections remain exact controls.
+All 68 Node controls now agree on graph selection, declarations, ABI and loader
+completion; seven retain native rejections. All 18 Node tooling tests and both
+crates' all-target warnings-denied Clippy pass. The backend tree is frozen for
+complete measurement next; no implementation/fixture/tool changes are allowed
+during that run. G-E2 is still unchecked until the full cohort, ordinary gates,
+source/case/status audits and matching publication finish.
+
+An independent public-boundary review then finds a genuine visibility regression:
+adding inherited Object prototype fields can hide an explicit private `valueOf`
+on the base class. TypeScript reports TS2341 while the candidate BlueTS build
+publishes output. The new regression test first fails with `private super member
+was published` (`/private/tmp/bluets-ge2-before-super-shadow-regression.log`).
+Implicit prototype fields now defer to both ordinary and encoded private/
+protected member identities. The private case reports TS2341; independent
+native-positive protected/public controls retain their actual number result type.
+All five artifact-policy regressions pass after the fix.
+
+The first immutable cohort is explicitly stopped after 47 successful suites;
+its unfinished report is archived with `ABORTED.json` under
+`/private/tmp/bluets-ge2-measurement`, and remains unpublished. Its tree was
+`4274423e4a5fb515c99841c912997b89c2f03e6f` / graph
+`71b22cfe8ca02d6e95f8c081e8fc0691c3631f4d075ec05952e39e2cb3308007`.
+The complete cohort must restart from the corrected source tree, including fresh
+G-E2 native replay and loader comparisons. The frozen program list and native
+reference remain unchanged by this visibility fix. G-E2 stays unchecked.
+
+The corrected-source second cohort passes G-E2 completely: all 13 tests,
+including the 2,604 CLI configurations, exact declarations, full native replay,
+5,054 consumer observations and 3,424 loader scenarios. It then stops at G-M2:
+16 of 17 tests pass, while native state-seed reproduction exposes historical
+relative library paths tied to the original `bluets-gm2-oracles` installation.
+The failed cohort remains unpublished under `/private/tmp/bluets-ge2-measurement-v2`.
+
+The comparison now canonicalizes only state-seed library filenames whose paired
+file-info version equals that library's pinned content hash. Both the existing
+record and actual state are compared through this pure, non-mutating view;
+program paths, file signatures, options, diagnostics and output bytes stay exact.
+All old G-M2 fixture bytes remain unchanged. Three tooling tests first fail
+before implementation and then pass, including changed/unknown library-content
+rejections. All 21 Node tooling tests pass. The full G-M2 replay then passes
+17/17 with zero ignored/filtered tests in 86.75 seconds.
+
+Only oracle tooling changed after the corrected-source cohort. The backend tree
+remains `1a2d732515ae5d85b26328857c793d585f09d4bd`, graph
+`05b90f954c60e86b55cfe80a28bb5b6819e08b34ca74512f28c2c46b594ba3b8`.
+The complete cohort restarts with the new tool hashes in
+`/private/tmp/bluets-ge2-measurement-v3`; partial prior runs are not promoted.
+G-E2 remains unchecked until that full run and the ordinary/publication gates
+finish.
+
+The third immutable cohort succeeds on the corrected source and tools in
+3,582.43 seconds: **119 suites / 686 executed Rust functions / all 281 selected
+ignored functions**, with zero failed, ignored or filtered functions. Its source
+is backend tree `1a2d732515ae5d85b26328857c793d585f09d4bd`, graph
+`05b90f954c60e86b55cfe80a28bb5b6819e08b34ca74512f28c2c46b594ba3b8`;
+the complete measurement SHA-256 is
+`2a3a9ac2e3508e7797c947cb555f52490fe066d289d9a0520048a3b9a84055c1`.
+The runner rechecks both source and every oracle-tool hash before success.
+
+The matching published catalog has **18,536 observations / 17,897 agreements
+in 17,903 direct comparisons / three open / three refused / 557 native
+references / 76 owner controls**. All 15,926 previous suite/source-selector
+observations preserve all nine identity/classification fields, including reasons;
+all pre-G-E2 native fixture bytes stay unchanged. Exactly 2,610 observations are
+added, including 18 reference-only native System defects and six owner controls.
+The broader G-E2 inventory row remains open; full parity stays OFF.
+
+Post-publication verification passes all 22 inventory tests, 13 Python tool
+tests and 21 Node tool tests. The complete unfiltered ordinary two-crate gate is
+running next (`/private/tmp/bluets-ge2-ordinary-final.log`). G-E2 remains unchecked
+and uncommitted until it passes and the final source/case/status audits finish.
+
+### Final ordinary gate and completed scope
+
+The final unfiltered `cargo test -p blueice-bluets -p blueice-bluets-bluejs
+--no-fail-fast` gate passes **179 targets / 1,428 tests**, zero failures and zero
+filtered functions, in **2,145.31 seconds**
+(`/private/tmp/bluets-ge2-ordinary-final.log`). Its 281 ignored functions were
+all actually executed successfully in the complete immutable cohort above.
+
+Final workspace rustfmt, both crates' all-target warnings-denied Clippy, staged
+suite/input-graph and case/measurement checks, 82 oracle-tool hash checks,
+whitespace checks and four-document status/accounting checks pass. The backend
+tree remains `1a2d732515ae5d85b26328857c793d585f09d4bd`; this acceptance records
+no implementation changes after the successful source-bound measurement.
+
+G-E2 is checked for its frozen 2,604 configurations and six owner controls.
+All 3,095 safe exact declarations, 5,054 consumer observations and 3,424 loader
+scenarios pass. Eighteen native System helper defects remain reference-only
+observations with precise BlueTS refusals. All 15,926 earlier suite-qualified
+observations retain their identities/classifications and old native fixtures
+retain their bytes. Implementation and matching measurement are submitted
+together. **Five packages remain unchecked; next is G-E3.** G-M3 remains
+deferred, the broad feature row stays open, and full parity remains OFF. The
+historical Windows VM 82/82 evidence keeps its original source scope; this is
+not a new platform claim.
+
+## Phase L — G-E3 implementation
+
+### Frozen native boundary before production changes
+
+The starting revision is `90437ff364dd1f8aaf9e4a1ca373732996e426fa`.
+Production code is unchanged while the pinned TypeScript 5.9.3/Acorn 8.15.0
+preflight establishes the finite list. The final source authority is
+`ge3_decorator_compositions/cases.json`, SHA-256
+`6d507399b4ab25ba3d6ada14c798758918d93f798a36c211015fe871b5accf4d`;
+its native `reference.json` SHA-256 is
+`f4a46b3a8f61c45d401cd85c8f63e857c32d28b4ba241970367a83340b686648`.
+The complete native recording succeeds (`/private/tmp/bluets-ge3-native-authority.log`).
+An independent unmodified replay and the failing public BlueTSC boundary test
+follow before implementation.
+
+There are **1,000 configurations / 803 native accepts / 197 rejects**:
+20 decorator forms × standard/legacy × ES5/ES2015/ES2022/ESNext × CommonJS/ESNext
+× assign/define (640); 16 imported/aliased metadata families (256), isolated/
+metadata-flag controls (64), and 40 independent native private-home-object
+counterparts. The original 960 identities remain present. Six owner controls
+remain separate from TypeScript agreement.
+
+The preflight distinguishes genuine native transformation defects from preserved
+syntax. Forty lowered private-super outputs put `super` inside an ordinary
+descriptor function and fail with SyntaxError. Thirty-six legacy decorated
+static-initialization outputs use an undefined receiver and throw TypeError.
+Their real native JavaScript/errors stay in the reference. Each private case
+pairs with an independently compiled native program using the equivalent
+receiver-aware Reflect operation on the original class home object. The legacy
+cases pair with the exact same source/module/field configuration's successful
+native ES2022 execution. A harness checks every relationship; the 76 originals
+remain reference-only observations, not claimed native runtime agreements.
+BlueTS must produce valid selected-edition syntax and the paired successful
+execution; keeping an old refusal does not complete this work.
+
+An initial unparenthesized `return @replace class ...` probe also exposes a
+native preserved-output newline/ASI defect. Before freezing, the per-evaluation
+form is explicitly parenthesized. That probe is documented here rather than
+reported as a compiler fix. Literal-method/accessor positive programs and the
+legacy double-decorated-accessor rejection are retained as distinct forms.
+
+All accepted configurations compare **1,158 byte-exact declarations and 1,606
+independent native declaration-consumer observations**. All 757 non-preserved
+BlueTS outputs must execute, including the 76 safe-authority comparisons above.
+The 46 preserved-proposal outputs compare complete decorated-class ASTs;
+an explicitly labeled TypeScript emitted-JavaScript-only ES2022 adapter has
+38 successful executions and eight native private-super SyntaxErrors. Preserved
+proposal syntax is not reported as directly executable Node output.
+
+The six owner boundaries cover canonical source/import/metadata authority,
+atomic failure, bounded work, helper/source/version/cache identity, graph
+invalidation and retained runtime/map/default-denied debugger policy. All
+18,536 earlier suite-qualified observations, classifications and old native
+fixture bytes must remain intact. G-E3 stays unchecked until implementation,
+matching full immutable measurement and all ordinary/format/Clippy/accounting
+checks pass together. The broader feature row remains open and full parity OFF.
+
+The complete pre-implementation public CLI replay finishes with **812 recorded
+differences** across the immutable list: five tests pass, the graph/diagnostic/
+exact-declaration test fails, and two live-oracle tests are ignored in this
+negative run (185.74 seconds; `/private/tmp/bluets-ge3-before-production.log`).
+The native manifest and every safe-authority relationship test pass. A focused
+literal-name probe independently reproduces the explicit refusal plus incorrect
+hexadecimal/escaped property identities before production changes.
+
+The first implementation replay reduces the public-boundary differences from
+812 to 128 without changing either frozen JSON authority. Remaining families
+are computed class-expression heritage, nested local class home scopes, and
+legacy-private placement/target diagnostic precedence. Subsequent focused
+probes pass every 32-row computed-heritage and nested-home-object profile,
+all anonymous-class profiles, and the isolated-metadata controls.
+
+Pinned observable output includes ES5/ES2015 anonymous replacement constructor
+names and the standard decorator static-super logical-assignment setter
+writeback counts. These comparisons keep actual pinned behavior. Original
+native crash references remain separately classified and use their explicit
+safe execution authorities. Auto-accessors additionally compare actual
+prototype/static descriptors and the absence of a same-named own data field;
+a numerically equal ordinary-field implementation is insufficient.
+
+The member plan/name logic is split into decorators/members.rs and legacy
+metadata resolution into legacy_decorators/metadata.rs. The latter reads only
+the already authorized Project graph and receives existing CommonJS binding
+rewrites; it performs no new lookup or I/O. Source/helper ABI versions move to
+v2, diagnostic identity to v10 and private build-state epoch to 25, so prior
+lowering artifacts rebuild. Full native/declaration/consumer/execution replay
+and the six owner controls follow; G-E3 remains unchecked.
+
+### Complete-output regression correction
+
+The complete graph/diagnostic/exact-declaration pass succeeds for all 1,000
+configurations, and all six owner controls pass. The first output harness run
+exposes an incorrectly attached proposal-adapter branch; fixing that branch
+leaves 25 actual output differences, retained in
+`/private/tmp/bluets-ge3-complete-output-v2.log`. No frozen input or native
+reference is changed.
+
+The correction names moved private callables internally so the existing ES2015
+async pass sees them, while independently restoring the observable private
+method name. CommonJS keeps a local const binding for anonymous class
+NamedEvaluation before publishing its export. Preserved auto-accessor classes
+use collision-free local native helper aliases to the versioned BlueTS helper
+implementations; their complete class AST is still compared without helper-name
+normalization or removed nodes. Pinned standard-decorator static-super lowering
+ignores false Reflect.set results, just as its logical assignment writes back
+unconditionally; those actual pinned observables remain in the reference.
+Private/legacy home-object writes retain strict failure. The separate frozen
+native crash observations and safe execution authorities are unchanged.
+
+Development probes pass all 32 strict-write configurations, 42 private
+async/generator originals/counterparts, 32 anonymous class configurations and
+32 literal auto-accessor configurations (including their complete preserved
+class ASTs and proposal adapters). These filtered probes are debugging evidence,
+not the source-bound acceptance measurement. Two-crate all-target Clippy with
+warnings denied passes. Full focused and ordinary replay follows; G-E3 is still
+unchecked.
+
+### Frozen-source acceptance in progress
+
+The corrected complete focused run passes **14/14 tests**, including both live
+oracles, with no failures, ignored or filtered functions, in **279.79 seconds**
+(`/private/tmp/bluets-ge3-complete-focused-v3.log`). All 1,000 graph/diagnostic/
+exact-declaration configurations, declaration consumers, actual executions,
+complete preserved class ASTs, proposal adapters and six owner controls pass.
+The affected existing boundaries pass **19 targets / 140 ordinary functions**;
+six ignored functions in those preflight invocations are not credited as executed
+until the complete cohort. All **12,041** pre-G-E3 fixture files retain their
+original Git blob bytes; both frozen G-E3 JSON hashes remain unchanged.
+
+The source is fixed at backend tree `9af13d1d16ca1cc2f80eabca1a8abc6fc88b26d6`,
+input graph `aae1ef2ee6cb3a2085e5c26a7e7424b624fb646f04d91dc4949d8127c9fd1760`.
+The full **120-suite / 283-selected-ignored-function** run is executing under
+`/private/tmp/bluets-ge3-measurement-v1`, bound to all 83 oracle-tool hashes.
+No compiler/test/tool input changes during this measurement. G-E3 remains
+unchecked until the full measured cohort, complete ordinary two-crate gate and
+all source/case/tool/status/format/Clippy audits finish.
+
+The first immutable cohort stops at G-T4 after **56 successful suites**. Its
+readonly owner control exposes a real regression: a numeric computed write to
+a mutable optional-call result asserted as `never` is incorrectly treated as a
+missing named property. All G-E1/G-E2/G-E3 tests and the G-D1/G-D2/G-M1/G-M2
+replays pass in that run, but the failed cohort is **not published or credited
+as complete** (`/private/tmp/bluets-ge3-measurement-v1`). Its acceptance supervisor
+stops before case/status publication or ordinary-gate execution.
+
+The correction retains owner readonly/opaque checks before applying the native
+indexed-`never` value rule. Independent TypeScript 5.9.3 probes accept bracket
+writes of `never`, reject other values with TS2322, and retain TS2339 for dotted
+property access. Five matching public-boundary controls are added to the existing
+computed-key owner test. The indexed-never rule leaves dotted access distinct and preserves the
+canonical numeric key behavior required by the decorator matrix. The original G-T4 readonly/mutable control
+passes after the fix; full ordinary preflight and a replacement frozen cohort
+must follow. Neither frozen G-E3 JSON authority changes, and G-E3 stays unchecked.
+
+The complete ordinary preflight executes all **180 targets** with no filtering:
+**1,429 passed / 11 failed / 283 ignored**. Ten failures are the expected stale
+source/measurement inventory assertions; the only other failure is a former
+unsupported-syntax expectation for `function make() { class Local {} }`.
+That unchanged program moves into the accepted-source table. The corrected
+entire frontend suite passes **123/123** in 2.90 seconds; no other implementation
+regressions occur in the full preflight. This is not the final ordinary green
+gate: after the replacement measurement is published, both crates must rerun
+unfiltered and every inventory assertion must pass too.
+
+The corrected G-T4 complete replay passes **6/6**, including both ignored native
+oracles, exact declarations, consumers/execution and the owner readonly/mutable
+pairs (13.12 seconds; `/private/tmp/bluets-ge3-gt4-corrected-full.log`). The
+ordinary G-E3 replay also passes its entire 1,000-configuration graph/diagnostic/
+exact-declaration matrix and all owner controls, including the five new indexed-
+never controls. The frozen input/reference JSON files remain byte-identical.
+
+The replacement immutable source is backend tree
+`e2ab8be7e73f7bff1206bd943296f05532290d4e`, graph
+`e03920ddbe1fd9e73fd040c3586c40128755ace59c39846398822ae682909e30`.
+Workspace rustfmt and both crates' all-target warnings-denied Clippy pass
+before freezing (Clippy 28.92 seconds). The complete 120-suite / all-283-selected-
+ignored-function cohort restarts in `/private/tmp/bluets-ge3-measurement-v2`;
+the failed first cohort remains unpublished. Compiler/test/tool sources stay
+fixed through this replacement run and its final ordinary/evidence gates.
+
+### Successful replacement measurement
+
+The complete replacement cohort succeeds in **3,789.187 seconds**:
+**120 suites / 700 executed Rust functions / all 283 selected ignored functions**,
+with zero failed, ignored or filtered functions. Its source is the corrected
+`e2ab8be7e73f7bff1206bd943296f05532290d4e` backend tree and `e03920dd…` graph
+above; its complete measurement SHA-256 is
+`0b545bc4f625f6f6e3e92aed9da3c5bac24ab126f0d35a54fd977024b4867b08`.
+The runner rechecks the immutable source/index and all 83 oracle-tool hashes
+before recording success. The failed first cohort is not reused.
+
+The matching published case catalog contains **19,542 observations / 18,821
+agreements in 18,827 direct comparisons / three open / three refused / 633 native
+references / 82 owner controls**. The audit preserves all nine identity/
+classification fields of all **18,536** old suite-qualified observations and
+all **12,041** original fixture files' Git blob bytes. Exactly 1,006 observations
+are added: 1,000 frozen configurations (including 76 separately classified native
+runtime-defect references) and six owner controls. Both original G-E3 JSON hashes
+remain unchanged. The broader feature row remains open and full parity OFF.
+
+Post-publication Python and Node tool tests pass. The final unfiltered ordinary
+two-crate gate runs next (`/private/tmp/bluets-ge3-ordinary-final.log`); G-E3 stays
+unchecked and uncommitted until it and final source/case/status/format/Clippy
+audits all pass.
+
+### Final ordinary gate and completed scope
+
+The final unfiltered `cargo test -p blueice-bluets -p blueice-bluets-bluejs
+--no-fail-fast` gate passes **180 targets / 1,440 tests**, with zero failures and
+zero filtered functions, in **2,250.730 seconds**
+(`/private/tmp/bluets-ge3-ordinary-final.log`). All 283 ordinarily ignored
+functions have actually passed in the complete replacement cohort above.
+The formerly failing inventory target passes **22/22** and the updated frontend
+suite passes **123/123** in this final complete run.
+
+Final workspace rustfmt, both crates' all-target warnings-denied Clippy, staged
+suite/input-graph and case/measurement checks, all 83 oracle-tool hash checks,
+whitespace checks and four-document status/accounting checks pass. The independent
+full audit preserves all 18,536 earlier observations' nine identity/classification
+fields and all 12,041 original fixture files. The 36 changed production modules
+remain below 1,300 lines (largest emitter.rs: 1,201, reviewed for the added graph
+parameter propagation). New modules retain MPL-2.0 headers. No compiler/test/tool
+source changes follow the successful replacement measurement.
+
+G-E3 is checked for its frozen literal/private-super/class-expression/metadata
+scope, with all 1,158 exact declarations, 1,606 consumers, 757 direct executions,
+46 preserved class ASTs and six owner boundaries passing. The 76 original native
+crashes stay reference-only with explicit safe execution peers; proposal-only
+adapters retain their 38 successes and eight native errors. Implementation and
+matching source-bound measurement are submitted together. **Four packages remain
+unchecked; next is G-E4.** G-M3 remains deferred, the broader G-E3 feature row
+stays open, and full parity remains OFF. The historical Windows VM 82/82 evidence
+keeps its original source/platform scope; no new Windows or hosted-CI claim is made.
+
+## Phase L — G-E4 implementation
+
+### Frozen native authority before production changes
+
+The starting revision is `be22fb2db1e1faf804d1b91739305a70d54b0fdc`.
+Native TypeScript 5.9.3 and Acorn 8.15.0 established and independently
+replayed the finite authority before production compiler changes.
+`ge4_declaration_options/cases.json` SHA-256 is
+`53823ae7ebcbc6d263b04fcb2d4d30877518a049382ab445b316ddc0f1bf6cf5`;
+`reference.json` SHA-256 is
+`bf9adfa16106b9b423fa0df9de55c607aaf49c5c0e88a4facc9f678b71eab8b1`.
+
+The 12 source families cover annotated/inferred nested object members, inferred
+class fields, annotated auto-accessors, anonymous classes, nested namespaces,
+const tuples, nested unions, generic overload returns, contextual methods,
+imported aliases and function/namespace merges. Both modules cross all 64
+stripInternal/isolatedDeclarations/newline/BOM/comments/field-mode products:
+**1,536 configurations / 1,152 accepts / 384 rejects**, strict ES2022 target/lib,
+Node10 resolution and no skipped declarations. An astral JSDoc and an internal
+root declaration occur in every source family; the accessor class uses physical
+CRLF independently of the selected output line ending. Previously measured G-D1
+sources are copied into this new option-product list without modifying old
+fixtures.
+
+All accepted programs retain **1,216 exact declarations and 1,216 JavaScript
+artifacts**, **3,456 independent native consumer observations** (positive,
+negative and internal-root visibility) and **1,152 actual Node executions**.
+The reader-only consumer policy is explicit: noEmit with isolatedDeclarations,
+declaration, emitDeclarationOnly and stripInternal disabled, while retaining the
+strict/library/module policy. No TS5069 or other native diagnostics are filtered.
+
+Declarations retain every raw BOM/newline/comment byte. JavaScript formatting
+observations compare BOM, interior BOM, terminal newline, newline kinds outside
+literal token ranges and exact source-comment token type/payload streams.
+The exact BlueTS class-helper version marker has separate provenance validation;
+arbitrary generated comments fail. Three tool regression tests prove option
+changes cannot silently pass, literal newlines/comment-like strings are not
+misclassified, and source/helper markers remain distinct. This does not claim
+raw JavaScript layout equality or duplicate declaration-map coverage owned by
+G-D2/G-E5.
+
+Six owner boundaries cover canonical source/output authority, atomic failure,
+charged nested work, option/source/cache identity, type-only runtime denial and
+strict helper/map/default-denied policy. The original native-only provisional
+preflight passes all 1,536 configurations; independent final replay and the
+failing public CLI boundary run before production changes. G-E4 stays unchecked
+until implementation, matching full immutable measurement and every common gate
+pass together. All 19,542 prior observations and old fixture bytes must remain
+intact; the broader feature row remains open and full parity OFF.
+
+The initial public-boundary run completed all 1,536 configurations and failed
+with **1,312 differences** (10 ordinary functions passed, one failed and two
+native functions were initially ignored). The six owner controls passed before
+production changes. The first complete implementation preflight then passed
+**13/13 functions with zero failed/ignored/filtered**, including the independent
+native replay and all exact declaration/consumer/output-profile/Node checks
+(`/private/tmp/bluets-ge4-full-preflight-v1.log`, 251.38 seconds). This development
+run precedes the final source-provenance review and does not substitute for the
+matching immutable cohort.
+
+The implementation distinguishes standalone leading JSDoc from same-line
+trailing comments, retains pinned file headers according to declaration
+ownership and comment-removal policy, preserves original class-member spans
+separately from printer-order markers, and formats inferred class records with
+their declaration indentation. Isolated declarations now recognize annotated
+nested methods, report class-expression TS9022 at the class keyword, retain all
+shorthand-property diagnostics, and diagnose instantiated record members that
+cannot reuse a generic signature binder. Diagnostic identity is v11, isolated
+inference v3, output/declaration fingerprints v2/v3 and private build-state epoch
+26; generated helper identities and runtime/capability grants do not change.
+
+The reviewed implementation preflight also passes **13/13** with all native
+functions selected (`/private/tmp/bluets-ge4-full-preflight-v2.log`, 283.30
+seconds). The existing `declaration_options` and `output_options` oracle suites
+pass **9/9**, including their native replay/runtime/declaration/map checks.
+The six owner controls additionally distinguish detached versus adjacent pinned
+headers from identical bytes inside a string literal; pinned TypeScript probes
+establish both retained-header counts. Original source spans remain distinct
+from computed-class printer ordering, including inherited members from another
+module. All **12,043** earlier non-inventory fixture files remain byte-identical.
+
+The final candidate backend tree is
+`00fe51530f8ddd9da245c4274059e2f6f34d54f0`, input graph SHA-256
+`6549cded424ad9f66e764b9e352c50186b8be6ba37b8690bf82be9e7dba7e1bd`.
+Source adapters enumerate **121 suites / 285 selected ignored functions / 21,084
+observations**, with no missing provider. Warnings-denied Clippy passes both
+crates and all targets. These are preflight observations; the immutable complete
+cohort and final unfiltered ordinary run remain required before publication.
+
+The broad preflight exposed historical assertions that still expected private
+build-state epoch 25. All five affected harness/support files now assert epoch
+26, while the stale-cache regression explicitly checks every old epoch 4–25
+must rebuild. The corresponding focused run passes **41 ordinary functions /
+5 targets**, with 11 native functions deferred to the required full cohort
+(`/private/tmp/bluets-ge4-state-epoch-regressions-v1.log`). Both-crate all-target
+warnings-denied Clippy passes again at the updated frozen source. These changes
+update assertions and strengthen cache-invalidation coverage; they do not alter
+any earlier native fixture or remove an old observation.
+
+The broad preflight also caught a real source-map regression: implementing the
+terminal newline as a general mapped edit reprojected AMD/UMD wrapper text onto
+the first user-source segment. The final newline now appends without a source
+location and preserves all existing provenance. The original wrapper assertion
+remains, with an added terminal-newline assertion. `module_systems`,
+`source_map_publication` and `source_map_tokens_oracle` pass **32/32** with every
+native function selected, including all eleven K.11 token rows and external/
+inline publication products (`/private/tmp/bluets-ge4-map-regressions-v1.log`).
+The dotted-namespace raw-output assertion separately gains the intended final
+LF, verified against pinned native output; its existing exact text assertion is
+retained rather than trimmed or normalized.
+
+The namespace suite passes **44/44** after the terminal-newline assertion update.
+Warnings-denied all-target Clippy passes again at the final corrected candidate.
+
+The complete ordinary development preflight finishes all **181 targets**, with
+**1,434 passed / 17 failed / 285 ignored / zero filtered**. The failures comprise
+10 stale inventory/source bindings, four old epoch-25 assertions, two source-map
+assertions sharing the corrected terminal-newline reprojection, and one updated
+namespace newline assertion. The epoch-focused 41-function run, map/module
+32-function run, namespace 44-function run, and public lookup **4/4** each pass
+after correction. The full immutable cohort and a new unfiltered ordinary run
+are required; this failing development run is not a passing acceptance gate.
+
+The final immutable cohort is **121/121 suites / 713 executed Rust functions /
+all 285 selected ignored oracle functions**, with **zero failed, ignored or
+filtered functions**. It binds backend tree
+`00fe51530f8ddd9da245c4274059e2f6f34d54f0`, graph
+`6549cded424ad9f66e764b9e352c50186b8be6ba37b8690bf82be9e7dba7e1bd`,
+and measurement SHA-256
+`6cf17e0861e47e95aef8ccc244f8f3b1f7de4c5edda6212c45937ced91302465`.
+The G-E4 suite passes **13/13** at that source; its complete log SHA-256 is
+`dcae3de7974d6a890008065efca25536982cc0ceadd403b5f1d0c765a60e5298`.
+The sum of suite execution times is 4,036.516 seconds. All 86 oracle tool hashes
+match, and both the initial/final source checks pass.
+
+The matching catalog now has **N = 21,084** observations, including 1,536 new
+native comparisons and six separate owner controls. All **19,542** prior
+suite-qualified observations preserve their nine identity/status/scope fields,
+and all **12,043** earlier non-inventory fixture files remain byte-identical.
+Direct agreement is **20,357/20,363**, with the same three open and three refused
+observations; 633 native-reference and 88 owner controls remain separate.
+The updated source/case/suite/status records and **13 Python / 24 Node tool
+tests** pass. The final unfiltered ordinary two-crate gate passes **181 targets / 1,451
+functions / zero failed or filtered**, in 2,472.408 seconds. Its 285 ignored
+oracle functions all execute successfully in the immutable cohort above.
+Workspace formatting, frozen-source both-crate all-target warnings-denied Clippy,
+staged source/case binding, all 86 tool hashes, old observation/fixture preservation
+and current-status audits pass. All 27 changed Rust source/test files remain below
+1,500 lines (largest: emitter.rs, 1,203 lines); new source files retain MPL-2.0
+headers. G-E4 is complete for the frozen minimum and its implementation and matching
+measurement are submitted together. G-E5 is next; the broader row remains open,
+full parity stays OFF and G-M3 remains deferred.
+
+## Phase L — G-E5 implementation
+
+The source-only input generator fixes all **3,950** previously admitted direct
+configurations: 500 G-E1, 2,527 G-E2, 727 G-E3 and 196 G-D2, with no sampling of
+target/module/flag products. Each has original bytes and a physical CRLF variant
+with an astral comment before the first source line, exercising UTF-16 columns
+independently of UTF-8 byte offsets. Shared tslib provider bytes remain unchanged.
+The 12 additional function-signature/enum regressions cover both modules and
+LF/CRLF with/without the astral prefix. Every one of the 137 suite-qualified
+families also has external-without-content, inline and rooted-map profiles.
+The frozen input has **8,407 configurations**, SHA-256
+`5b736263464566250127ae12beddc7dae3c488f48fcec018261c198ccc59e12e`.
+Both parent input and prior Native-reference bytes are explicitly hash-bound.
+
+The Native-only recorder compiles every configuration twice before accepting a
+reference, retains complete diagnostics/selected inputs/artifact bytes and stores
+raw output/map blobs by SHA-256 without normalizing declaration bytes. Complete
+decoded metadata, names, segments and state changes are independently bound.
+Pinned TypeScript emits distinct class-closure mappings at the same generated
+coordinate in the called-imported-heritage configuration; these entries retain
+their order and last-entry lookup semantics rather than being dropped by a set.
+The decoder tests cover this behavior, malformed indices/deltas/UTF-16 bounds,
+line resets, every metadata field and fake inline-map directives inside strings.
+
+Identical generated JavaScript requires the complete decoded mapping sequence.
+Different lowering layouts require an explicit complete ordered source-role and
+generated-gap contract, including names and trivia transitions. A missing role
+fails; equal anchor inventories or arbitrary BlueTSC map snapshots are not
+acceptance. All raw declarations, coordinates, publication profiles and repeated
+builds remain required. Native option rejections are retained with their complete
+diagnostics rather than silently removing a profile from the input.
+
+Six owner controls retain canonical source/map-output authority, atomic
+publication/corruption rejection, charged generation/decoding/lookup, option and
+source/cache identity, generated-only helper coordinates and real-process map
+binding. K.11's eleven-row fixture stays unchanged; its actual-process positives
+and stale/substituted/corrupt negatives must run again. No metadata authorization
+or opaque-handle boundary is reopened. All **21,084** prior observations and old
+fixture bytes must remain intact. G-E5 stays unchecked until implementation,
+matching complete immutable cohort, unfiltered ordinary gate, format/Clippy and
+source/case/tool/status audits pass together. G-M3 remains deferred and full
+parity stays OFF.
+
+The complete Native-only recording passes all **8,407 configurations**, with
+**8,406 accepts / one rejected option product**, **20,590 maps** (10,397 declaration
+and 10,193 JavaScript maps), and both builds identical. The rejected inherited
+mapRoot/inlineSourceMap product retains both TS5053 diagnostics and its exact
+configuration bytes, so primary diagnostic positions are reproducible. The input
+hash above is unchanged; final Native reference SHA-256 is
+`166af4ea3dd8b1af12aeb0c76c9f3f4a7f8b47aab0971bb2e93e72d01ded32f3`.
+All 8,407 earlier observations and all 6,034 initial raw Native blobs remain
+unchanged when that diagnostic input is added. There are 6,035 blobs in total.
+
+Native recording also retains **572 maps with source-coordinate bound issues**
+confirmed against inline source text. For example, a System ES5 class wrapper
+maps its generated closure to column one of an empty source EOF line. These
+raw tuples and their issue reports remain present; recording does not turn them
+into valid source grants or passing BlueTSC comparisons. Actual-map validation
+keeps the strict bounds check. The user subsequently requested enumeration and
+correction of every occurrence. The independently patched Native observations
+below retain the stock authority as negative evidence; configurations are not
+removed from the matrix or treated as approved exceptions.
+
+The initial public regression run visits all **132 signature/enum configurations**
+and reports **143 differences** before production changes. Restricting return-type
+mapping to the known function header and adding enum/member provenance reduces
+this to 66. Avoiding a spurious function-type parameter-close mapping, formatting
+record constraints canonically, and recognizing records nested in tuple/array/
+readonly annotations then passes **all 132 configurations**. The harness run is
+**5 passed / one Native replay ignored**, zero failed/filtered; its independent
+Native replay remains required in the final cohort. The full 8,407-configuration
+declaration gate is running next; this focused result is not G-E5 completion.
+Declaration provenance identity is v3, declaration option identity v4 and private
+build-state epoch 27. Old epochs 4–26 must rebuild; runtime helpers and debugger
+metadata grants remain unchanged.
+
+The first complete public declaration sweep visits **all 8,407 configurations**
+and repeats every build. It finishes in **912.83 seconds** and fails with **3,492
+observations across 2,906 configurations**: 3,483 decoded declaration-map
+comparisons, eight raw declaration comparisons and one option verdict/diagnostic
+comparison. There are no repeated-build, selected-input or artifact-inventory
+failures. This is a failing development run, not a passing acceptance gate.
+
+The eight text differences come from an astral block comment before the file's
+leading JSDoc on the same line; the Native JSDoc remains a leading comment.
+Leading-comment detection now accepts closed block trivia without interpreting
+comment-like strings or line-comment contents as preceding block trivia. The
+mapRoot/inlineSourceMap product now rejects before publication and retains both
+TS5053 primary diagnostics at their original configuration keys. All **19**
+metadata/coordinate/option configurations then pass both builds, and all **132**
+signature/enum configurations remain green. The focused harness is **6 passed /
+one Native replay ignored / one full-sweep function filtered**; that filter is
+only a development check and cannot satisfy the final unfiltered gate. The
+remaining map differences require further implementation and a new complete
+sweep. No G-E5 commit has been made.
+
+The next declaration implementation pass replaces punctuation-based module
+mapping with binding/specifier/clause boundaries, retains export-default modifier
+positions, maps heritage-clause starts at their source keyword, and excludes
+zero-span synthetic heritage declarations. Decorator/accessor and inline-type
+modifier positions retain their own origins. Destructured parameters and typed
+arrow fields preserve their nested signature nodes.
+
+For inferred class wrappers, the declaration renderer now passes the already
+expanded checked type and its retained member spans into the map builder.
+Returned class expressions and inherited members therefore use actual source
+origins; they do not guess a class from a coincidentally matching spelling.
+Member origins are indexed by span. Synthesized wrappers/names remain unmapped.
+The representative public sweep improves from **57 to 8 to 4 to zero**
+comparisons, across all **137** suite-qualified families and both builds. The
+132 signature/enum and 19 metadata configurations remain green. The focused
+harness passes **7 functions**, with one Native replay ignored and the full sweep
+filtered only for development. The existing G-D2 target independently passes
+**13/13**, including both Native functions, exact declarations/consumers/execution
+and its owner controls. All six new Node map-decoder tests pass. Changed Rust
+sources remain below 1,500 lines (largest emitter.rs: 1,214 lines).
+
+The second complete declaration sweep passes **all 8,407 configurations and both
+builds**, in **1,099.73 seconds**, with zero differences in raw declarations,
+complete decoded declaration maps, diagnostics, selected inputs or artifact
+inventories. The development invocation selects that full-sweep function; it is
+not the final unfiltered ordinary/cohort gate.
+
+The initial separate JavaScript diagnostic retains every token and decoded map
+for 137 families / 164 maps. It finds **88 BlueTSC maps with original-coordinate
+bound errors**. Target-map composition previously added generated-column deltas
+to original anchors and selected a predecessor across physical lines or before
+the first mapping. Composition now uses the exact mapped predecessor on the
+same line, keeps unmapped states, and preserves all existing boundaries in copied
+ranges through later edits, including LF/CRLF conversion. Generated prologues and
+helper definitions no longer acquire a default source anchor. The repeated
+164-map diagnostic has **zero invalid BlueTSC maps** and matching metadata for
+all maps; this diagnostic is not whole-matrix acceptance.
+
+Original parser spans now anchor CommonJS variable/function/class exports,
+generic callable headers, default parameters, returned expression delimiters,
+class fields/accessors/constructors, parameter-property assignments and enum
+wrappers/members. Generated class closures remain unmapped. A public CLI
+regression compares **every mapped and unmapped token in order**, full metadata,
+strict bounds even without inline content, and both builds for **202
+configurations / 22 forms / 154 JavaScript maps**, across all retained coordinate
+and publication products for those forms. All pass. This covers retained syntax
+and enum emission; it does not establish the remaining divergent class,
+suspension, module and decorator lowering contracts or all trivia transitions.
+
+The wider development preflight passes **92 functions across nine targets**, zero
+failures or ignored functions, including all **23 K.11 map functions** and pinned
+Native publication/enum comparisons. Its two full G-E5 functions are filtered
+only for focused development. The CRLF/astral transition expectation now equals
+Native's complete decoded transition fingerprint; the eleven-row input remains
+unchanged. New test temporary directories are allocated independently so parallel
+tests cannot delete another test's graph. The largest changed Rust source is
+emitter.rs at 1,266 lines. Full JavaScript role/transition coverage, six owner
+controls, real-process K.11 positives/negatives and the final immutable/unfiltered
+gates remain mandatory. At this checkpoint, Native defect handling was unresolved.
+G-E5 stays unchecked; no G-E5 commit has been made.
+
+The expanded whole-stream development sweep subsequently passes **all 8,407
+configurations / two builds**, in **913.77 seconds**. It checks exact declarations
+and every ordered declaration-map entry, JavaScript-map metadata, every generated
+and original coordinate, segment order and name/source table indices, complete
+diagnostics and artifact/input inventories. Maps without inline content use the
+hash-bound external sibling's original source text and verify that text belongs
+to the resolved input graph. Both builds retain all artifact bytes. Production
+sources (488 files) and compiler binary remain unchanged during this sweep;
+compiler SHA-256 is
+`4d6466973a956913ee9d0b61ea25155b5e9e6594c77213c4e4da635f518efa82`.
+This is full declaration parity plus full JavaScript metadata/bounds validation,
+not a claim of complete JavaScript source-role/trivia parity.
+
+The unchanged K.11 real-process matrix and generated debugger positive/negative
+tests pass **22/22**, including malformed and substituted map rejection through
+the actual launcher/core/child. The sandbox-only attempt fails before cases run
+because test sockets cannot bind; the local-socket-enabled rerun passes. No
+metadata grant or opaque-handle policy is expanded. Retained ES5 generator names,
+parameters and operands now keep their moved source ranges; continuation
+dispatchers remain unmapped. The new public lookup regressions fail before this
+fix and pass afterward. Existing strict-runtime checks retain explicit owned
+ingress/egress anchors. Library, async/default-generator and target protocol
+regressions pass **259 functions**, including all selected Native functions.
+
+The next retained-token pass adds namespace wrappers, members, merging and
+namespace enums, and distinguishes a retained ESM export modifier from erased
+CommonJS/namespace modifiers. CommonJS export initialization deduplicates merged
+symbols and excludes already-hoisted function merges. All **406 configurations /
+26 forms** pass complete mapped/unmapped token comparison twice, across CommonJS
+and ESM. The broader development regression passes **355 functions across 13
+targets**, zero failures/ignored; only the two full G-E5 functions are filtered.
+The current extension covers all **617 G-D2/signature/enum configurations / 43
+forms**, retaining the rejected Native option product. Its first CommonJS run
+finds computed-field, unannotated-default-parameter, namespace-class and switch
+anchors plus a superfluous default-expression export initialization. These are
+implementation failures, not exclusions. The complete **617-configuration /
+43-form / two-module / two-build** source-role rerun then passes in **109.65
+seconds**. It also fixes the erased ESM module marker and export-default origin;
+all cross-module outputs participate, including the original rejected option
+product. Pinned TypeScript 5.9.3 independently confirms that a type-only re-export
+emits `export {};`, so the former empty-JavaScript unit expectation is corrected.
+The wider regression then passes **356 functions across 13 targets**, zero
+failures or ignored functions, with only the two full G-E5 functions filtered
+for development. Formatting and both-crate all-target warnings-denied Clippy
+pass. All prior tracked fixture bytes and published completed-item measurement
+files remain unchanged. Complete source-role/trivia contracts remain unverified
+for **94 families**: 32 G-E1, 22 G-E2 and 40 G-E3. At that checkpoint, the Native
+invalid-map correction had not yet been requested; no exception was applied. Full
+divergent-lowering/trivia contracts, final complete cohort and unfiltered gates
+still remain. Published completed-item measurements are not
+replaced by these development runs, and G-E5 remains unchecked.
+
+The user then requested a complete enumeration and correction of the **572
+Native map occurrences**. Fresh `tsc` processes reproduce the frozen raw bytes,
+and an instrumented independent compiler identifies one root cause: the System
+transformer's generated `execute` block carries the source statement-list EOF
+range. Printing the generated closing brace maps both EOF and EOF+1. The local
+TypeScript 5.9.3 patch sets `NoTokenSourceMaps` on that generated block, retaining
+every nested user-statement mapping. It is applied in an independent module with
+an exact stock bundle hash; the installed package and stock reference are never
+modified. This is a source-text bounds/provenance correction, not a claim that
+every affected map violates the ECMA-426 encoding grammar.
+
+All **516 System configurations** reproduce the original results twice. The
+patched compiler then passes **8,407 configurations / 20,590 maps / two builds**
+in **317.034 seconds**. Exactly **572 maps / 452 configurations / 138 distinct
+raw maps / 14 source families** change. In each map, only the two generated
+closing-brace EOF/EOF+1 entries disappear; all remaining ordered entries and
+metadata match. All JavaScript, declarations, declaration maps, diagnostic
+records, selected sources and output inventories remain byte-identical to stock.
+The other **20,018 maps** are unchanged. This correction does not overwrite or
+normalize stock evidence, including ordered duplicate Native positions.
+
+The public BlueTSC CLI independently passes all **452 configurations / 572 maps /
+two builds** in **209.47 seconds**. Full-map bounds/metadata, declarations,
+inventories and both generated execute braces pass; the unmodified stock maps
+remain negative controls rejected by public lookup. The two Rust regressions and
+nine Node regressions pass, including fresh CLI processes, changed-bundle refusal,
+no final newline, CRLF/astral, empty type-only modules, hoisted functions and
+unaffected CommonJS/ESNext transforms. The [572-row ledger](GE5_NATIVE_MAP_DEFECTS.md)
+and [per-map measurements](GE5_NATIVE_MAP_MEASUREMENT.json) record exact hashes,
+coordinates, correction and BlueTSC verification for every occurrence.
+The patch is local and has not been submitted or merged upstream. G-E5's
+remaining complete lowering/trivia contracts and final gates remain open; no
+new TODO identifier, completed-item measurement replacement, commit or push is
+introduced by this Native-defect correction.
+
+The subsequent feasibility review strengthens retained-JavaScript comparison
+from token starts to every UTF-16 token position and ordered trivia/gap owners.
+Only fresh Node require-bridge bindings identified by the complete generated
+prologue may be renamed; source binding names remain unchanged. Missing tokens,
+retargeted token interiors and source grants in generated comments fail mutation
+controls. Formatting can add/remove an unmapped gap or reset a physical line;
+surviving mapped gap positions must follow Native ownership in order. Identical
+JavaScript still requires complete decoded-map equality. The 572 independently
+reproduced Native corrections are now selected by exact case/map/stock hash;
+the other 20,018 maps remain stock byte-for-byte.
+
+The first Node contract run exposes **59 differences** across the complete
+146-configuration / 214-JavaScript-map matrix. Corrections align exported
+import-equals publication, preserve explicit generated/unmapped insertion
+boundaries, remove grants on erased type trivia, and retain correct keyword
+gaps. The complete matrix then passes twice. Strengthening the existing retained
+contracts exposes **186** CommonJS differences; both modules are subsequently
+checked together, with 176, 53 and 11 differences in successive complete runs.
+Class/namespace endpoints, getter/setter keywords, arrows, generator stars,
+switch/case/yield trivia and `as const` endpoints are corrected. All **617
+G-D2/signature/enum configurations / 431 JavaScript maps / two modules / two
+builds** then pass the strengthened contract. Assertion endpoints use retained
+parser spans rather than editing or normalizing reference maps. JavaScript
+provenance identity is v3 and private build-state epoch is 28; epochs 4–27 rebuild.
+
+At this earlier stage, complete source-role coverage was **51 families / 763 configurations /
+645 JavaScript maps**. Remaining implementation plus complete contracts cover
+**86 families / 7,644 configurations / 9,548 JavaScript maps**: 32 G-E1 families
+(1,096 configurations / 1,147 maps), 14 G-E2 families (4,974 / 6,063) and 40 G-E3
+families (1,574 / 2,338). These are retained admitted products, not exclusions,
+asserted refusals or completed work. The [scope report](GE5_ROLE_CONTRACTS.md)
+and [measurement](GE5_ROLE_CONTRACTS_MEASUREMENT.json) preserve the family list,
+counts, current compiler/source hashes, per-case Node observations and renewed
+572-map public-CLI replay. Compiler SHA-256 is
+`fffc73884e0a2e538992b588bb193cde5805fb0096c0bee41cca92884faa0adb`.
+
+The development regression passes **15 targets / 339 functions**, zero failed,
+with 24 existing ignored Native functions and the two full G-E5 functions
+filtered; this is not the final ordinary gate. The actual K.11 launcher/core/child
+generated cohort passes **22/22**, including the unchanged eleven-row helper
+matrix and stale/substituted/malformed-map negatives, with 33 unrelated functions
+filtered. Both-crate all-target warnings-denied Clippy and workspace formatting
+pass. Published completed-item measurements and old fixture bytes remain
+unchanged. The remaining lowering provenance/contracts, complete immutable
+cohort and unfiltered ordinary gate are still required; G-E5 remains unchecked,
+with no G-E5 commit or push.
+
+### G-E5 named async and native-generator source roles — 2026-10-30
+
+At this intermediate stage, the role/gap contract passed **1,063 configurations / 945 JavaScript
+maps**, including **300 additional ES2015+ products** across five named-async
+and ten native-generator families. The original 51 families remain fully
+covered; these 15 additional families are partial until their **105 ES5 and
+additional-publication products** pass complete contracts. The remaining
+**86 families / 7,344 configurations / 9,248 JavaScript maps** stay required.
+The current [scope report](GE5_ROLE_CONTRACTS.md) and
+[measurement](GE5_ROLE_CONTRACTS_MEASUREMENT.json) supersede the preceding
+partial measurements for the compiler identified below.
+
+The async adapter independently parses both entire emitted modules with pinned
+TypeScript 5.9.3. It matches signatures and user bodies through the explicit
+awaiter/generator ABI, checks token UTF-16 interiors, ordered physical gaps,
+metadata, callback/body/completion endpoints and EOF, and requires every
+generated character to have a defined role. Helpers, constructor guards and
+additional grouping cannot claim user source. Identical JavaScript still
+requires every decoded map entry. The entire frozen selection and both public
+CLI builds are bound to the measured compiler binary. Eighteen isolated,
+bounded mapping mutations across original and CRLF/astral sources are rejected;
+no Blue map snapshot or source-anchor inventory supplies an expected result.
+
+Corrections retain named-async await operands, template interpolation interiors,
+relocated callback closes and driver completion points. Native generators expose
+and correct control parentheses, empty array ends, `catch`/`finally`/`try`,
+`yield*` and switch-case gap differences. ES5 resumes retain the original
+declaration binding separately from `await` and the return/throw statement;
+ES5 template interpolation operands now retain their original provenance.
+Original and CRLF/astral regression tests cover resumed bindings, return opcodes
+and template-await operands. Those targeted ES5 checks do not close the pending
+whole-module continuation contracts. Provenance identity is **v4** and private
+build-state epoch is **29**; states from epochs 4–28 rebuild.
+
+Verification on compiler SHA-256
+`fe3983a2d9c17358daa23592f4c9b93b11ea8c648d30ff343723ffdfb37e8262`:
+the 100 named-async and 200 native-generator configurations each pass twice;
+the development regression passes **15 targets / 342 functions**, zero failed,
+26 ignored oracle functions and two full G-E5 functions filtered. The new two
+oracle functions were run separately. The focused G-E1/control/ES5 boundary run
+also passes. The unchanged K.11 actual launcher/core/child cohort passes
+**22/22**, including its eleven-row helper matrix and corrupt/substituted/stale
+map negatives. The first sandboxed K.11 run could not bind its loopback test
+socket; the complete rerun with that local permission passes. Both BlueTS crates
+pass all-target Clippy with warnings denied, and workspace formatting passes.
+
+The current compiler repeats all 452 Native-defect configurations / 572 maps,
+and the former 617 retained plus 146 Node configurations, twice. Frozen inputs,
+stock Native references and earlier fixture bytes remain unchanged. Remaining
+lowering implementation/contracts, the complete immutable cohort and unfiltered
+ordinary gate remain pending. **G-E5 is unchecked; no commit or push is made.**
+
+### G-E5 complete opaque-generator family — 2026-10-30
+
+At this intermediate stage, implementation and matching measurements covered **1,070 configurations
+/ 952 JavaScript maps**: **52 fully covered families** and 14 partially covered
+async/generator families. The opaque-generator family now passes all **27**
+frozen products. Its final seven ES5 products cover both modules, original and
+CRLF/astral coordinates, external maps, omitted sourcesContent, inline maps and
+rooted publication. All 14 other partial families retain their **98** required
+ES5/additional-publication products. Overall remaining work is **85 families /
+7,337 configurations / 9,241 JavaScript maps** (G-E1 31/789/840, G-E2
+14/4,974/6,063 and G-E3 40/1,574/2,338).
+
+The independent continuation adapter parses the complete Native and BlueTSC
+modules and follows every reachable state. It requires the ordered control,
+operand, yield, resume and completion roles, validates the driver ABI and local
+slot, rejects extra/unreachable/skipped states, and classifies every UTF-16 code
+unit. Retained user syntax, yield opcodes, operand endpoints and resumed
+terminators use Native owners. Generated dispatch/helper code remains unmapped;
+only a structurally identified fresh context may be renamed. Seventy isolated
+map/control-flow mutations across all seven products fail as required; together
+with the prior 18 async mutations, this is **88 rejected controls**. Expected
+positions come from frozen Native maps, never a BlueTSC map snapshot.
+
+Non-suspending switches retain their original syntax. Switches with declarations,
+returns, outer continues or labelled breaks still use continuation lowering,
+preserving local state across a later yield. A Native/BlueTSC execution regression
+checks a switch-local value of 7 after resume. Yield opcodes, resumed values and
+statement terminators now preserve separate original boundaries. JavaScript
+provenance identity is **v5** and private build-state epoch is **30**; states from
+epochs 4–29 rebuild.
+
+Compiler SHA-256 is
+`49094d58c84e71bb6014f8c646b0ee6ae9295338550c59206ef1b82e826a905a`.
+The 100 async, 200 native-generator and seven ES5 continuation configurations
+pass twice on this same compiler. All **500** G-E1 programs pass **1,000**
+declaration consumers and **500** actual executions. Fifteen development targets
+pass **343** functions, zero failed, with 27 ignored oracle functions and the two
+full G-E5 functions filtered; the three new role oracles ran separately without
+ignored functions. The focused owner/atomicity/budget/cache controls and ES5
+boundary regressions pass. All four emitted-target tests pass, including both
+Native execution tests and the BlueJS edition gate. The unchanged K.11 actual
+launcher/core/child cohort passes **22/22**, including the eleven-row helper
+matrix and malformed/substituted/stale-map negatives. Both BlueTS crates pass
+all-target warnings-denied Clippy and workspace formatting passes.
+
+The current [scope report](GE5_ROLE_CONTRACTS.md) and
+[measurement](GE5_ROLE_CONTRACTS_MEASUREMENT.json) contain this compiler/source
+binding, per-map hashes, all 88 negative controls and the renewed 617 retained,
+146 Node and 452 Native-defect configuration replays. Frozen inputs/references
+and earlier fixture bytes remain unchanged. The immutable cohort, unfiltered
+ordinary gate and remaining lowering contracts still need completion.
+**G-E5 remains unchecked. No G-E5 commit or push is made.**
+
+### G-E5 binary and short-circuit continuation roles — 2026-11-02
+
+At this intermediate stage, the implementation and source-bound measurements covered **1,084
+configurations / 966 JavaScript maps**, with **54 fully covered families** and
+12 partially covered families. Binary-yield and logical-yield generators now
+each pass all **27 frozen products**. Each final seven-product ES5 set retains
+both modules, original/CRLF/astral coordinates and external/no-content/inline/
+rooted publication. The remaining **83 families / 7,323 configurations / 9,227
+JavaScript maps** stay required: G-E1 29/775/826, G-E2 14/4,974/6,063 and G-E3
+40/1,574/2,338. The other 12 partial async/generator families still require their
+84 ES5/additional-publication products.
+
+The independent adapter reconstructs a data-flow trace from each complete
+Native and BlueTSC emitted generator. It compares the entire expression DAG,
+retained grouping, operator/token owners, carried values, original user writes
+and completion endpoints. Short-circuit control expands all four abstract
+two-branch paths, including the branch that the fixed runtime input skips.
+Every reviewed state must be reached by the full path inventory; an unused
+implicit completion must have the exact generated-only ABI shape. Unknown
+evaluations, wrong initialized slots, inverted branches and skipped resumes
+fail. User binding names remain unchanged. Compiler slot names must be fresh,
+declared and initialized; they are resolved through their data-flow rather
+than compared to an arbitrary Blue output snapshot.
+
+The first operator regression exposes `+` incorrectly owned by the enclosing
+return at column 54 instead of Native's operand at column 61. Source-preserving
+grouping and explicit carried-value/operator origins correct this. The next
+regression exposes a short-circuit initializer terminator owned by its name end
+at column 65 instead of the complete initializer end at column 87. Binding-end
+provenance now remains correct on both evaluated and skipped branches. Return/
+throw source metadata retains separate statement start, expression end and
+statement end boundaries. The seven binary products reject **98** isolated,
+bounded map/control-flow mutations and the seven logical products reject **77**;
+together with the existing 88 controls this is **263 rejected controls**. All 14
+Native maps have no duplicate generated positions. Their original bytes remain
+unchanged. JavaScript provenance identity is **v6** and private build-state epoch
+is **31**; states from epochs 4–30 rebuild.
+
+Compiler SHA-256 is
+`27ed0da54171c3f464a0de1c15b20f13ae6b0df3f81c0281783cbf8a31d0c9fd`.
+All five new role-oracle functions pass without ignored functions: **321**
+configurations, each built twice by the public CLI. All **500** G-E1 programs
+pass **1,000** declaration consumers and **500** actual executions. Five
+emitted-target tests pass, including the multi-resume arithmetic/short-circuit
+regression, switch-local state preservation, opaque-generator Native execution
+and BlueJS edition parsing. Fifteen development targets pass **345** functions,
+zero failed, with 29 oracle functions ignored and two full G-E5 functions
+filtered; this is not the final ordinary gate. Focused owner/atomicity/budget/
+cache controls and 11 source-boundary regressions pass. The unchanged K.11
+launcher/core/child cohort passes **22/22**, including the eleven-row helper
+matrix and malformed/substituted/stale-map negatives. Both BlueTS crates pass
+all-target warnings-denied Clippy and workspace formatting passes.
+
+The current [scope report](GE5_ROLE_CONTRACTS.md) and
+[measurement](GE5_ROLE_CONTRACTS_MEASUREMENT.json) include complete per-map and
+negative-control evidence, compiler/source hashes and renewed 617 retained,
+146 Node and 452 Native-defect configuration replays. All frozen parent/case/
+reference bytes and the 21,084 earlier observations remain intact. Remaining
+lowering contracts, the immutable cohort and unfiltered ordinary gate are still
+pending. **G-E5 remains unchecked. No commit or push is made.**
+
+### G-E5 ES5 named async signatures, calls and conditional joins — 2026-11-02
+
+At this intermediate stage the measured role/gap contract covered **1,105 configurations / 987 JavaScript
+maps**, with **57 fully covered source families** and nine partially covered
+families. Helper-name collisions, nested await calls and conditional await
+expressions each complete all **27 frozen products**, including their seven ES5,
+CommonJS/ESNext, original/CRLF/astral and external/no-content/inline/rooted products.
+The remaining **80 families / 7,302 configurations / 9,206 JavaScript maps** stay
+required: G-E1 26/754/805, G-E2 14/4,974/6,063 and G-E3 40/1,574/2,338. The nine
+partial async/generator families still require 63 ES5/additional-publication products.
+
+The complete emitted-AST adapter compares the explicit outer awaiter ABI and inner
+continuation graph. It retains original binding/property names, follows captured
+receiver and method identities across nested awaits, and compares every expression,
+source role, UTF-16 interior, ordered gap and completion endpoint. All two abstract
+conditional-expression paths must match, with every reviewed state covered. The
+21 newly covered maps retain all **1,039 ordered Native segments**; none has a
+same-position duplicate. Stock Native bytes and the frozen matrix remain unchanged.
+
+The first failures expose moved parameter parentheses without their source owner,
+a captured resume incorrectly inheriting the outer statement terminator, missing
+property/method origins and a conditional true-arm resume borrowing the false-arm
+endpoint. The emitter now moves logical signature origins into the async callback,
+keeps captured expression and statement endpoints separate, preserves method/getter
+and logical call-close origins, and joins conditional completions through a carried
+result slot. Native-generated precedence groups and captured-call transports have
+explicit reviewed roles. Unclassified source grants remain failures. JavaScript
+provenance identity is **v7**, private build-state epoch is **32**, and old epochs
+4–31 rebuild.
+
+The three seven-product sets reject **84**, **98** and **91** isolated mapping/
+control-flow mutations respectively: **273 new controls / 536 total**. Controls
+include wrong methods/receivers, skipped resumes, inverted branches, erased return
+slots and source grants in generated helper/transport code. Rejecting an incorrect
+receiver uses a direct identity predicate so the test harness does not try to print
+a cyclic emitted AST. Native/BlueTSC execution checks both conditional arms, helper
+collisions, the outer getter being captured before the inner await, the captured
+method receiver and rejection propagation that skips the outer invocation.
+
+Compiler SHA-256 is
+`00f39a37525362ff3cc1ea7bfc0ccdb22ba296817561d36f16513447112d40ac`.
+All eight role oracles pass without ignored functions: **342 configurations**, each
+built twice by the public CLI. The 15-target development regression passes **345**
+functions with zero failed, 32 oracle functions ignored and two full G-E5 functions
+filtered; the final ordinary gate remains pending. All **500** G-E1 programs pass
+**1,000** declaration consumers and **500** executions; all six emitted-target tests
+pass. The six owner/cache/helper/atomicity/budget controls and 11 source-boundary
+regressions pass. K.11 launcher/core/child generated tests pass **22/22**, including
+the unchanged eleven-row helper matrix and malformed/substituted/stale-map negatives.
+Both BlueTS crates pass all-target warnings-denied Clippy; workspace formatting,
+nine map/Native-patch tool tests and source/case/tool/status audits pass.
+
+The [current report](GE5_ROLE_CONTRACTS.md) and
+[measurements](GE5_ROLE_CONTRACTS_MEASUREMENT.json) bind these results to the compiler,
+source/test/tool hashes and complete per-map observations, including renewed 617
+retained, 146 Node and 452 Native-defect configuration replays. The 21,084 earlier
+observations and prior fixture bytes remain intact. Remaining lowering contracts,
+the immutable cohort and unfiltered ordinary gate are pending. **G-E5 remains
+unchecked. No commit or push is made.**
+
+### G-E5 conditional await statements and compound write origins — 2026-11-02
+
+At this intermediate stage the measured contract covered **1,112 configurations / 994 JavaScript maps**,
+with **58 fully covered source families** and eight partially covered families.
+Conditional-await statements complete their seven ES5/publication products and
+therefore all **27 frozen products**. Both abstract if/else paths are compared,
+including the false path skipped by the frozen runtime input. Remaining work is
+**79 families / 7,295 configurations / 9,199 JavaScript maps**: G-E1 25/747/798,
+G-E2 14/4,974/6,063 and G-E3 40/1,574/2,338. The eight partial async/generator
+families retain their 56 required ES5/additional-publication products.
+
+The first full contract fails at the compound write's source entry: Native owns
+column 121 while BlueTSC has no source. Captured prior values, the write target,
+the lowered binary operation and the resumed operand now retain distinct original
+roles. Expression-statement semicolons and their following endpoints preserve
+their original owners; declaration initializers keep their separate endpoint
+rules. The independent adapter recognizes only the explicit generated assignment
+grouping, compares the complete initialized data-flow and both branch traces,
+and checks all generated-only transport and dispatch characters. It retains the
+Native statement-end owner when validating the subsequent physical gap.
+
+All seven products reject **126** additional bounded map/control-flow mutations,
+including wrong user write targets, changed compound operations, erased write
+interiors/terminators/endpoints and inverted branches. The total is **662 rejected
+controls**. The four ES5 async families cover **28 maps / 1,502 ordered Native
+segments**, with no same-position duplicates and no changes to frozen Native bytes.
+Execution also compares the statement's true result of **3** and false result of
+**9**, along with both conditional-expression arms, nested receiver/getter capture
+order and rejection propagation. JavaScript provenance is **v8**; private build
+state is epoch **33**, with old epochs 4–32 rebuilt.
+
+Compiler SHA-256 is
+`5d84a726cba2ead18c9218924bbaff4ffc8a9a5b490c2b213e51c1bc3336edb4`.
+All nine role oracles pass without ignored functions: **349 configurations**, each
+built twice through the public CLI. The 15-target development regression passes
+**345** functions, zero failed, with 33 oracle functions ignored and two full G-E5
+functions filtered. All six emitted-target tests pass. All **500** G-E1 programs
+pass **1,000** declaration consumers and **500** executions. Six owner/cache/helper/
+atomicity/budget controls and 11 source-boundary regressions pass. The unchanged
+K.11 launcher/core/child generated matrix passes **22/22**, including the eleven-row
+helper matrix and stale/substituted/malformed-map negatives. Both BlueTS crates
+pass all-target warnings-denied Clippy; workspace formatting and source/case/tool/
+status audits pass.
+
+[Current scope](GE5_ROLE_CONTRACTS.md) and
+[measurements](GE5_ROLE_CONTRACTS_MEASUREMENT.json) include the source/compiler/tool
+binding and renewed 617 retained, 146 Node and 452 Native-defect configuration
+replays. All 21,084 earlier observations and frozen fixture bytes remain intact.
+The complete immutable cohort and unfiltered ordinary gate still await the
+remaining lowering contracts. **G-E5 remains unchecked; no commit or push is made.**
+
+### G-E5 template await/yield boundaries and concat data flow — 2026-11-02
+
+The measured role/gap contract now covers **1,126 configurations / 1,008 JavaScript
+maps**, with **60 fully covered source families** and six partially covered
+generator families. Template-await and template-yield each complete all **27
+frozen products**, including their seven ES5, original/CRLF/astral and
+external/no-content/inline/rooted products. All five selected named async families
+are fully covered. Remaining work is **77 families / 7,281 configurations / 9,185
+JavaScript maps**: G-E1 23/733/784, G-E2 14/4,974/6,063 and G-E3 40/1,574/2,338.
+The six partial generator families retain 42 required ES5/publication products.
+
+The first complete template contracts expose missing interpolation endpoints,
+separate fixed-text concat calls, and lost logical carried-template origins.
+The emitter now appends fixed text to the preceding concat argument list and
+retains both each interpolation's endpoint and the complete template boundary.
+The generated initial literal prefetch remains unmapped. A carried logical group
+uses its mapped whole-expression boundary when its first captured string literal
+is generated-only; ordinary original grouping keeps its inner expression origin.
+This lookup follows the preceding emitted provenance, without creating source
+positions in helper definitions or captured intrinsic transport. The existing
+ordinary template operand regression now includes each logical suspension endpoint;
+the physical temporary-assignment semicolon remains generated-only.
+
+The independent adapter compares both complete captured concat calls, every
+argument/separator/property, the string receiver identity, all original/moved
+source roles and complete generated gaps. It also follows the generator's discarded
+resume and checks its endpoint. Logical template origins are compared against the
+Native expression entry rather than inferred from a surviving Blue map grant. A
+negative case initially exposes an erased opening being reclassified as generated
+grouping; that erasure now fails against Native authority. No original Native map
+bytes or frozen configurations are changed. The six complete async/template
+expression sets retain **42 maps / 2,260 ordered Native segments**, with no
+same-position duplicates.
+
+The seven async-template products reject **147** bounded mapping/control-flow
+mutations, and the seven generator-template products reject **140**: **287 new /
+949 total**. They cover logical openings/closings, captured literal and property
+interiors, method/receiver changes, fixed-text changes, skipped resumes, discarded
+resume changes and source grants in helpers/dispatch/transport. A Native/BlueTSC
+runtime regression compares concat getter order, the two/one argument grouping,
+string-hint conversion after await and early generator return/throw. Its VM event
+arrays are normalized across realm prototypes before comparison.
+
+JavaScript provenance is **v9**, private build state is epoch **34**, and old epochs
+4–33 rebuild. Compiler SHA-256 is
+`e27236ea94f03fe3d266376707883976e02b4127f860f1071ee890cffbe2a3ce`.
+All eleven role oracles pass without ignored functions: **363 configurations**,
+each built twice through the public CLI. Fifteen development targets pass **345**
+functions, zero failed, with 35 oracle functions ignored and the two full G-E5
+functions filtered. All seven emitted-target/runtime tests pass. All **500** G-E1
+programs pass **1,000** declaration consumers and **500** executions. The six
+owner/cache/helper/atomicity/budget controls and 11 source-boundary regressions
+pass. K.11 passes **22/22** actual launcher/core/child generated tests, including
+the unchanged eleven-row helper matrix and malformed/substituted/stale-map
+negatives. Both BlueTS crates pass all-target warnings-denied Clippy; workspace
+formatting and source/case/tool/status audits pass.
+
+[Current scope](GE5_ROLE_CONTRACTS.md) and
+[measurements](GE5_ROLE_CONTRACTS_MEASUREMENT.json) bind this evidence to the
+compiler and source/test/tool hashes, including renewed 617 retained, 146 Node
+and 452 Native-defect configuration replays. The 21,084 earlier observations and
+prior fixture bytes remain intact. Remaining lowering contracts, the complete
+immutable cohort and unfiltered ordinary gate are still pending. **G-E5 remains
+unchecked; no commit or push is made.**
+
+### G-E5 optional/nullish complete module family — 2026-11-02
+
+The optional/nullish family completes all **363 frozen configurations / 363
+JavaScript maps**, including all targets, CommonJS/ESM/AMD/UMD/System/Node16/
+NodeNext formats, helper-flag combinations, original/CRLF/astral coordinates and
+additional publication products. Every configuration passes two public CLI builds,
+complete diagnostics/artifact inventories, exact declarations and declaration maps.
+The frozen input/reference and all previously tracked fixture bytes are unchanged.
+
+The emitter retains original receiver, property, predicate, captured-branch,
+fallback and grouping owners through optional/coalesce lowering. Copied operands
+use relocation markers rather than generated text anchors. Retained getter/object
+closes and original expression-group endpoints match Native. System variable
+keyword removal also removes its whitespace when no comment intervenes, preventing
+deleted keyword trivia from retaining user coordinates. Integration first exposed
+22 existing callable-return configuration differences: an empty arrow parameter
+list was treated as an expression group at its closing endpoint. Empty parameter/
+call lists now retain their opener through the following gap, and all 617 retained
+configuration contracts pass after that correction.
+
+Independent whole-module ABI contracts validate CommonJS, ESM, AMD, both UMD
+loader branches and System registration/publication, fresh bindings and complete
+helper definitions. The expression contract checks every physical UTF-16 character,
+all original roles, mapped predicates and branch endpoints, complete generated
+transport/gaps and metadata; identical JavaScript still requires full decoded-map
+equality. Corrected Native authority is used only for exact hash-bound ledger
+entries. No Blue map snapshot or unordered owner inventory is accepted.
+
+All **8,515** new isolated valid map/code mutations are rejected, including erased
+or retargeted interiors/grouping/endpoints, altered published bindings, receiver/
+property/fallback changes, incorrect capture slots, inverted strict nullish guards,
+module transport changes and source grants in helper/header/comments. The unchanged
+original artifacts execute **806** times across Native/BlueTSC and both UMD
+branches, yielding 42. Another **1,612** runtime-fixture executions replace the
+original object initializer with null or undefined and yield 0. These additional
+runtime fixtures neither replace nor enlarge the frozen map cohort.
+
+The measured total is **1,489 configurations / 1,371 JavaScript maps**: **61 fully
+covered families** and six partially covered generator families. Remaining work is
+**76 families / 6,918 configurations / 8,822 maps**: G-E1 23/733/784,
+G-E2 13/4,611/5,700 and G-E3 40/1,574/2,338. The six partial generator families
+retain their 42 required ES5/publication products.
+
+JavaScript provenance is **v10**, private build state is epoch **35**, and epochs
+4–34 rebuild. Compiler SHA-256 is
+`77fb84d39fb28aa08072c772f0d708c581f8066bd29ef8f6a1b784284deb8010`. All twelve role oracles pass with no ignored functions:
+**726 configurations**, two builds each, and **9,464** rejected bounded controls.
+The 15-target development regression passes **346** functions with zero failures,
+36 ignored oracle functions and the two final G-E5 functions filtered. All seven
+emitted-target/runtime tests, all **500** G-E1 programs with **1,000** declaration
+consumers and **500** actual executions, six owner/cache/helper/atomicity/budget
+controls and 11 source-boundary regressions pass. The current compiler replays all
+452 Native-defect configurations / 572 maps twice. K.11 passes **22/22** actual
+launcher/core/child generated tests, including the unchanged eleven-row helper
+matrix and stale/substituted/malformed-map negatives. Both BlueTS crates pass
+all-target warnings-denied Clippy; workspace format and source/case/tool/status
+audits pass. Production Rust files remain below 1,500 lines.
+
+[Current scope](GE5_ROLE_CONTRACTS.md) and
+[measurements](GE5_ROLE_CONTRACTS_MEASUREMENT.json) bind these results to the compiler
+and source/test/tool hashes. All 21,084 earlier observations remain intact.
+Remaining lowering contracts, the complete immutable cohort and unfiltered ordinary
+gate are pending. **G-E5 remains unchecked; no commit or push is made.**
+
+### G-E5 array/call spread complete module family — 2026-11-02
+
+All **363 frozen array/call-spread configurations / 363 JavaScript maps** pass
+complete source-role contracts: every target, module format, helper flag,
+original/CRLF/astral coordinate variant and extra publication profile. Each
+configuration passes two public CLI builds, complete diagnostics/artifact
+inventories, exact declarations and complete declaration maps. No frozen inputs,
+Native reference bytes or previously tracked fixtures are changed.
+
+Initial tests expose a retained spread-call endpoint missing before addition,
+lost operand interiors, the wrong inherited array-helper prefix, and callee/
+argument transport collapsed to one source owner. The emitter moves original
+operands through verbatim relocation markers and preserves the distinct callee,
+argument and close boundaries. Retained calls before binary operators keep their
+full closing endpoint; ES5 apply calls retain the final argument endpoint. The
+latter is found with one bounded linear delimiter-stack pass. Generated inline
+invocation functions remain unmapped.
+
+The complete module cohort also exposes System-specific issues. Hoisted original
+functions now carry their ending map segment and leading original comments.
+Lowered array-assignment terminators retain the final operand owner, while the
+statement endpoint remains separate. Relocation offsets count expanded text bytes
+rather than marker bytes. Original comments are hoisted with their function,
+including the CRLF/astral prefix, instead of being stranded in execute.
+
+Shared module transport and physical-role accounting retain strict metadata,
+ordered gap ownership, every token interior and all generated-only code. The new
+spread contract checks the complete original function/array statements, all helper
+calls and actual argument flow. It validates CommonJS, ESM, AMD, both UMD branches,
+System setters/publication, imported or global tslib helpers, two coherent complete
+inline helper groups and the generated invocation ABI. Original bindings cannot
+be renamed; fresh compiler bindings follow only reviewed roles. Identical code
+still requires full decoded-map equality.
+
+All **9,397** new isolated bounded mapping/code mutations fail: erased/retargeted
+original interiors/endpoints, wrong callee/arguments/bindings/operators, changed
+module/helper dependencies, disabled sparse packing, unrequested iteration,
+changed invocation intrinsics, and helper/import/comment source grants. Actual
+Native/BlueTSC artifact execution passes **806** runs with result 44. Another
+**806** sparse runtime-fixture executions preserve all three copied indexes,
+including an explicit undefined value at the original hole. Supplemental runtime
+fixtures neither replace nor enlarge the frozen map cohort.
+
+The measured total is **1,852 configurations / 1,734 JavaScript maps**, with **62
+fully covered families** and six partial generator families. Remaining work is
+**75 families / 6,555 configurations / 8,459 maps**: G-E1 23/733/784,
+G-E2 12/4,248/5,337 and G-E3 40/1,574/2,338. The six partial generator families
+still require their 42 ES5/publication products.
+
+JavaScript provenance is **v11**, private build state is epoch **36**, and epochs
+4–35 rebuild. Compiler SHA-256 is
+`7315e595db3f327fc77f7ec8b1f870db7f3df74af503a112bb640c39d84b01ba`. All thirteen role oracles pass without ignored functions:
+**1,089 configurations**, two builds each, and **18,861** rejected bounded controls.
+The 15-target development regression passes **347** functions, zero failed, with
+37 ignored oracle functions and two final G-E5 functions filtered. All seven
+emitted-target/runtime tests and all **500** G-E1 programs pass, including **1,000**
+declaration consumers and **500** actual executions. Six owner/cache/helper/
+atomicity/budget controls and 11 source-boundary regressions pass. The current
+compiler replays all 452 Native-defect configurations / 572 maps twice. K.11 passes
+**22/22** actual launcher/core/child tests, including the unchanged eleven-row
+helper matrix and stale/substituted/malformed-map negatives. Both BlueTS crates
+pass all-target warnings-denied Clippy; workspace formatting and source/case/tool/
+status audits pass. Production Rust files remain below 1,500 lines.
+
+[Current scope](GE5_ROLE_CONTRACTS.md) and
+[measurements](GE5_ROLE_CONTRACTS_MEASUREMENT.json) bind this proof to compiler and
+source/test/tool hashes. All 21,084 previous observations remain intact. Remaining
+lowering contracts, the complete immutable cohort and final unfiltered ordinary
+gate are pending. **G-E5 remains unchecked; no commit or push is made.**
+
+### G-E5 tagged-template complete module family — 2026-11-02
+
+All **363 frozen tagged-template configurations / 363 JavaScript maps** pass
+complete source-role contracts, including every target/module/helper combination,
+original/CRLF/astral coordinates and additional publication profiles. Each passes
+two public CLI builds, complete diagnostics/artifact inventories, exact declaration
+bytes and complete declaration maps. Frozen inputs/reference, the 572-row ledger
+and all previously tracked fixtures remain unchanged.
+
+Initial tests pass all 288 retained-template configurations and expose missing
+raw-tail/substitution roles in the 75 ES5 products. The emitter now preserves each
+raw span's beginning/end and moves substitutions with verbatim provenance. A
+mapped-fragment completion operation retains the logical caller endpoint without
+replacing internal raw span endpoints. Syntax context distinguishes full variable
+initializer extents from assignment calls ending at the final substitution;
+System top-level declarations become assignments. This resolves all ESM, Node
+ESM and CommonJS/wrapped/System endpoint differences. A new ordinary public-
+compiler regression compares raw/substitution/statement boundaries for CommonJS/
+ESM and both coordinate variants, and confirms constructor definitions remain
+unmapped.
+
+The complete module contract validates all site-cache reads/writes and slot
+inventory, complete constructor/import ABI, both cooked/raw arrays, every physical
+transport character and all original tag/substitution token interiors. The common
+tslib import contract now serves spread and tagged profiles. Generated callback
+parameters reject default/rest/typed forms; System setter parameters may share a
+name with an unrelated user-function local but cannot capture module bindings.
+Every original binding keeps its spelling. Identical emitted code still requires
+full decoded-map equality; generated helpers/imports/comments remain unmapped.
+
+All **8,533** new isolated valid bounded map/code mutations fail, including missing
+or retargeted raw/substitution/endpoints, changed cooked/raw text, wrong tag/value/
+publication, inverted cache guards, writes to another cache slot, changed module/
+helper dependencies, and source grants in site declarations, helpers and comments.
+Native/BlueTSC pass **806** original artifact executions with result 42. A separate
+**806** repeated-site fixture execution set verifies stable site identity, cooked/
+raw values, raw descriptor flags and the target-specific Native frozen state.
+These supplemental runtime fixtures neither replace nor enlarge map acceptance.
+
+The measured total is **2,215 configurations / 2,097 JavaScript maps**: **63 fully
+covered families** and six partially covered generator families. Remaining work
+is **74 families / 6,192 configurations / 8,096 maps**: G-E1 23/733/784,
+G-E2 11/3,885/4,974 and G-E3 40/1,574/2,338. The six partial generator families
+still require all 42 ES5/publication products.
+
+JavaScript provenance is **v12**, private build state is epoch **37**, and epochs
+4–36 rebuild. Compiler SHA-256 is
+`58ded8df8d0aea8c61131b15bb8d8a8a383c32dc6c4b172896a15a41ec4c4241`. All fourteen role oracles pass without ignored functions:
+**1,452 configurations**, two builds each, and **27,394** rejected bounded controls.
+Fifteen development targets pass **349** functions, zero failed, with 38 ignored
+oracle functions and two final G-E5 functions filtered. Seven emitted-target/
+runtime tests and all **500** G-E1 programs pass, including **1,000** declaration
+consumers and **500** executions. Six owner/cache/helper/atomicity/budget controls
+and 12 source-boundary regressions pass. The current compiler replays all 452
+Native-defect configurations / 572 maps twice. K.11 passes **22/22** real launcher/
+core/child generated tests, including the unchanged eleven-row helper matrix and
+stale/substituted/malformed-map negatives. Both BlueTS crates pass all-target
+warnings-denied Clippy; workspace formatting and source/case/tool/status audits
+pass. Production Rust files remain below 1,500 lines.
+
+[Current scope](GE5_ROLE_CONTRACTS.md) and
+[measurements](GE5_ROLE_CONTRACTS_MEASUREMENT.json) bind the compiler and source/
+test/tool hashes. All 21,084 prior observations remain intact. The remaining
+lowering contracts, complete immutable cohort and final unfiltered ordinary gate
+are pending. **G-E5 remains unchecked; no commit or push is made.**
+
+### G-E5 computed-assignment generator complete family — 2026-11-02
+
+All **27 frozen computed-assignment-yield configurations** now pass: the seven
+ES5 CommonJS/ESM and additional-publication products join the twenty previously
+validated retained-generator products. Each has two public CLI builds, complete
+diagnostics/artifact lists, exact declarations and complete declaration maps.
+Frozen inputs, Native references and the 572-row defect ledger remain unchanged.
+
+The continuation contract models dense arrays, computed references and writes,
+each saved object's/key's identity, suspension/resume order, carried RHS values
+and original binding reads. Every physical reference character is checked against
+the complete Native reference role, while the operation retains its own owner.
+This catches late re-evaluation of a user array after a suspension. The emitter
+retains the whole saved-reference range and preserves the dense initializer's
+statement ending separately from its expression ending. Integration initially
+exposed a logical-yield endpoint regression: synthetic split-initializer stores
+must end at the initializer, whereas an intact initializer retains the statement
+ending. Tracking the complete original initializer range fixes that distinction;
+all existing logical-yield products pass again without changing expectations.
+
+All **238** new isolated valid bounded map/code controls are rejected, including
+incorrect saved object/key aliases, late array reads, changed yields, swapped key/
+RHS values, changed writes/resume operations and source grants in generated code.
+Native and BlueTSC pass **14 original artifact executions** and **42 supplemental
+executions**: a zero key, array rebinding during suspension and early return before
+the write. The rebinding fixture verifies both the saved original array and the
+new current binding, so an incorrectly delayed reference evaluation cannot pass.
+Supplemental runtime fixtures do not replace frozen map inputs. An ordinary
+public-compiler regression checks every saved-reference character, the operation
+and initializer statement endpoint against Native for both coordinate variants.
+
+Measured coverage is **2,222 configurations / 2,104 JavaScript maps**, with
+**64 fully covered families** and **five partially covered generator families**.
+Remaining work is **73 families / 6,185 configurations / 8,089 maps**:
+G-E1 22/726/777, G-E2 11/3,885/4,974 and G-E3 40/1,574/2,338. The five partial
+families still require all 35 ES5/publication products.
+
+JavaScript provenance is **v13**, build-state epoch **38**; epochs 4–37 rebuild.
+Compiler SHA-256 is `8b887e561eaa0ad090177cd4931e5e0535399fd3c5878557d5a24badf2205013`. All **15 role oracles** pass, covering **1,459
+configurations**, two builds each, and **27,632 rejected bounded controls**.
+Fifteen development targets pass **350 functions**, zero failed, with 39 ignored
+oracle functions and two final G-E5 functions filtered. Seven emitted-target/
+runtime tests, all **500 G-E1 programs**, **1,000 declaration consumers** and **500
+executions** pass. Six owner/cache/helper/atomicity/budget controls and 13 source
+boundary regressions pass. The current compiler replays all 452 Native-defect
+configurations / 572 maps twice. K.11 passes **22/22** real launcher/core/child
+generated tests, including the unchanged eleven-row helper matrix and stale/
+substituted/malformed-map negatives. Both BlueTS crates pass all-target warnings-
+denied Clippy; formatting and source/case/tool/status audits pass. Production Rust
+files remain below 1,500 lines. All 21,084 prior observations remain intact.
+
+[Current scope](GE5_ROLE_CONTRACTS.md) and
+[measurements](GE5_ROLE_CONTRACTS_MEASUREMENT.json) bind the compiler and source/
+test/tool hashes. The remaining complete lowering contracts, full immutable
+cohort and unfiltered ordinary gate are pending. **G-E5 remains unchecked; no
+commit or push is made.**
+
+### G-E5 switch-fallthrough generator complete family — 2026-11-02
+
+All **27 frozen switch-suspension-fallthrough configurations** pass complete
+source-role contracts. The seven ES5 CommonJS/ESM/publication products join the
+twenty retained-generator products. Every configuration passes two public CLI
+builds, diagnostics/artifact inventories, exact declarations and full declaration
+maps. Frozen Native inputs/reference and the 572-row defect ledger are unchanged.
+
+The independent continuation trace follows all **three complete selection paths**:
+the first case with suspension and fallthrough, direct selection of the second
+case, and default. Every case expression, original punctuation, source jump,
+compound write, carried resumed value and break completion is classified. Source
+case jumps and breaks retain their separate Native statement endpoints. The
+emitter retains synchronous case selection as a switch instead of introducing
+extra comparison continuations; case tests with suspension and the external
+helper ABI retain their existing continuation strategy. Case punctuation is
+followed by a generated line reset rather than inheriting a trivia owner from a
+different original case-body shape. This preserves full character ownership
+without manufacturing missing original coordinates. Carried user writes now use
+the Native RHS role, distinguishing an assignment from a declaration initializer.
+
+All **301 isolated bounded map/code mutations** are rejected: missing case values,
+colons, jump interiors/endpoints, default/selector source grants, duplicate cases,
+wrong case/default/break destinations, skipped fallthrough, changed compound
+operations, initial/fallback/yield values, resumed targets and source grants in
+helpers/dispatch/comments. Native and BlueTSC pass **14 original executions** and
+**70 supplemental executions**, including direct case/default selection, a zero
+resume value, early return and an external throw. Supplemental fixtures do not
+replace frozen map configurations. A new ordinary public-compiler regression
+checks every source case-jump/break character and their distinct endpoints against
+Native for original and CRLF/astral sources.
+
+Coverage is **2,229 configurations / 2,111 JavaScript maps**, **65 fully covered
+families** and **four partially covered generator families**. Remaining work is
+**72 families / 6,178 configurations / 8,082 maps**: G-E1 21/719/770,
+G-E2 11/3,885/4,974 and G-E3 40/1,574/2,338. The four partial generator families
+still require 28 ES5/publication products.
+
+JavaScript provenance is **v14**, build-state epoch **39**, epochs 4–38 rebuild.
+Compiler SHA-256 is `521c3d49bb93a9bc1d5629c4f282fb6be7fd7aebb9e63de819cb0c4e7e960eab`. All **16 role oracles** pass: **1,466 configurations**,
+two builds each, **27,933 rejected controls**. Fifteen development targets pass
+**351 functions**, zero failed, with 40 ignored oracle functions and two final
+G-E5 functions filtered. Seven local emitted-target/runtime tests, all **500 G-E1
+programs**, **1,000 declaration consumers** and **500 executions** pass. Six owner/
+atomicity/budget/helper/cache controls and 14 source-boundary regressions pass.
+The current compiler replays all 452 Native-defect configurations / 572 maps
+twice. K.11 passes **22/22** real launcher/core/child generated tests, including
+the unchanged eleven-row helper matrix and stale/substituted/malformed-map
+negatives. Both BlueTS crates pass all-target warnings-denied Clippy; formatting,
+source/case/tool/status, fixture preservation and source-size audits pass. All
+21,084 prior observations remain intact; production Rust remains below 1,500 lines.
+
+[Current scope](GE5_ROLE_CONTRACTS.md) and
+[measurements](GE5_ROLE_CONTRACTS_MEASUREMENT.json) bind the actual compiler and
+source/test/tool hashes. Remaining lowering contracts, the complete immutable
+cohort and final unfiltered ordinary gate are pending. **G-E5 remains unchecked;
+no commit or push is made.**
+
+### G-E5 finally-return and catch/finally complete families — 2026-11-02
+
+All **54 frozen configurations** in the two families pass complete source-role
+contracts, including all fourteen ES5 CommonJS/ESM/publication products and forty
+retained-generator products. Every configuration has two public CLI builds,
+complete diagnostics/artifact inventories, exact declarations and full declaration
+maps. Production code requires no correction for these two families.
+
+The independent exception-region model decodes Native try descriptors and BlueTSC
+entry actions, validates all state references and follows body/catch/finally phases,
+pending returns, finalizer overrides, source throws, normal leave and end-finally
+routing. All original evaluations, hygienic catch alias reads, side effects and
+source endings match Native. Every generated-only character remains unmapped.
+The complete source path inventory includes both the selected case and default;
+the union covers all original states. Exact generated dead-state inventories
+reject extra or substituted scaffold states. Separate valid bounded code negatives
+initially exposed accepted unreachable statements after entry/finish actions; the
+trace now requires every region transfer and source throw to end its entire state. Ordinary public-compiler tests check
+distinct return roles, caught alias interiors/endpoints, finalizer effects and
+unmapped region/catch transport for original and CRLF/astral sources.
+
+All **728 isolated bounded map/code controls** fail: 294 for finally-return and
+434 for catch/finally. They include retargeted region edges, missing finally,
+changed masked/pending returns, wrong overrides, substituted catch values/aliases,
+changed logging/conversion, skipped source operations and source grants in region,
+helper, dispatch and unreachable scaffolds. Native and BlueTSC pass **28 original
+artifact executions** plus **238 supplemental executions**. Scenarios cover abrupt
+completion before start, in try, in catch, in finally and after completion. A
+supplemental selector change exercises the otherwise unselected default return
+through finally. Supplemental fixtures suppress the original steps initializer
+to avoid pre-running the log; original artifact executions remain separate.
+No supplemental source or expectation replaces the frozen map configurations.
+
+Coverage is **2,243 configurations / 2,125 JavaScript maps**, with **67 fully
+covered families** and **two partial generator families**. Remaining work is
+**70 families / 6,164 configurations / 8,068 maps**: G-E1 19/705/756,
+G-E2 11/3,885/4,974 and G-E3 40/1,574/2,338. Loop-abrupt-finally and delegated
+external-return/finally retain all 14 required ES5/publication products.
+
+The compiler SHA-256 remains `521c3d49bb93a9bc1d5629c4f282fb6be7fd7aebb9e63de819cb0c4e7e960eab`, provenance **v14** and state epoch **39**.
+Every production source hash is checked against the prior accepted measurement.
+Its same-binary **seven local tests**, **500 G-E1 programs / 1,000 declaration
+consumers / 500 executions** and **22 K.11 real-process tests** are explicitly
+reused, with original log hashes and the baseline measurement hash retained.
+These are not claimed as freshly executed. Refreshed checks pass **18 role
+oracles / 1,480 configurations / 28,661 rejected controls**, **353 functions** in
+15 development targets (42 oracle functions ignored, two final G-E5 functions
+filtered), six owner/cache/helper/atomicity/budget controls, 16 source-boundary
+tests, both-crate all-target warnings-denied Clippy and workspace formatting.
+The current compiler replays all 452 Native-defect configurations / 572 maps
+twice. Source/case/tool/status, frozen authority, fixture, MPL and production-size
+audits pass. All 21,084 prior observations are intact; production Rust remains
+below 1,500 lines. Frozen Native inputs/reference and the defect ledger are unchanged.
+
+[Current scope](GE5_ROLE_CONTRACTS.md) and
+[measurements](GE5_ROLE_CONTRACTS_MEASUREMENT.json) bind the compiler and source/
+test/tool hashes. Remaining lowering contracts, the complete immutable cohort
+and unfiltered ordinary gate are pending. **G-E5 remains unchecked; no commit or
+push is made.**
+
+### G-E5 loop-abrupt/finally complete family — 2026-11-02
+
+All **27 frozen loop-abrupt-finally configurations** pass complete source-role
+contracts, including seven ES5/publication products and twenty retained-generator
+products. Every configuration passes two public CLI builds, diagnostics/artifact
+inventories, exact declarations and complete declaration maps. Frozen Native
+inputs/reference and the defect ledger remain unchanged.
+
+The independent bounded scalar model identifies the hygienic loop binding using
+the original declaration coordinate, then tracks initialization, snapshots,
+comparisons and increments. Native and BlueTSC regions preserve each iteration's
+normal leave, continue and break destinations through finally. Every original
+evaluation and physical source role is compared; complete dead-state inventories
+and termination checks reject extra generated code. The unselected guard exit is
+statically tied to the final continuation, so an incorrect but valid destination
+cannot escape merely because the original input exits with break.
+
+Tests expose and correct three provenance gaps: for-header initialization ends
+at its initializer instead of inheriting the delimiter's statement endpoint;
+captured synchronous if predicates retain original keyword/closing roles; the
+latent loop exit keeps its Native condition-ending owner. Structured initializer
+origins distinguish headers from standalone declarations. Source predicate origins
+stay separate from generated dispatch. Existing async/suspending predicates retain
+their established lowering. A public-compiler regression compares these distinct
+roles against Native for original and CRLF/astral source.
+
+All **364 bounded map/code controls** are rejected, including missing initializer/
+predicate/update/jump boundaries, erased or retargeted guard exits, unselected exit
+destinations, wrong increments, region destinations/depth, changed abrupt tests,
+missing finally and unreachable code after a generated transfer. Native and
+BlueTSC pass **14 original executions** and **126 supplemental executions**:
+zero iterations, continue/guard exits, suppressed continue/break conditions and
+return/throw during body/finally suspension, including the second iteration.
+Supplemental fixtures suppress the original steps initializer and do not replace
+any frozen map configuration.
+
+Coverage is **2,250 configurations / 2,132 maps**, **68 fully covered families**
+and **one partial generator family**. Remaining work is **69 families / 6,157
+configurations / 8,061 maps**: G-E1 18/698/749, G-E2 11/3,885/4,974 and
+G-E3 40/1,574/2,338. Delegated external-return/finally retains all seven required
+ES5/publication products.
+
+The compiler SHA-256 is `ad5ccfe0a00104b7468239b90b81315e5a08bd6897c4ce3d87310bcd741441bd`, provenance **v15**, state epoch **40**; old epochs
+4–39 rebuild. All **19 role oracles / 1,487 configurations / 29,025 rejected
+controls** pass. Fifteen development targets pass **354 functions**, zero failed,
+43 ignored oracle functions and two final G-E5 functions filtered. Six owner/
+cache/helper/atomicity/budget controls, 17 source-boundary tests, both-crate
+all-target warnings-denied Clippy and workspace formatting pass. All behavior
+gates are refreshed for this compiler: **seven local tests**, **500 G-E1 programs
+/ 1,000 declaration consumers / 500 executions**, and **22 K.11 real-process
+tests**, including the unchanged eleven-row helper-frame matrix and stale/
+substituted/malformed-map negatives. The current compiler replays all 452 Native-
+defect configurations / 572 maps twice. Source/case/tool/status, frozen authority,
+fixture, MPL and production-size audits pass; production Rust remains below 1,500
+lines and all 21,084 prior observations remain intact.
+
+[Current scope](GE5_ROLE_CONTRACTS.md) and
+[measurements](GE5_ROLE_CONTRACTS_MEASUREMENT.json) bind the actual compiler and
+source/test/tool hashes. Remaining lowering contracts, the full immutable cohort
+and unfiltered ordinary gate are pending. **G-E5 remains unchecked; no commit or
+push is made.**
+
+
+### G-E5 binding/delegation complete-family integration — 2026-11-02
+
+Five complete binding families add 159 frozen configurations/maps. Their
+contracts compare every source token/interior, ordered gap, helper/continuation
+ABI, declaration artifact and map across two public CLI builds. All 13,797
+bounded controls are rejected; 318 original and 798 supplemental executions pass.
+The remaining seven delegate/finally ES5 products also pass: both complete
+function graphs preserve pending returns through finalizers, all 546 map/code/
+helper controls fail, and 14 original plus 126 supplemental executions pass.
+No production delegation change is required.
+
+Production corrections preserve binding root/leaf/default/parameter origins and
+rest-loop phases; named ES5 class publication uses the name span, while System
+class assignment/completion and unmapped publication have separate roles.
+Retained legacy classes publish their initial constructor before decorators;
+ES5 preserves Native's absent initial module publication. A separate 32-case
+cycle oracle passes two CLI builds, complete declarations/maps, 80 actual loader
+executions and 56 deletion controls. It does not enlarge the frozen map cohort
+or establish complete decorator-family parity. Metadata/rest helper scope alone
+is not counted as a complete family.
+
+All 25 role oracles pass 1,653 configurations and reject 43,368 bounded controls.
+The common regression passes 17 targets / 367 tests; seven local behavior tests,
+500 G-E1 programs / 1,000 consumers / 500 executions, six owner/cache/helper/budget
+controls, 19 source-boundary tests, both-crate all-target Clippy, formatting and
+22 real-process K.11 tests pass. The 452 Native-defect configurations / 572 maps
+are replayed twice using the current compiler. Provenance v16 / state epoch 41
+invalidates epochs 4–40. Compiler SHA-256:
+`6e69b6b7fa40da6090c66f8742a94737a236c536a2199958daeb6c40aecdb2b7`.
+
+Three independent worktrees continue class/super, object/iteration and decorator
+work; only baseline-relative completed deltas enter the integration branch.
+Current acceptance covers **74 complete families / 2,416 configurations / 2,298
+JavaScript maps**. Remaining: **63 families / 5,991 configurations / 7,895 maps**.
+[Role contracts](GE5_ROLE_CONTRACTS.md) and [measurements](GE5_ROLE_CONTRACTS_MEASUREMENT.json)
+bind the compiler and source/test/tool hashes. Remaining lowering contracts,
+the full immutable cohort and unfiltered ordinary gate are pending.
+**G-E5 remains unchecked; no commit or push is made.**
+
+
+### G-E5 parallel class/iteration/decorator/callable integration — 2026-11-02
+
+Three independent worktrees close fifteen additional complete source families:
+seven class/super families (661 configurations / 712 maps), object/rest-spread
+(351/351), iterable binding/for-of (339/339), four preserved private/decorator
+families (28/28), async-arrow defaults (27/27), and legacy parameter decorators
+(363/363). Every frozen target, module, helper, coordinate and publication
+product passes two public CLI builds, diagnostics/artifact inventories, raw
+declarations and complete decoded declaration maps. The prior super-write
+subset is included once in the complete class/super coverage.
+
+Production corrections retain original field initializer subtrees and logical
+endpoints, class/heritage/super/constructor origins, imported grouping and clause
+boundaries, and separate module factory/publication phases. System moved-function
+completion stays in the factory; execute trivia is unmapped while an adjacent
+real statement keeps its own origin. Comments attached to erased declarations
+cannot acquire a source grant. A generic class-span renderer uses global
+relocation coordinates and preserves moved V/A fragments; the four standard
+literal-field regression products execute successfully with original initializer
+owners retained. The existing G3 helper-prefix/static-field contracts remain
+required and are not closed by that regression.
+
+Async-arrow callback headers, body-entry gaps and callback/driver logical
+endpoints follow Native phases. The ES5 default guard has an independent complete
+three-state proof and a closed original-AST/verified-UTF-16 prologue capability;
+the core continuation remains independently checked. The complete family rejects
+745 controls and passes 54 original plus 378 supplemental executions. All inline
+map controls remain coherent with their encoded sourceMappingURL. The complete
+legacy-parameter-decorator family rejects 6,805 controls and passes 986 actual
+loader scenarios. Four preserved private/decorator families retain exact frozen
+Native adapter outcomes, including the expected private-super SyntaxError; this
+does not claim direct Node support for preserved decorator syntax.
+
+The common compiler passes **34 role oracles / 3,422 configurations / 137,764
+rejected controls**. Class/super execution passes 1,402 Native/Blue artifact runs;
+all 1,424 programs parse at the selected edition. Common development regression
+passes **31 targets / 434 tests**, with 60 ignored oracle functions and two final
+G-E5 functions filtered. Seven local runtime tests, 500 G-E1 programs / 1,000
+declaration consumers / 500 executions, six owner/cache/helper/budget controls,
+20 source-boundary tests, both-crate all-target warnings-denied Clippy and
+workspace formatting pass. All 22 K.11 real-process tests pass, preserving the
+eleven-row helper-frame matrix and stale/substituted/malformed negatives.
+Supplemental decorator publication and initialization-phase checks pass 32/64
+configurations, 80/160 executions and 56/352 controls respectively.
+
+Provenance **v17**, private state epoch **42**, rebuilds old epochs 4–41. Compiler
+SHA-256: `c8c2f497b5eefa9f15807014683d444476dce03fc086d1ee0d7fc51c6d1923f7`.
+All 452 Native-defect configurations / 572 maps replay twice. Frozen input,
+reference and defect-ledger hashes, all prior fixture bytes and all 21,084 earlier
+observations remain intact. Source/case/tool/status checks pass; current refusal
+locations are regenerated from production without changing prior measured labels.
+
+Current coverage is **89 fully covered families / 4,185 configurations / 4,118
+JavaScript maps**, with no partial family counted. Remaining: **48 families /
+4,222 configurations / 6,075 maps** (G-E1 5/207/207, G-E2 7/2,469/3,558,
+G-E3 36/1,546/2,310). [Role contracts](GE5_ROLE_CONTRACTS.md) and
+[measurements](GE5_ROLE_CONTRACTS_MEASUREMENT.json) bind actual compiler,
+artifacts and source/test/tool hashes. The full immutable cohort and unfiltered
+ordinary gate are pending. **G-E5 remains unchecked; no commit or push is made.**
+
+
+### G-E5 lexical receiver and object-method integration — 2026-11-02
+
+Two further complete families pass every frozen option, coordinate and publication
+product: async-arrow lexical receivers (51 configurations/maps) and async object
+methods (27). Both public CLI builds retain complete diagnostics, selected inputs,
+artifact inventories, byte-exact declarations and complete decoded declaration maps.
+The common immutable compiler is
+`142a7926a207ba088c727f8f0f3f7823937173492eddded18ce959b9d80002eb`.
+
+The lexical-arrow contract proves the original class-field/constructor/factory/
+callback receiver chain, plain formal relocation, complete expression endpoints
+and every generated grouping/transport character. Typed field delegation accepts
+only exact original/native/actual AST subtrees after every UTF-16 unit and logical
+endpoint has already been proved. Constructor captures and generated comments
+remain tied to that same exact field proof. Unfinished class-expression generated
+binding rules are excluded. All 1,916 coherent mapping/code/capability controls
+fail; 102 original and 1,224 supplemental Native/Blue executions pass.
+
+Object-method lowering now copies method identity, parameter and body subtrees
+with provenance rather than plain text. The implementation is a separate method
+module. Retained method bodies keep the original parameter-list completion across
+erased return annotations. Lowered driver completion retains the original method
+endpoint; its carrier is consumed before the generated apply wrapper. Original-AST
+method identity distinguishes this completion from ordinary function and arrow
+paths. The complete dynamic-this/apply/arguments/awaiter/generator chain is checked;
+all generated names, guards and helper definitions remain unmapped. A closed
+relocated-signature capability requires exact original ancestry, runtime formals,
+callback identity, full header intervals and independent coverage of every unit.
+All 2,469 coherent controls fail. The 54 original and 702 supplemental executions
+include borrowed/bound/detached receivers, apply argument forwarding, getter order,
+left reads before await-side mutation and getter/await rejection.
+
+Provenance v18 and private state epoch 43 invalidate epochs 4–42. The common replay
+passes 37 role functions / 3,500 unique configurations / 142,149 controls, including
+all previously accepted class, binding, object, iteration, module and continuation
+families. Development regression passes 36 targets / 440 tests (63 oracle functions
+ignored by that command and two final G-E5 functions filtered). Seven local runtime
+tests, 500 G-E1 programs / 1,000 declaration consumers / 500 executions, six owner/
+cache/helper/budget controls, 20 source-boundary tests, formatting and both-crate
+all-target warnings-denied Clippy pass. One boundary test still expected epoch 42;
+its two assertions were updated to 43 and the entire six-control entry rerun.
+All 22 K.11 real-process tests pass, preserving the eleven-row helper matrix and
+stale/substituted/malformed negatives. All 24 map/patch/typed-field unit tests pass;
+the separate relocated-signature API test passes one positive and eleven negatives.
+Class artifact execution/syntax and supplemental decorator publication/initialization
+checks are refreshed against the same compiler. All 452 Native-defect configurations /
+572 maps replay twice; the source/case/tool/status audits pass. Frozen inputs,
+reference bytes, old fixture graph and all 21,084 prior observations remain intact.
+
+Current coverage is 91 fully covered families / 4,263 configurations / 4,196
+JavaScript maps, with no partial family counted. Remaining: 46 families / 4,144
+configurations / 5,997 maps (G-E1 3/129/129, G-E2 7/2,469/3,558 and G-E3
+36/1,546/2,310). The [role contracts](GE5_ROLE_CONTRACTS.md) and
+[measurements](GE5_ROLE_CONTRACTS_MEASUREMENT.json) bind the compiler, artifacts and
+source/test/tool hashes. Remaining lowering contracts, the full immutable cohort
+and unfiltered ordinary gate are pending. **G-E5 remains unchecked; no commit or push.**
+
+
+### G-E5 async class-method and generator integration — 2026-11-03
+
+Two further complete families pass all frozen products: async class methods (51
+configurations/maps) and async-generator exception/templates (27). Every product
+uses two public CLI builds, full diagnostics and selected-input/artifact inventories,
+byte-exact declarations, complete declaration maps and strict JavaScript metadata,
+coordinates, token interiors, logical endings, generated transport and ordered gaps.
+The immutable common compiler is
+`5d57a1e7f575b12ce0163f35e31a5dcdb3ec410b29199918ceb0bed6a90e4289`.
+
+Class-method wrappers retain original typed method signatures and closing endpoints
+through ES5 descriptor and callback relocation. A source-bound completion carrier
+is consumed before generated apply transport. The exact original async method,
+emitted class member and every independently proved UTF-16 unit are required before
+delegation; the enclosing class still owns descriptor transport and surrounding
+gaps. No initializer endpoint rule is substituted for a method's physical boundary.
+The shared relocated-signature kernel checks exact class ancestry, callbacks,
+plain runtime formals and complete preproved header ranges. All 5,419 coherent
+controls fail; 102 original and 1,428 supplemental executions pass, including
+borrowed/bound/detached receivers, arity, argument forwarding, getter order, left
+reads before await-side mutation and getter/await rejection. Both producers parse
+at every configured target in Acorn.
+
+Async-generator lowering retains global operand/template spans and separate
+await, yield, return and statement-completion phases. Both complete physical state
+machines are proved before comparing their logical events, including Native's
+extra public forwarding and implicit return-await operations. Typed WeakMap proofs
+bind the original body, helper/marker ABI, every state, slot, pending finally edge
+and preproved callback header. Source identifiers following template substitutions
+come from the original AST. Private queued return adopts its value before enqueueing,
+matching pinned lowered Native behavior; retained ES2018/ES2022 remain native async
+generators. All 1,466 coherent controls fail. The 54 original and 810 supplemental
+executions cover queued next/return/throw requests, promised return, abrupt getters,
+conversion order and finally effects. The neighboring 363-product generator family
+has runtime-only evidence and remains open; no partial family is counted.
+
+Common provenance v19 / state epoch 44 rebuilds epochs 4–43. All 39 role functions
+pass 3,578 unique configurations and reject 149,034 bounded controls. Development
+acceptance passes 42 targets / 451 tests, with 67 ignored oracle functions executed
+separately where selected and two final G-E5 functions still filtered. Seven local
+runtime tests, 500 G-E1 programs / 1,000 declaration consumers / 500 executions,
+six owner/cache/helper/budget controls, 20 source-boundary tests, both-crate
+all-target warnings-denied Clippy and workspace formatting pass. All 22 K.11
+real-process tests pass, preserving the eleven-row helper matrix and stale,
+substituted and malformed map negatives. All 31 map/patch/typed-subtree unit tests
+and three separate capability API checks (three positives / 24 negatives) pass.
+Class execution/syntax and supplemental decorator publication/initialization checks
+are refreshed against the same compiler. All 452 Native-defect configurations /
+572 maps replay twice; source/case/tool/status audits pass. Frozen references,
+the old fixture graph and all 21,084 prior observations remain intact. Source
+refusal accounting remains 226 sites / 11 areas.
+
+Current coverage is 93 complete families / 4,341 configurations / 4,274 JavaScript
+maps. Remaining: 44 families / 4,066 configurations / 5,919 maps (G-E1 1/51/51,
+G-E2 7/2,469/3,558 and G-E3 36/1,546/2,310). The [role contracts](GE5_ROLE_CONTRACTS.md)
+and [measurements](GE5_ROLE_CONTRACTS_MEASUREMENT.json) bind compiler, artifacts and
+source/test/tool hashes. The remaining lowering contracts, full immutable cohort
+and unfiltered ordinary gate are pending. **G-E5 remains unchecked; no commit or push.**
+
+
+### G-E5 async super-method and whole-module generator integration — 2026-11-03
+
+Two further complete families pass every frozen product: async super methods
+(51 configurations/maps) and whole-module async-generator/finally (363).
+Every configuration uses two public CLI builds, complete diagnostics and selected
+input/artifact inventories, byte-exact declarations, every decoded declaration-map
+entry, and complete JavaScript metadata, coordinate, token, endpoint and gap roles.
+The immutable common compiler is
+`e9d8b90eebfd73add1a17caea06d29805885743fe6c4ae88193d4a8fe4fc988e`.
+
+Super-method mapping preserves the distinct original super receiver, named member,
+invocation completion and following arithmetic-operator phases. Empty ES5 method
+signatures keep their original async start through descriptor/callback relocation.
+The complete enclosing class, getter/arrow bridge and every physical UTF-16 unit
+are proved before a private WeakMap capability delegates the exact super lookup to
+the continuation graph. Forged views, sources, callbacks, bindings and reversed
+proofs fail closed. All 6,741 coherent mutations fail; 102 original and 1,326
+supplemental executions pass. Borrowed/bound/detached calls, arity, late base-method
+and getter replacement, lookup/call order, and rejection paths agree with Native.
+All target products pass pinned Acorn syntax checks.
+
+The whole-module generator contract proves private, ambient and imported helpers,
+module/export/header phases, all operand endpoints and comments, complete physical
+state machines, pending return through finally, and generated transport. Private
+lowered iterator methods follow Native closure receiver behavior; retained intrinsic
+methods preserve their receiver checks. All 19,572 coherent controls fail; 806
+original and 12,090 supplemental executions pass, including both UMD branches.
+The G-E1 generator replay adds 162 borrowed next/return/throw executions, bringing
+that unchanged 27-product family to 1,026 executions. The runtime loader publishes
+ambient helpers only for noEmitHelpers without importHelpers, ensuring private
+artifacts execute their actual emitted algorithms. Twelve independent routing
+controls and sixty captured receiver/argument products (120 executions) pass.
+
+A hoisted CommonJS function-publication carrier now preserves the source completion
+before generated transport. Twelve target/coordinate/map products pass public
+boundary checks and 36 effective controls; all 36 JavaScript/declaration/map
+artifacts retain their prior bytes, including six no-map products. Existing binding
+contracts now reject fifteen additional publication-endpoint mutations, increasing
+their total to 13,812. This component does not close a G-E3 class-expression family;
+those contracts remain in separate worktrees.
+
+Provenance v20 / state epoch 45 rebuilds epochs 4–44. All 41 role functions pass
+3,992 unique configurations and reject 175,362 bounded controls. Development
+acceptance passes 48 targets / 461 tests, with 73 ignored oracle functions and two
+final G-E5 functions still filtered. Seven local runtime tests, 500 G-E1 programs /
+1,000 declaration consumers / 500 executions, six owner/cache/helper/budget controls,
+20 source-boundary tests, both-crate all-target warnings-denied Clippy and workspace
+formatting pass. All 22 K.11 real-process tests pass, including the unchanged
+eleven-row helper matrix and stale/substituted/malformed-map negatives. All 31
+map/patch/typed-subtree unit tests and four capability API checks (four positives /
+32 negatives) pass. Class execution/syntax and supplemental decorator publication
+and initialization checks are refreshed against the same compiler. All 452
+Native-defect configurations / 572 maps replay twice. Source/case/tool/status audits
+pass; frozen references, prior fixtures and all 21,084 observations remain intact.
+Current refusal accounting is 227 sites / 11 areas, including the precise refusal
+when an async-super invocation closing boundary cannot be retained.
+
+Current coverage is 95 complete families / 4,755 configurations / 4,688 JavaScript
+maps. Remaining: 42 families / 3,652 configurations / 5,505 maps. G-E1 has no
+remaining families; G-E2 has 6/2,106/3,195 and G-E3 has 36/1,546/2,310.
+The [role contracts](GE5_ROLE_CONTRACTS.md) and
+[measurements](GE5_ROLE_CONTRACTS_MEASUREMENT.json) bind compiler, artifacts and
+source/test/tool hashes. The remaining lowering contracts, full immutable cohort
+and unfiltered ordinary gate are pending. **G-E5 remains unchecked; no commit or push.**
+
+
+### G-E5 class declaration endpoint audit correction — 2026-11-03
+
+An independent audit contradicts ten full-family claims in the v20 source-role
+measurement. The accepted compiler
+`e9d8b90eebfd73add1a17caea06d29805885743fe6c4ae88193d4a8fe4fc988e`
+and the independently frozen class-expression compiler `ec168443...` both fail
+1,147 of 1,769 exact original class-construction/declaration endpoint checks:
+958 retained class-syntax endings and 189 ES5 class-binding declaration endings.
+All 249 factory-call and 249 initializer endings already agree. The complete
+module IR itself reports no failure because its gap policy did not require these
+specific declaration endpoints. This is an implementation and acceptance gap;
+older green checks do not prove these missing roles. Extending the same audit to
+accepted20's async-class-method, async-super-method and lexical-arrow contracts
+adds 193 failures in 204 class-declaration checks, with zero complete-IR failures.
+The combined contradiction is 1,340 failed endpoints / 1,973 checks in ten families.
+
+A separate replay of the four preserved private/decorator families adds 49 failed
+class-declaration endings in 56 checks. The current known total is fourteen
+withdrawn full-family claims, 842 configurations / 893 maps, and 1,389 endpoint
+failures / 2,029 checks. At most 81 families / 3,913 configurations / 3,795 maps
+retain earlier evidence; at least 56 families / 4,494 configurations / 6,398 maps
+remain pending. These counts supersede the narrower audit below until the repaired
+common compiler is accepted. The retained-module comparer now requires every
+class-declaration endpoint and challenges erasure and retargeting independently
+of complete token and gap checks.
+
+The ten affected families cover 814 configurations / 865 JavaScript maps.
+Their full-family closure claims are withdrawn, including otherwise passing
+products of those families. The original v20 measurement, compiler, frozen
+references and observations are preserved. After the known withdrawals, at most
+85 families / 3,941 configurations / 3,823 maps retain their earlier evidence;
+at least 52 families / 4,466 configurations / 6,370 maps remain pending. Further
+class-declaration endpoint checks and the integrated immutable gate remain
+required before publishing a replacement closure count. The reproducible
+[audit tool](tools/audit_ge5_class_endpoints.cjs) and
+[complete endpoint/artifact record](GE5_CLASS_ENDPOINT_AUDIT.json) bind every
+observation, original source and Native/Blue artifact pair.
+
+The independent worktrees also delivered focused contracts for four class-expression
+families (140 products / 5,034 controls / 280 executions) and async-arrow/finally
+(363 / 30,209 / 12,090). Root completed helper-name collision (363 / 25,972 /
+8,060), including native-derived concise-arrow header, return, grouping and closure
+roles; two generated precedence delimiters stay unmapped. Original source helper-like
+bindings remain distinct from private, ambient and imported helper bindings.
+These six candidates do not enlarge the corrected current closure count. The
+b619 common run stops at 44 class-expression regressions: the original concise-arrow
+correction also changed generated decorator-access arrows. A typed phase/provenance
+repair must preserve original source arrows that survive decorator reparse; generated
+access arrows keep the pinned Native roles. Common acceptance awaits this repair
+and the general class-declaration endpoint correction. Shared integration preserves the accepted async-class/super
+capabilities and publication carriers; whole-file child snapshots cannot replace
+parent changes. The general declaration-endpoint repair has priority over further
+metadata compositions. **G-E5 remains unchecked; no commit or push.**
+
+### G-E5 worktree integration checkpoint — 2026-11-03
+
+The three worktrees now separate declaration/metadata origins, decorator/arrow
+phases and generator delegation. Root integrates reviewed incremental patches;
+before/after hashes and preserved parent deltas prevent child snapshots from
+overwriting newer source roles. The v22 focused run completed all six targets,
+including all 140 class-expression products that contain the earlier 44
+integration regressions. Its compiler/source freeze passed.
+
+Candidate v23 (`5f7f9b28c69d60beebad4f50b48a5393ba1f6fd0a105f0de69bd20c97b9166d5`)
+includes the static-initializer unmapped endpoint policy, moved-static-block
+completion carrier, exact System legacy export-header completion, literal-field
+contracts and synchronous generator switch/delegation. Namespace imports also
+preserve non-enumerable own properties and descriptors; a public regression
+reproduced the old failure and now passes ten property profiles across four
+intrinsic-availability modes. Provenance version 23 and private-state epoch 48
+invalidate earlier cached JavaScript/maps.
+
+The common candidate passes 46 public tests in 19 targets (two complete-family
+tests intentionally remain ignored there), one independent arrow-identity unit
+and all 74 tool tests. Shared complete-family role replay and generator execution
+are running against that immutable compiler. These are development checkpoints;
+the corrected historical bounds and withdrawn class-family claims remain in
+force until the complete updated common gates establish replacement evidence.
+The final immutable cohort and unfiltered ordinary gate are still pending.
+**G-E5 remains unchecked; no commit or push.**
+
+The same v23 compiler subsequently passed every generator-switch-delegation
+product: 363 configurations/maps, two complete public CLI builds each, 65,688
+effective coherent controls and 27,404 executions (806 original, 18,538
+supplemental protocol and 8,060 borrowed-method executions). No failed product
+was removed. The broader shared role replay remains in progress.
+
+A separate 60-profile source-receiver/arguments observation preserves a pinned
+Native behavior difference: all 60 Blue outputs retain the original receiver
+and arguments, while Native comparison passes 48 retained-generator profiles
+and differs in all 12 ES5 profiles. Actual TypeScript `createProgram` emission
+reads callback state through `arguments[0]` in those ES5 products. The original
+supplemental source and all twelve differences remain in the report; its
+`completeFamily` is false and it adds zero frozen configurations. It is not
+included in the 363-product parity result or the 572 coordinate-defect ledger.
+
+The v23 continuation replay found a missing source-bound yield operand-end
+check. One common assertion now rejects endpoint erasure; the separate iteration
+inventory workaround was removed. Reusing the same compiler-bound observations
+passes binding27 (4,056 controls / 324 executions) and iteration339 (31,465 /
+3,032). Opaque-generator7 now classifies only its exact original operand-capture
+suffix and rejects 84 controls. Delegated-finally7 rejects 553 controls: the
+canonical generator asset now has 21 mutable operation literals rather than 20,
+so each configuration adds one effective helper-algorithm control. No source
+grant rule or negative was relaxed. The original failed reports are preserved.
+All 83 current tool tests pass.
+
+The continued common batch passes class661/712 maps, object-rest, all four
+preserved private/decorator families, iteration339, lexical-arrow/driver,
+class-expression140 and helper-name-collision363. It also exposes a real v23
+producer regression in 16 ES5 legacy ESM products: construction completion and
+the generated export keyword share an offset, giving the export class.end.
+The metadata worktree is validating a typed trivia carrier; v23 is not accepted
+as a complete common checkpoint. The original source/fixture/measurement bindings
+and withdrawn historical claims remain in force.
+
+Root's fourth worktree isolates the remaining interop/cyclic-export family.
+Its first producer repair keeps generated System star-forwarding code unmapped,
+matching Native's absence of source roles. An immutable development compiler
+`c3d3b04e0d62ada6453b620d076f9b410a6ef379db51a3f7e02ce80622b75683`
+passes all 40 affected System configurations, each built twice with maps and
+twice without maps, complete diagnostics/artifacts/raw declarations/decoded
+declaration maps, exact executable/declaration bodies across map settings and
+120 coherent source-grant negatives. Focused Clippy, formatting and 83 tool tests
+pass. This sealed incremental patch awaits Root integration; the complete
+363-product interop role contract and execution remain pending. It is not a
+full-family closure, a new TODO item or a submitted commit.
+
+### G-E5 v24 targeted integration — 2026-11-03
+
+Main integrates the exact prior-stage ESM publication trivia carrier and the
+interop System-star/AMD-import generated-source boundaries. Immutable compiler
+`fd540580dfe898b17d785e0a4ec7b1bfbc20132683ea6a94da232a6412403aeb`
+passes all seven selected test targets (32 tests), including all 363 existing
+legacy-parameter-decorator configurations, all 80 affected AMD/System products,
+map/no-map executable/declaration byte checks, 480 source-grant negatives,
+constructor/static endpoints, System legacy endpoints and cache invalidation.
+Focused Clippy passes and the compiler/production-source freeze remains intact.
+The sixteen v23 ES5 ESM export-prefix regressions are repaired. The three earlier
+binding/opaque/delegated-generator failures also have successful named Rust
+reruns against their unchanged v23 compiler; their original failed logs remain.
+
+The interop worktree has collected all 363 configurations twice with complete
+diagnostics, inputs, artifacts, raw declarations and decoded declaration maps.
+Its independent source/import model parses all 1,452 Native and 1,452 BlueTSC
+module maps. Full private helper algorithms or exact imported/ambient provider
+bindings are checked for the same 2,904 module views, including coherent helper
+source-grant and algorithm mutations. This is structural/helper evidence;
+complete module source-role/reference projection, re-export/live-cycle behavior
+and the final immutable cohort remain pending. It does not close the interop
+family or restore historical claims. Metadata and accessor worktrees additionally
+identified missing outer construction/callable endpoints and are strengthening
+their complete contracts before delivery. **G-E5 remains unchecked; no commit
+or push.**
+
+The four worktrees' current bounded scopes and required deliveries are recorded
+in TODO: metadata172, accessor67, private-accessor291 and interop363. Each lane
+delivers a minimal owned patch, source/compiler hashes, exact commands/results
+and unresolved failures; Root alone assembles shared emitter hunks and runs the
+common immutable acceptance. Existing live validation processes continue.
+
+Root additionally integrated six import/helper/reference proof and regression
+tool files. Against the already collected immutable interop compiler
+`e300036e75e61209c4ab55500acbaf17bc8add5ffaf5f29e3ac999e42a3fea50`,
+all 363 configurations / 2,904 Native and BlueTSC module views pass semantic
+expression pairing: 5,808 expression roots / 15,972 AST pairs, including 3,630
+import, 1,452 parameter and 1,452 local-binding references. Tests reject changed
+import namespaces/members, altered unbound-call transport, parameter-shadowing
+errors, wrong System live-binding publication names, copied ASTs and forged
+capabilities. These semantic pairs do not approve source-map roles or generated
+gaps. Whole module/re-export contracts and execution remain pending.
+
+The common tool command with both pinned oracle paths passes **97/97**:
+`FORCE_COLOR=0 bash /private/tmp/ge5-run-focused.sh node --test development/browser_core/phase-18-bluets/tools/*.test.cjs`.
+Log: `/private/tmp/bluets-ge5-tools-interop-references-pinned.log`.
+Delivery hashes and the scoped semantic report are in
+`/private/tmp/ge5-interop-reference-delivery/manifest.json` and
+`reference-inventory.json`. The first all-tool invocation omitted the Acorn
+environment variable and failed to resolve that executable; its log remains
+`/private/tmp/bluets-ge5-tools-with-interop-references.log`. No compiler source
+changed: all 482 v24 production hashes and its immutable compiler hash still
+match. Status/accounting and whitespace checks pass; no family claim or commit
+is added.
+
+### G-E5 metadata integration and interop endpoint repair — 2026-11-03
+
+The metadata172 packet is FINAL-READY in its own frozen compiler
+`b4f8a14fde733b83c12e758a0369e866e0138d33ecaf13e32a2dc86061adc6dc`:
+344 complete module contracts, 3,892 exact chain endpoints, 61,084 effective
+negatives, 688 syntax checks and 344 Native/Blue executions, plus public,
+adjacent, unit, formatting and Clippy gates. Its 39-path integration projection
+was checked against every before/after hash and applied without replacing the
+newer CommonJS ModuleKind API. Packet manifest:
+`/private/tmp/ge5-metadata-classes-complete-delivery/manifest.json`
+(`d1f87ef0e85a2b93b711b3a1eface088da725c8bae29d4eb87ecb2381fdf88b8`).
+
+Main candidate v25 is
+`ebfd9780e7d3edac223c652469bd6e47c971737f0e592d893ecbdf4e1931ad96`,
+with provenance 25 / state epoch 50. Its first shared process is terminal 101:
+class-expression140 passes, but complete construction-chain checking exposes
+203 failing maps in the class661/712-map cohort. Retained constructor and method
+endpoints are missing; this strengthens verification of already withdrawn
+claims rather than restoring them. The class agent is auditing every chain
+point from the saved v25 observations before repairing typed producer origins.
+Report: `/private/tmp/bluets-ge5-v25-metadata-reports/class-super.json`;
+observations: `/private/tmp/bluets-ge5-v25-metadata-observations/class-super.json`.
+The untouched v25 compiler continues the remaining metadata/legacy gates;
+the failed original logs remain. No common acceptance is claimed yet.
+
+Root's independent interop audit of compiler `e300036e...` finds 406 exact
+imported-callee endpoint failures in 203 configurations. A public CLI test
+reproduces the wrong original-name-start coordinate. The fix carries the
+original token end before the generated unbound-call closing parenthesis,
+preserving JavaScript text. Immutable compiler
+`b539302fb175baa2a85d3f369d62bad89512039c441b606e517375e5cb3503be`
+passes all 363 configurations / 1,452 maps / 7,986 expression endpoints and
+12,342 effective endpoint controls, plus all 80 existing AMD/System boundary
+products and focused Clippy. The unchanged-artifact entry is exercised before
+each map's negative controls; every control uses fresh Native/actual streams.
+Report: `/private/tmp/bluets-ge5-interop-callee-complete-reports/interop-expression-maps.json`.
+Exact accepted expression-only source is preserved in
+`/private/tmp/ge5-interop-callee-expression-accepted-source/manifest.json`.
+
+Declaration-wide replay additionally finds 120 ESM/Node-ESM default-function
+header failures. The public CLI reproduces the export/default gap and function
+keyword phase; typed original-function anchors repair them. Immutable compiler
+`808947589806619122438f4554ba52852a2958f6ab6e46ffdde2b5be7c22ba80`
+passes the fresh declaration/expression gate for all 363 configurations / 1,452
+maps / 15,972 logical endpoints and 22,506 effective controls, both public CLI
+regressions, all 80 AMD/System boundary products, focused Clippy and rustfmt.
+The two-file producer patch and eight new test/tool files are reviewable in
+`/private/tmp/ge5-interop-declaration-delivery/manifest.json`; its producer patch
+`a2f61e418c831bb33b207c80f445cb2e74105b9c1f8c81aae2eda9b459562b85`
+passes Main's apply check and has not yet been applied during v25 validation.
+The common metadata/import/helper/reference tool run also passes 113/113:
+`/private/tmp/bluets-ge5-v25-tools-with-metadata.log`. The interop family still needs
+complete module scaffolds, ordered gaps, star exports, cycles and execution;
+these expression/declaration checks do not close it. Private-accessor291 retains
+its earlier 24 System-gap failures until its wrapper-aware candidate finishes;
+accessor67 is replaying against the complete v25 parent instead of selecting
+partial parent fixes. No unfinished G-E5 commit or push is made.
+
+The continued v25 shared run is now terminal zero: metadata172 passes 344
+complete maps and all 61,084 effective controls; legacy363, the remaining
+selected public regressions and focused Clippy pass. The earlier class661
+failure remains visible and is not relabelled as success. Its independent full
+audit finds 724 duplicated endpoint failures at 362 distinct physical points
+among 9,734 constructor/method/accessor chain checks, affecting the same 203
+maps. The class agent is repairing retained callable endings, including cases
+where trailing fields move into the constructor. Accessor67's stronger chain
+audit independently finds twelve retained ESM class-completion gaps, also still
+under repair. Neither family is accepted on incomplete endpoint evidence.
+
+Main then applied the exact two interop producer hunks and eight public test/tool
+files, retaining all metadata hooks. Immutable v26 compiler
+`cc4dd6955d9ae4c124caacf8d50f499727d80fcae4acb95ae87ce42bde1ffd65`
+uses provenance 26 / state epoch 53. Its fresh public run passes interop363 /
+1,452 declaration/expression maps / 15,972 logical endpoints / 22,506 effective
+controls, AMD/System80 with map/no-map byte checks, both public regression cases,
+cache invalidation and focused Clippy. All 123 current tool tests and workspace
+rustfmt pass. Compiler/production freeze:
+`/private/tmp/ge5-v26-production-freeze.json`; logs/reports:
+`/private/tmp/bluets-ge5-v26-interop-shared-*`; tool log:
+`/private/tmp/bluets-ge5-v26-tools.log`. This accepts the integrated declaration/
+expression scope, while complete interop module/gap/re-export/cycle execution and
+the final G-E5 cohort remain pending. No checklist item is checked or committed.
+
+### G-E5 v27 closure and v28 combined replay — 2026-11-03
+
+Common v27 compiler
+`39563c8c768008c7437f616381d17b25b1a0597c698b46845f78080842bc6b34`
+finishes its complete selected run with no failures: class661/712 maps,
+private291, class-expression140, interop expression363, retained-callable960
+public products, cache invalidation and focused Clippy. The earlier 203 class
+map failures are repaired by exact retained callable completion carriers, including
+members followed by fields that the same pass actually erases. Private's full
+291-case contract and live/execution controls also pass on this common compiler.
+Logs/reports: `/private/tmp/bluets-ge5-v27-class-private-*`.
+
+The literal-accessor67 and System legacy phase packets were checked against all
+before hashes and integrated as minimal hunks. The former passes 67 complete
+maps / 747 chain endpoints / 52,994 effective controls / 134 executions on its
+immutable `eab97facfb2c4c6388aef331f30d2fecbedce05104b4d579b7c6809c7809af4d`
+compiler, with class-expression140 and legacy363 adjacent gates. Its previously
+observed twelve ESM class-completion gaps are fixed. The System supplement passes
+320 legal products, 3,216 construction/callable endpoints, 1,712 binding/invocation
+UTF-16 units, 5,680 map controls, 320 valid-JavaScript controls, 640 positive
+Native/Blue executions and 640 map/no-map builds on
+`7cc6478d04ee4674cfd4fb2c7086151e98cb0a087914145a93a239acbf7c44d2`.
+This repairs the original 32 configurations / 88 phase-role failures without
+adding a frozen family or changing Native EOF authorities.
+Packets: `/private/tmp/ge5-literal-accessors-complete-delivery/manifest.json`
+(`7c9398b6fceab6f2fb4fca825a6375865cd1572b511e9a0f657f87606921067c`)
+and `/private/tmp/ge5-system-legacy-phase-delivery/manifest.json`
+(`a9abea65b1c5ff44cc225d16cd939fd9012de76f9834318f94e81cd4ccb2ce75`).
+
+Root completes the existing interop-exportstar-cycle363 family on immutable
+`54928f654de93f668258acd7d56a5ed5a9b146d0fbadac02fbf17c33a35ae67a`:
+all 1,452 complete module maps, 49,757 effective full-contract controls, 2,904
+selected-edition Acorn programs and 806 real graph executions pass. The latter
+checks original result 14, source import identities, default/namespace helpers,
+star export membership and three subsequent updates through the left/right
+cycle, including both UMD loader branches. Negatives reconstruct both streams,
+first pass unchanged artifacts through that exact entry, challenge complete
+AST endpoints/source interiors/helper and generated regions/map metadata, and
+reject hidden zero-width grants. The public Rust full363 entry passes; its
+scoped report is `/private/tmp/ge5-interop-module-final-public-reports/interop-complete-module-acceptance.json`.
+Protected comment ownership also matches pinned Native in 28 supplemental
+AMD/System map/no-map products (attached removal, detached/trailing preservation).
+The initial supplemental setup used a non-resolved MapLoader provider URI; that
+setup failure is retained and corrected, not counted as a producer defect.
+The complete packet is `/private/tmp/ge5-interop-complete-delivery/manifest.json`.
+
+The interop fixes preserve Native's ESM star-header phase and remove only attached
+comments on imports actually replaced by AMD parameters/System setters; System
+import gaps stay unmapped. Its comment inventory projection is justified by the
+original import AST plus exact Native/actual absence and no Native role inside
+that import. Original source/map metadata bytes stay unchanged. Detached and
+prior-node comments remain independently accounted. Main projection explicitly
+retains all three newer private-name mapping hooks, with no whole-file overwrite.
+
+Combined v28 compiler
+`855cb2b8502cee984d0f6dcc201c1fb7d99cf610f274690237ecc14ac7513b17`
+uses provenance 28 / private state 56. Its affected common replay is running;
+all 138 current Node tool tests and workspace rustfmt pass. Freeze:
+`/private/tmp/ge5-v28-production-freeze.json`; runner:
+`/private/tmp/ge5-v28-accessor-system-interop.py`; logs/reports:
+`/private/tmp/bluets-ge5-v28-accessor-system-interop-*`.
+The immutable 8,407-product cohort and remaining family contracts still need
+acceptance; historical v20 measurement bytes are retained. G-E5 remains unchecked
+and no incomplete checklist item is committed or pushed.
+
+
+### G-E5 v28 shared acceptance and alias contracts — 2026-11-03
+
+The v28 shared runner `/private/tmp/ge5-v28-accessor-system-interop.py` exits 0
+with compiler `855cb2b8502cee984d0f6dcc201c1fb7d99cf610f274690237ecc14ac7513b17`.
+All 487 production files still match `/private/tmp/ge5-v28-production-freeze.json`.
+The eight affected public test targets, including their ignored complete-family
+checks, pass; focused Clippy also passes. Exact logs retain the original runs:
+`/private/tmp/bluets-ge5-v28-accessor-system-interop-{accessor-system-interop,clippy}.log`.
+
+The common compiler proves interop363/1,452 maps/49,757 controls/806 executions,
+literal-accessor67/52,994 controls/134 executions, legacy363/10,301 controls/986
+executions, System320/3,216 chain endpoints/5,680 map controls/320 code controls/640
+executions, and retained-callable960/2,880 queried endpoints and controls. Public
+accessor-pair/map-no-map and cache regressions pass. These results close this
+affected integration batch; the complete G-E5 cohort and final gates remain open.
+The three complete module reports have SHA-256 values:
+
+- Interop: `8f3c0204e011579a5bdb3eea527f9a5729914c1208b28bb6c32372af60a5c14f`.
+- Literal accessors: `4dcaefdf00cc4d416ed70a916ca88b594a4545f5670345ebc30263ba77fa3c63`.
+- Legacy parameter decorators: `affa1a7f07e0db6750dda2100e468781c074087b17461fba8f3cb5c427574992`.
+
+Imported-class-type-alias41 adds six tools/tests files and changes no producer.
+Its sealed patch `d55bc99e6c959faf9147ea66ca69bbbd1bf766ec1954ff77090dc21d44e20b80`
+passes all Main before/after hashes and all packet artifacts. The original
+producer already emitted correct Object metadata and erased the runtime import;
+the missing piece was the independent typed provider-TypeAlias-to-Class proof.
+Its new Main public acceptance exits 0 on v28: 41 two-build configurations,
+82 complete maps, 164 syntax programs, 82 Native/Blue executions and 14,001
+fresh coherent controls. Logs and observations are retained under
+`/private/tmp/ge5-main28-alias41-*`. Local-class-type-alias43 is subsequently
+integrated from patch `a70a3fbdc257f145bcb69b479c7ef1e14179dc9a2aa0c38769630d11b9378e97`;
+its current Main acceptance remains running. The expanded tools pass 149/149 tests
+in `/private/tmp/ge5-main28-alias-tools.log`. Neither alias delivery changes the
+production fingerprint or private-state epoch.
+
+Root also advances the existing async-arrow/finally363 family from a complete
+v28 parent in `/private/tmp/blueice-ge5-interop-maps`. The read-only v28 audit
+finds 147 missing original function-name endings among 19,723 exact body,
+callable, formal and module endpoints; all 363 earlier positive module/runtime
+products remain recorded as positive-only evidence. Two new control regressions
+first fail, then pass after the checker is required to validate fresh unchanged
+Native/actual streams before counting a rejected candidate. Candidate
+`18dc6cecbf8b704901fb50d8bb9ae5c9e112929af8f92c913b059c697eed4391` repairs every
+named-callable ending in the 363-product public endpoint test. Complete fresh
+controls are running, and a new 60-product public map/no-map test exposes both
+name-carrier and pre-existing arrow-carrier whitespace differences. These
+failures stay open; the candidate is not declared complete or integrated.
+No G-E5 checklist item is checked, and no commit/push is made.
+
+
+### G-E5 async363 closure and seven metadata integrations — 2026-11-03
+
+Root's final async-arrow/finally delivery is
+`/private/tmp/ge5-async-arrow-finally-complete-delivery/manifest.json`, SHA-256
+`135d00b383e8bc0bffca9749208cdfe70baf4ff9a3b9b9d12eaf714e6b5d080c`.
+The immutable compiler is `a28fcd047e7c26ba5c9fc30d61dc663baf5e9850518c00252af71daade32a5fa`.
+All 363 configurations use two public CLI builds with complete diagnostics,
+input/artifact inventory, raw declarations and decoded declaration maps. Complete
+module/callable/body roles pass 19,723 logical endpoints (13,566 physical endpoint
+positions), 43,775 effective controls using fresh unchanged baseline checks,
+726 selected-edition syntax programs and 12,090 Native/Blue executions.
+The 147 missing original async-function name endings are repaired with a typed
+original declaration identity and a bounded whitespace carrier. Generated names
+and arity stay unmapped. Public map/no-map equality passes all 60 profiles/120
+compiles. First and second candidate binaries, sources and failed logs remain
+sealed; the second candidate's seven async-generator name regressions are caught
+by a new exact endpoint audit/public test. The final Kind::Async-only rendering
+restores the existing async-generator phase; six direct regressions and all 27
+frozen generator products pass with 1,520 controls and 1,026 executions. The
+stronger generator checker also uses fresh Native/actual streams and checks both
+original function-name endings. Four fresh-baseline unit tests, 142 current Root
+tool tests, focused Clippy and formatting pass.
+
+Producer patch `aee1d2ccb6fc79175ef18c4f88ad60fd6eb3275cba0d730bdd666915b44d194b`
+changes only `targets/async_functions.rs` and `targets/es5/suspension.rs`.
+Tools/tests patch `b02743ec406aa0a7e61a29cdfe9fb7750dd056ae5b82bca30f44c1cfc699011e`
+contains nine files. Every Main before/after hash and `git apply --check` passes;
+both patches are now applied. Main provenance is 29 and private-state epoch 57;
+all five affected cache tests expect the new epoch, including rejection of
+previous accepted epoch56. Main's initial public/cache check is running. The
+complete accepted v28 production is preserved in
+`/private/tmp/ge5-main-v28-accepted-source/`; current Main must not be copied as
+that old parent. Full shared v29 acceptance awaits the reviewed standard/auto/enum
+batches, and the immutable full G-E5 cohort remains pending.
+
+Seven metadata deliveries are separately accepted on the identical v28 compiler:
+class-alias41, local-alias43, interface41, primitive41, nullable41, clause-level
+import-type43 and specifier-level inline-type43. Together their recorded scopes
+are 293 configurations/586 maps, with unchanged raw declaration and map inventories.
+These are oracle capability additions for already correct producer output, not
+producer defect fixes. The two type-only scopes each prove Function metadata and
+no runtime acquisition, rather than borrowing ordinary imported-class identity.
+Their frozen inline source is `import { type Model }`, not an ImportTypeNode query.
+Current combined metadata tools pass 174 tests. Later additive graph revisions
+still require the final shared-cohort replay; the dated earlier acceptance logs
+remain tied to their actual tool/compiler states. No checklist item is checked
+and no commit or push is made.
+
+Main's initial v29 compiler is now frozen as
+`14ea9911793565fed61f36246ec554a0eb814e5a474f8c198985ab15b1b334bf`
+with 487 production files in `/private/tmp/ge5-main29-async-initial-production-freeze.json`.
+The two async public tests (60 map/no-map products and six generator boundary
+profiles), four ordinary cache tests and the separately invoked pinned cache
+observation all pass. The original ignored cache observation was explicitly run
+with `--ignored`; it is not counted as passed merely because the ordinary run
+skipped it. All current 178 Main tool tests pass. This is initial shared evidence,
+not the full v29/G-E5 acceptance. Root has also inventoried the next six existing
+static-super families (282 frozen configurations) without adding a TODO item.
+
+
+### G-E5 provider enum audit correction and pending v30 — 2026-11-03
+
+Independent read-only replay of Root's saved original metadata172 and seven
+later metadata scopes293 confirms the agent's finding: 465 provider maps,
+29,459 exact generated AST endpoints, zero reader errors, 212 affected
+configurations/maps and 424 failed points. All are Numeric/Text enum exported
+keyword endings (Native source column6, old BlueTSC column0). Full evidence is
+`GE5_METADATA_ENUM_ENDPOINT_AUDIT.json` (SHA-256
+`0755a91a0c1d2696bcf69198b726bc04f3f17f1e79c38a77176a3e895b420453`);
+`GE5_METADATA_ENUM_ENDPOINT_AUDIT.md` lists every affected source scope.
+Withdraw eleven complete provider/full-family claims until the stronger guard
+and existing complete gates pass on one repaired integrated compiler. Keep old
+reports as evidence of their actual consumer/artifact/diagnostic/raw-DTS/runtime
+scope. This is an existing verifier omission and a BlueTSC producer defect;
+the Native 572-defect ledger, frozen cases/references and old observations are
+unchanged. Earlier dated success statements in this plan are superseded for
+full-provider coverage by this correction.
+
+The reviewed numeric43 packet manifest is
+`3ee2a6d57c8395f6060d17ce03577c045fb294327d47989acf4089fddec3d87c`,
+owned patch `8b31009b8643ec4bdaa751664a0cf5ecd86a42b23be2bfcd17e22655e65f4b91`.
+Its single producer file `emitter/enums.rs` adds the exact original export-token
+end on an existing space and fixes marker-dependent enum indentation. Marker
+order and deliberate endpoint carriers remain intact. The separate string43
+packet manifest is `9fec8137fe7910e58d8fcfb5795736e4050381e2e0e15ceae4d999788da308cc`,
+patch `8a5c6b9dca660994abd22b6c428576283a58d3aaedf351bf55dbcde45646fafa`;
+it adds no producer changes. Both packets pass every sealed artifact hash,
+Main before/after hash and apply check; they are applied to Main while preserving
+its async changes. Pending shared provenance30/private-state58 rejects previously
+accepted state57. Existing five cache controls are updated accordingly.
+
+Standalone enum compiler `7261a3464647e92643b6d33e0a108bc62df59f92d41cc88529608e9e46d37eca`
+passes each complete43 cohort: 86 maps, two builds, full diagnostics/artifacts/
+raw declarations/decoded declaration maps, 3,694 class+enum endpoints, 19,841
+fresh effective controls, 172 syntax programs and 172 actual executions (main
+and provider). The enum boundary public matrix passes 12 map plus 12 no-map
+products, 756 endpoints, 1,104 controls and 24 executions; previous enum/namespace
+and signature gates also pass in the agent's retained logs. Native's observable
+acquisition policy is explicitly preserved: metadata-on39 retains the provider,
+metadata-off4 elides it, even though metadata operands are builtin Number/String.
+A prior inference equating builtin metadata with import elision was incorrect;
+it was not a producer defect and is not used as acceptance evidence.
+The eleven withdrawn provider claims still require integrated replay. No G-E5
+checkbox, commit or push is made.
+
+
+### G-E5 standard363 integration and literal-method runtime repair — 2026-11-03
+
+The final standard-decorator packet is reviewed and applied. Manifest SHA-256
+`82fb00b35630cafa643d750363ca0efc76b36847d08f4f787fbcfb9f9a3965c5`
+binds 17 owned files and four separately reviewed patches. Standalone compiler
+`4ea5a4292211328f247c7847e96e319f634059dc6a23d77da1bb948a75218b9d`
+passes all 363 configurations, 141,798 effective controls and 13,702 executions.
+Its complete report SHA-256 is
+`80b8409bdea3dcc734765b106c56642aa850afca7d15c5d11988a86b62960488`.
+The production changes repair method-only ES5 construction completion, singleton
+accessor descriptors and System/ESM publication boundaries. Reviewed Main source
+advances to provenance31/private-state59. Its immutable compiler is
+`4de318d9807938ec63799f2729ac77abcd06c65ef9ee903a1835129c2c432d6b`,
+bound to 487 production files by
+`/private/tmp/ge5-main31-standard-enum-production-freeze.json`. Initial public
+and cache tests, the standard public matrix and 188 Node tool tests pass. The
+metadata551 and standard363 complete shared gates are still running; partial
+results do not restore withdrawn provider or full-family claims.
+
+Root's next existing literal-method67 lane independently proves an ES5 runtime
+defect: with useDefineForClassFields=false Native emits assignments with
+enumerable methods and anonymous function names, while BlueTSC emitted
+non-enumerable descriptors with function name "value". The new public test
+`ge5_es5_method_definitions` fails on the parent and passes on a worktree-only
+conditional assignment repair: eight map/no-map/coordinate products, comparing
+all descriptor flags, function names, property enumeration and return values.
+Define=true descriptors and accessor emission keep their own paths. Complete
+literal-method mapping, counterfactual and adjacent acceptance remain pending;
+the repair is not applied to Main while its frozen shared gate is live.
+The three agents continue auto-accessor51, re-exported metadata graphs43+43
+and static-super282. No new TODO identifier, G-E5 check, commit or push is made.
+
+
+Main31 metadata acceptance is now complete for the 551-configuration selection:
+1,102 consumer/provider maps, two CLI builds per configuration, 248,229 fresh
+effective controls, 2,204 selected-edition syntax programs and 1,274 actual
+executions. Independent read-only replay verifies all 34,901 provider enum AST
+endpoints across 551 provider maps with zero reader errors or failures. Each
+of the original 424 failures is matched by original index, map, enum, role and
+Native generated end; all now retain exactly the original Native owner. The
+compiler-bound receipt is `GE5_METADATA_INTEGRATION_MEASUREMENT.json`, SHA-256
+`5de649aac20d4f3c96c2552c3f3cdb6dae4ca5d2e7be1f5e299a81ba4be102ca`.
+Its independent full replay hash is
+`03a791f1849811fefb072430f7cd0a82e03da4fef7198cc8fec22a45c4a0e1c2`.
+This restores the withdrawn eleven provider scopes for this integrated compiler
+and validates numeric43/string43; it does not change historical report bytes,
+the Native defect ledger or establish the full 137-family G-E5 result. The
+standard363 two-shard shared gate is still live and production remains frozen.
+
+
+Root literal-method candidate4 is immutable as
+`5c010e8cc675c4eb7705dab8e60b4d0c44ef4c40a32235f73a102bfec52f74c9`
+(`/private/tmp/ge5-literal-methods-candidate4-freeze.json`, all 487 production
+files unchanged). All 67 configurations pass two CLI builds, full artifact/raw
+declaration checks and complete positive module roles. Its class661/712-map
+adjacent complete contract and controls pass; public class eight tests plus
+the eight-product method descriptor/name/runtime/mapping matrix also pass.
+The complete67 fresh-negative/runtime gate is running; this is not yet a
+complete-family delivery and nothing from this repair is applied to Main.
+
+Five ordinary class-downlevel failures reproduce on unchanged Main31 and the
+initial Root candidate. Four assert trivia-dependent substrings; token-level
+checks now preserve exact token kind, spelling and order while permitting
+map endpoint spaces. The fifth required every emitted line to acquire source.
+Independent pinned TypeScript replay of that exact source finds 1/2/9/21
+nonempty unmapped generated lines across its four target/define products
+(`/private/tmp/ge5-class-downlevel-native-line-audit.json`). The corrected
+ordinary test constrains every actual source claim to real source lines and
+requires retained original class/method line origins, without inventing source
+for generated scopes/helpers. All 21 class-downlevel tests and the public
+method regression now pass. This corrects an invalid ordinary invariant; it
+does not replace the full Native module/map contracts required by G-E5.
+All 199 current Root Node tool tests also pass with both pinned oracle paths.
+
+
+### G-E5 pending reviewed deliveries and isolated callable41 scope — 2026-11-03
+
+Re-exported metadata43 is sealed with 129 maps, 4,550 complete endpoints,
+22,500 fresh controls, 258 syntax programs and 258 actual consumer/provider/
+barrel executions on compiler
+`36361f7a5528fe8a8fc8429fbd30d249cc6b1046632e3d33e79e01ab7c993953`.
+Root verifies all 20 owned payloads and 70 evidence hashes. Two parent files
+(CommonJS and javascript_maps) differ from current Main, so an isolated reviewed
+overlay preserves the current System star/default/private/import hooks. Its
+20-file patch SHA-256 is
+`6020392c47aaaf6f156b4d92dcb8d604ebee23b4dfdce1a3fbf208d335cac1a3`;
+Main read-only apply check passes. The overlay is not applied while Main31
+standard363 remains live. The agent continues namespace-reexport43 and then
+the independently proven local string-named provider export syntax defect.
+The separate ModuleLoader alias-ID panic remains exact G-C3 evidence.
+
+Auto-accessor51 now passes all 40,187 effective coherent controls and 102
+executions, two builds, raw declarations/maps and 203 artifacts on immutable
+`10a0576bd56a9f8380e587b149b8327a356347f71bc78d8f38379a8f17200960`.
+Its original final manifest contains one transcribed parent compiler hash;
+Root caught the mismatch against the actual parent freeze. The original packet
+is retained unchanged. Corrected manifest SHA-256
+`36c2a7a1b0ef4f96058266055ef632604eee647849107b5079ad271e8cd2e448`
+and proof `613cd2f6e3b037c588f5d8521375c25c198751b08634483371a22000d8674bea`
+name the actual v28 compiler and unchanged payload directory. Root independently
+compares all 487 parent source hashes to the authoritative v28 freeze and
+verifies all 32 owned payloads, two patches, 48 evidence hashes, final CLI and
+792-file source manifest. Both patches pass read-only apply checks on Main.
+No source/test/artifact change or test rerun is attributed to this provenance
+correction. This delivery is not yet integrated with Main31 or Root methods67.
+The agent continues the existing replacement-order67 family.
+
+Root also locates the existing imported-callable-alias41 scope. In an isolated
+tool overlay, two candidate4 CLI builds preserve all artifacts/raw declarations/
+DTS maps. All 41 provider modules and 82 runtime executions pass; the 41 consumer
+comparisons fail solely because the old graph capability admits class/string/
+nullable aliases but not original FunctionTypeNode aliases. This is a verifier
+capability gap, not an observed producer defect. An exact original exported
+FunctionTypeNode now authorizes builtin Function and no runtime acquisition;
+51 existing/new capability unit tests pass. The complete82-map/fresh-control
+gate is running in the overlay. Root's active literal-method gate includes
+metadata graph in its frozen dependencies, so the Root/Main graph is not
+modified while it runs. No checklist item, commit or push is made.
+
+
+Root literal-method67 is now FINAL-READY. All 67 complete modules, 48,533
+fresh effective coherent controls and 134 actual executions pass on the
+previously stated candidate4 compiler. Full report SHA-256 is
+`a3d13df99e4e1e9cd7804cd8e41a27ffdb4467ea35bcf61aa54ea5daa2f9b7c8`;
+42 verifier dependencies are hash-frozen and unchanged. The 15-file delivery
+manifest is `6231314aa973fd8397aede5fe8e6f75531b6c387c3fbb8ebf0e1b49b1eaa4676`,
+owned patch `acb557d439cd5408bb345143a1badcf6e264f2a66fc64a7e0a94e06287332736`.
+The complete 487-file production snapshot is retained physically in
+`/private/tmp/ge5-literal-methods-candidate4-production-source`. No source map
+authority, Native defect ledger or prior fixture is changed.
+
+Imported-callable-alias41 likewise passes the complete 82-map gate, 18,252
+effective controls, 164 syntax programs and 82 actual executions on that
+same compiler. Standalone packet manifest
+`1434ae2ab3d4de73332721746454ac41deec0eae1f3b35b552832baa280fd8bf`
+binds its five-file oracle/test delta and original two-build observations.
+The new Rust integration entry still requires its normal build check after
+shared graph integration. It introduces no producer patch.
+
+Namespace re-export43 is also FINAL-READY on the named re-export compiler:
+129 maps, 4,550 complete endpoints, 22,518 effective controls, 258 syntax
+programs and 258 executions. Its four-file oracle/test packet manifest is
+`5ef9caaae507f25b16337a77799a196b4b23dd33c60e51058241b4e27844058b`;
+patch `70c55c6c6ee2534fe4e9af9a687829e10d92efdf4c6cea718dcdba3db2baa918`.
+Root verifies all payload/evidence hashes and composes named/namespace/callable
+graph changes with 62 combined capability tests passing. An isolated 75-file
+Main32 overlay combines these deliveries, auto51, methods67 and cache epoch
+32/private-state60. Its patch SHA-256 is
+`42a12b3228d52cee4dd5ade0b0a13b493d44fea33650ef0a0136a8c30eb1bbbd`,
+with Main read-only apply check passing. Main31 standard replay is still live;
+this overlay has not yet been applied and has no combined compiler acceptance.
+
+
+### G-E5 Main31 complete shared gates and Main32 integration — 2026-11-03
+
+Main31's two standard-decorator shards both terminate successfully. Root
+verifies the exact non-overlapping 182/181 partition, all 363 frozen indices,
+matching compiler/tool/observation hashes, two builds, complete module roles,
+effective controls and actual runtime records. The aggregate proves 141,798
+controls and 13,702 executions, with zero failures. Aggregate SHA-256 is
+`bd8da49a52e81921787f5102eb284a871947fc24e5248a1dee41b6dbbec29fb3`.
+The runner also confirms metadata551 passed and every frozen production source
+remained unchanged through both shards. Main31 accepted evidence remains tied
+to its original compiler and tool closure.
+
+After that terminal result, all 75 exact Main parent hashes match the reviewed
+integration overlay, and existing bytes are backed up in
+`/private/tmp/ge5-main32-integration-before`. The patch is now applied; every
+after hash matches. This integrates auto51, named43, namespace43, callable41 and
+methods67, with provenance32/private-state60 and old cache epochs rejected up
+through59. Prior Main System star/default/private/import hooks are preserved.
+The new combined build/public/cache/Clippy/format runner is
+`/private/tmp/ge5-main32-initial.py`; all current Node capability tests run on
+the integrated tools as a separate check. New compiler acceptance is pending.
+All changed production modules are below 1,500 lines, and frozen case/reference
+bytes remain exact. G-E5 is still unchecked; no commit or push is made.
+
+
+### G-E5 resumed shared results and verifier repairs — 2026-11-05
+
+Revalidated actual Main32 terminal result and all 494 production hashes.
+Metadata678, methods67, auto51 and class661 pass. Metadata covers 1,442 maps,
+311,604 effective controls, 2,884 syntax programs and 1,872 executions, including
+all real re-export provider/barrel executions. The original full shared runner
+exits nonzero because fourteen class-expression maps encounter an old
+descriptor-only assertion; all other selected checks pass. This failure is
+retained. `GE5_MAIN32_SHARED_MEASUREMENT.json` binds the individual reports.
+
+The class-expression comparer now supports the exact Native assignment mode,
+validates the original class prototype receiver and key, compares the entire
+statement and all key/reference/function/body/definition endings, and continues
+to require matching descriptor modes. Four frozen Native component regressions
+pass (old assignment mode fails; wrong receiver/key reject). Full140 replay uses
+the already collected two-CLI Main32 observations, with fresh complete contract
+controls and runtime; the producer is unchanged.
+
+The isolated double-decorated-accessor35 gate's first run has 15 passes and
+20 setup failures: it incorrectly assumed every target has at least ten
+distinct physical ends. An original-accessor AST inventory now enumerates both
+callables, parameters, body nodes and construction ends directly, with three
+regressions covering missing/extra accessors and changed leaves. The stronger
+35-product gate is running against its preserved two-build Main32 observations;
+no source-role requirement or frozen product is removed. G-E5 remains open.
+
+
+### G-E5 expression140 closure and local export integration — 2026-11-05
+
+The exact ES5 class-expression assignment comparer passes all 140 maps,
+5,034 fresh effective controls, 280 syntax programs and 280 actual executions
+on unchanged Main32 CLI. Report SHA-256:
+`59cbcd239194cc03d31b81aff4409401d5e16feebb95d5fc95f792ff75d098bf`.
+The previous fourteen verifier errors are repaired; all stronger Native method
+mode, receiver, key, full statement and logical ending checks remain enforced.
+Four focused regressions and all 219 Node tool tests pass. Separate complete
+class661 checks confirm 1,424 syntax programs and 1,402 actual executions; the
+shared receipt now binds those reports. Original failed reports stay intact.
+
+The local string export packet is independently checked against all 95 sealed
+file hashes and tar SHA-256
+`07640be8be02b9f54790180ac00f9728260098c0c6beaa9679a7a86d95eb83d2`.
+Its patch SHA-256 is
+`4c491097e63cba9408d31f27039575856762eecabc7286f2bb8a01608e759a65`.
+After the old shared processes are terminal, Root preserves every one of the
+494 Main32 production files physically and backs up the changed parents. The
+15-file minimal patch is applied; all Main-specific resulting hashes match
+`integration-applied-source-hashes.json`. No worktree-wide file replacement
+is used. Changes fix original AST local export key encoding, ESM export
+punctuation/name boundaries, and string-named declaration-map binding ends,
+plus exact surviving source-comment endings. The audit explicitly shows no
+producer failure in its older592 observations: 383 surviving mapped ends and
+167 typed-erased retained U ends all match, with full tool/OBS bindings.
+
+Main advances to provenance33/private-state61. The combined build/public120
+three-module regression, cache, Clippy and format runner is
+`/private/tmp/ge5-main33-local-export.py`; current Node tools run separately.
+No new checklist identifier, G-E5 completion, commit or push is made.
+
+
+Main33 initial integration acceptance is now terminal and green: immutable
+compiler `598f58c86b642a4e164b0062f7d8869b48fcb36b60280a3b90b29b5b7c282c27`,
+495 frozen production files, 56 public tests, five cache tests including the
+pinned oracle, all 222 Node tool tests, focused Clippy and workspace format.
+The actual Main build completes the local-export120 matrix: 180 complete JS
+maps and declaration maps, raw declarations, map/noMap parity, 22,662 effective
+fresh controls and 240 real three-module executions, with zero failures.
+This is an integrated result, separately bound from the earlier worktree CLI.
+`GE5_CURRENT_INTEGRATION_MEASUREMENT.json` records exact compiler/source/log
+hashes and retains fullCohortAccepted=false. The unfiltered BlueTS ordinary
+crate suite is now running to expose wider regressions before final workspace
+acceptance; new producer changes remain isolated in their agent worktrees.
+
+
+### G-E5 full-family inventory and double-accessor35 closure — 2026-11-05
+
+The read-only inventory is saved as `GE5_FAMILY_EVIDENCE_INVENTORY.json`,
+SHA-256 `11149d0f43dbb873d61374f998661d6efa9e49bd6702b07ec174bcb2421c52eb`.
+It enumerates every frozen form and 8,407 configurations / 10,193 JS maps /
+10,397 declaration maps. Its compiler-separated reports identify ten missing
+complete selectors: safe-home4/92 and static-super6/282. Source flags and old
+v20 reports are not treated as current whole-family proof. Static-owned5's
+282/564 execution success uses the established adapter for 24 preserved cases;
+the old direct-Node syntax errors remain runner setup history. Safe-home92
+implementation is delegated to the completed string-export lane.
+
+The new original-accessor endpoint inventory completes double-accessor35 on
+unchanged Main32: 35 whole modules, 36,492 coherent fresh negatives and 70
+executions, zero failures. Report SHA-256:
+`0e07ff57392dddd55c19b0d11cbcd17183562f07860ec92311828fb6a0c2b8cf`.
+All three endpoint-inventory regressions pass. Five self-contained Node
+collector/contract/control files are added to Main; the same complete gate
+is running on immutable Main33. The first failed control setup report and
+complete earlier positive observations are retained. The adapter adds no
+producer patch and does not count as the final137-family replay.
+
+
+The first unfiltered ordinary crate run reaches class_fields and fails its
+trivia-dependent constructor substring (emitted extra space, identical syntax).
+The test now checks exact lexer token kinds, spelling and order for the complete
+constructor while retaining static assignment and erased-field assertions.
+The focused class_fields suite passes all twelve tests. The resumed ordinary
+run uses --no-fail-fast so all remaining regressions are collected together.
+The producer is unchanged; original failing output is retained. All 225 current
+Node tool tests pass after adding the accessor ending-inventory adapter.
+
+Main33 double-accessor acceptance is terminal and green: all 35 maps,
+36,492 effective fresh controls and 70 executions, zero failures. The report
+SHA-256 is `d373a055304a2bbbe62ae1e6c568eb5ce379fa36a69491d2acfc5f144197071d`;
+its 44 verifier closure hashes are recorded in the current integration receipt.
+The common compiler remains `598f58c8...`, with all 495 producer hashes intact.
+The full 8,407-configuration two-build declaration/artifact/JS-map-bounds preflight
+is now running; this does not substitute for complete JS source-role contracts.
+
+The ordinary CommonJS failure was an obsolete physical-line-count assertion:
+namespace helpers legitimately add generated lines. Independent Native/Blue
+coordinate lookup shows both helper definitions unmapped and the original call
+at line 2, column 0. The test now checks original source bytes, every console
+call's exact public lookup and unmapped helper definitions across all original
+programs. All ten tests, including the pinned runtime oracle, pass against the
+exact Cargo-built Main33 library via standalone rustc; full Cargo acceptance is
+still pending. The unfiltered run also retains nine honest inventory failures
+because WIP source differs from the previous measured index. Source-frozen
+inventory regeneration is required before final acceptance. No failure is
+excluded or relabeled as a pass; G-E5 remains unchecked with no commit/push.
+
+The unfiltered run also exposes a stale epoch59 assertion after the valid
+Main33 cache epoch61 change. Cache migration tests now capture the genuine cold
+build epoch, require each deliberately injected legacy version to be obsolete,
+and verify the repaired state returns to that same epoch. GC1 retains every
+historical migration from epoch4 through current-1. All five focused real
+migration/foreign-Native-state controls pass against exact Main33 Cargo-built
+dependencies; commands, source/binary/library/log hashes are bound in the current
+integration receipt. This removes repeated obsolete-number edits without
+weakening rebuild, clean-output or warm-cache assertions. Full unfiltered Cargo
+acceptance remains pending; the earlier failed pre-repair test binary is retained.
+
+Main33 full declaration/artifact preflight is terminal and green: all 8,407
+configurations, two public CLI builds each, exact diagnostics/input/output
+inventories, every raw declaration, 10,397 complete decoded declaration maps
+and metadata/bounds for all 10,193 JS maps. The exact full-matrix libtest function
+passes in 1,061.17 seconds; 62 unrelated functions are filtered and not credited.
+The runner verifies the actual CLI hash and all 495 production hashes before
+and after execution. The current integration receipt binds the record/log/test
+binary hashes; all 495 physical source files are preserved separately. Complete
+JS roles, runtime, K.11 and the final unfiltered ordinary/workspace gates remain
+required. This preflight does not close G-E5 or authorize an early commit.
+
+### G-E5 literal replacement67 minimal integration — 2026-11-05
+
+The complete delivery is sealed with manifest SHA-256
+`91e2e688d596399c2d2cd434ec974a8d25b9ce3a22dad2a2318b61a1723f1465`.
+Root verifies all 50 artifacts, all seven Main32 parent hashes, the exact tested
+CLI and both dry applies. Its complete 67-map / 134-execution result includes
+1,177 whole-contract fresh attempts and an independent 2,062-endpoint proof
+with 1,410 fresh attempts; these domains are retained separately, not summed as
+unique controls. All 66 legal original noMap configurations have exact body
+pairs. Original row8175 retains its sourceRoot/TS5051 rejection on both compilers;
+its separate legal one-row projection is explicitly supplemental. Public16/48,
+adjacent-standard30, Clippy and format pass on the worktree compiler. The named,
+unique class identity boundary is explicit; no anonymous/duplicate-name repair
+is claimed, and an audit finds no relevant frozen accepted counterexample.
+
+Root applies 18 owned files as minimal patches, retaining the existing Main33
+string-export hunks. Seventeen after-images match exactly; CommonJS is separately
+composed. The new source is provenance34/private-state62, with 496 frozen producer
+files. The common runner waits for the old Main33 ordinary Cargo process to finish
+before rebuilding its actual CLI, preventing a mixed-binary run. Main34 build,
+full replacement67 and adjacent/cache/style acceptance are pending. The sealed
+worktree receipt is `GE5_REPLACEMENT_DELIVERY_MEASUREMENT.json`; the current
+integration receipt separates this pending source from accepted Main33 evidence.
+G-E5 remains unchecked; no commit/push occurs.
+
+The old ordinary run discovers one further descriptor-only lookup assumption in
+metadata_class_chain. The regression now locates the exact original method
+assignment when define=false and the descriptor value when define=true; both
+flags, modules and coordinate variants remain tested. Its two tests / 32 compiled
+configurations pass on the exact Main33 library. The original failure is retained.
+
+The known-failed old ordinary process is retired after it starts a duplicate
+8,407-row preflight already independently proven green. Exact own PID/process
+groups are verified before termination; all groups are confirmed stopped and the
+retirement record binds the retained log and every failure. No interrupted suite
+is credited as passing. The previous waiting Main34 runner/result are archived;
+the replacement runner verifies this retirement record and now builds Main34.
+Final source-frozen unfiltered acceptance remains mandatory. A thin explicit-CLI
+Cargo oracle wrapper now includes double-accessor35 in automated acceptance;
+compile/enumeration pass, while its new-compiler full replay remains pending.
+
+Main34 integration is now accepted for replacement67 on immutable compiler
+`4b5531d5fc51fa5992376a14b445c271ece7cf1b985a44e6b86cfab44a670291`,
+496 unchanged producer files. Its first Cargo wrapper exposes a missing typed
+binding-reader dependency: the sealed packet included its hash in the 74-file
+closure but omitted the file from owned delivery bytes. Root adds only the exact
+previously tested `5e5977a1...` file in a separate addendum, preserving the
+original 50-artifact packet and failed log. No producer/CLI change occurs.
+The retained 67 two-build artifact/DTS/map observations feed the identical whole
+Node entry, now terminal0: 67 maps, 2,062 logical ends, 134 executions, zero
+failures. Its 2,587 fresh attempts are the two original domains (1,177/1,410),
+not a new claim of unique controls. No seven-pass Cargo summary is fabricated.
+All 66 original legal noMap pairs and the original row8175 rejection plus
+separate one-row projection remain explicit.
+
+The actual shared compiler also passes Cargo CommonJS10, adjacent56, cache39,
+the targeted GE1 cache boundary, focused Clippy and workspace format. The current
+integration receipt binds all actual hashes and explains the composed retry;
+the complete prior Main33 receipt is archived as GE5_MAIN33_SHARED_MEASUREMENT.json.
+Safe-home92, static-super282, exact inventory adapters, the final137-family
+replay and owner/K.11/unfiltered ordinary/workspace gates remain open. No G-E5
+completion, commit or push is claimed.
+
+The new exact-map inventory helper prepares the final publisher without changing
+acceptance requirements. It derives expected case/map identities from the frozen
+authorities, requires one compiler and two builds, checks corrected Native hashes,
+rejects failed/probe/misidentified reports and conflicting overlapping actual
+artifacts, and deduplicates consistent overlap. Four regressions pass, including
+a missing provider map hidden behind repeated consumer evidence. Its real Main34
+smoke reads the 67-map replacement proof against all 137 families / 10,193 expected
+JS maps; the other 10,126 maps are missing from this one supplied report set,
+not newly discovered compiler defects. The helper always returns fullCohortAccepted
+false: semantic/end/control/declaration/runtime/process acceptance remains separate.
+
+All current Node tool regressions pass 229/229, zero failures/skipped, after
+adding the four exact-map coverage tests and the missing typed binding dependency.
+Row/status consistency and whitespace checks pass. These remain component checks;
+G-E5 stays unchecked with no commit/push while the remaining worktrees close
+static-super282, safe-home92 and finite inventory adapters.
+
+### G-E5 final Main35 integration and fixed acceptance — 2026-11-05
+
+All three completed lanes are now integrated: safe-home4/92, static-super6/282
+and exact inventory adapters. Root verifies sealed bytes, composes 15 producer
+files and resolves only two decorators.rs intersections, retaining both typed
+modes and all previous Main34 prerequisites. The merged verifier closure has
+107 files, zero missing dependencies and separately checked conditional branches.
+Full safe92 and static282 Cargo oracle entrypoints are explicit, with pinned CLI
+hashes; partial static reference-phase checks cannot substitute for whole modules.
+The finite catalog audits 47 G-E5 ignored harnesses / 54 ignored functions and
+preserves the source-backed comparison domains. The enum unit-test module moves
+to EOF without changing function bodies or losing the json_string documentation.
+
+Immutable Main35 compiler:
+`05650de68072df59762875247ce1256ec50b98380cb26d233bc02f15fc6d0427`.
+Provenance35/private-state63; 498 source paths. Focused public20 and both BlueTS
+crates' all-targets warnings-denied Clippy pass. Whole-directory staging is rejected
+by automatic review; Root instead audits and explicitly lists 259 individual
+G-E5 paths with source/fixture hashes or reviewed regression domains, then stages
+only those paths. No unrelated dirty files, commit or push is included.
+
+Frozen backend tree: `backend-tree:769f8df17ce4a8c99c6728df59dc6073af4844a8`.
+The catalog, exact finite selector audit and staged-source checks all pass.
+The genuine unfiltered complete compatibility measurement (177 oracle suites)
+ran from a clean environment with this exact CLI, source freeze and tool set.
+It terminated with exit 1 after 19 passing suites: class_downlevel_oracle panics
+in private_lowering::render for class-downlevel-private-names / ES2020 / default
+define mode. An absolute module relocation at byte 1118 was expanded against the
+17-byte RHS `"z" + this.#label`. The failed receipt and immutable CLI are retained;
+no case numerators or successful measured labels are published from this run.
+The typed local-text renderer must expand relocations against the complete module
+before rebasing edits; generic clamping or dropping mappings cannot repair this.
+A regression and new frozen-compiler complete measurement are required. Only a
+terminal successful receipt may regenerate case numerators and suite labels. K.11, unchanged owner gates and final
+ordinary/workspace acceptance remain required. The historical Main34 receipt is
+archived separately; the current receipt describes Main35 and keeps G-E5 open.
+
+The two reproduced acceptance defects are minimally repaired as Main37
+(provenance37/private-state65): private RHS text consumers expand absolute
+relocations against the complete module before rebasing; the existing asserted
+decorator branch relocates only its parsed surviving identifier and retains its
+original end anchor. No fixtures, authority maps, debugger expectations or
+permissions change. The original class oracle passes all 30 products; new
+regressions pass 48 private products/24 maps and two decorator products/one map.
+The unchanged K.11 generated real-process gate now passes all 22 tests, including
+the eleven-row helper matrix and stale/substituted/corrupt negatives (83.12 s).
+Both compiler crates' all-target Clippy and workspace format pass. Source freezes
+and failed Main35/36 receipts remain separate. Main37 CLI SHA:
+`6a8964a3de526e653536c2cbeb6fea0a8f97c8753815c5eb899de24dfbb82171`;
+backend tree `c5a3f608cef8666fc5877a0f7df107d142b4f0e0`.
+Existing full retained43 and Node8 role gates now emit actual per-map hashes,
+including exact decoded inline-map bytes. The inventory-only collector is
+integrated with exact source/CLI/tool/terminal-measurement binding; missing,
+rejected or incomplete evidence returns nonzero. Its thirteen focused Node tests,
+two Rust unit tests and all 242 integrated Node checks pass (two optional
+observation-dependent checks are not counted). The new source-frozen 177-suite
+measurement has actually started; catalog, case-source audit and staged-source
+checks pass. No producer/test/tool edits are made during the run. Exact JS
+coverage, full cohort and final workspace gates remain open. No checklist item,
+commit or push is made.
+
+Main37's full run stops at suite29 with the CommonJS abstract-prefix regression;
+its preliminary CLI seal also precedes a Cargo no-run rebuild. The initial
+6a8964 CLI and test-built3954 CLI remain distinct, so that failed run establishes
+no same-binary acceptance. Filtered diagnostic sweeps on3954 select207 tests in
+68 suites;206 pass and the sole declaration-inference failure is repaired as
+Main38. Original failures, overbroad rejected candidates and setup errors remain
+retained separately. Main38 replaces only the parsed abstract prefix, preserving
+ordinary/default/decorator paths; all ten focused public tests pass, including
+77 original accepted declaration-inference cases. Workspace all-target Clippy,
+format, unchanged K.11 generated22 and247 Node checks pass (two optional
+observation checks are not counted). The final tools require the actual normal
+Cargo CLI hash after no-run and around every suite, and the coverage collector
+requires that same terminal-measurement compiler identity.
+
+All test builds now finish before sealing immutable Main38 CLI
+`93e135af1355d3da5687720a6dbf84d869bbcdeef2331a123d1d6539fbef1e7c`.
+Provenance38/private-state66,498 production source hashes; final backend tree
+`0f6b5151270a0549026484cf96616e257d3f27d7`. The737 staged paths are262 explicitly
+reviewed backend paths plus475 individually audited tools, with no directory
+staging or unrelated files. Source/header audit finds no changed source over
+1500 lines; every new source has its canonical MPL header. The new complete177
+run is actually executing after catalog, exact case-source and staged-source
+checks pass. No source/harness/tool edits or other Cargo builds are allowed during
+this run. Exact JS-map coverage, full cohort and final workspace tests still
+require their actual successful receipts; no item, commit or push is made.
+
+
+G-E5 final acceptance (2026-11-06): frozen source42/cache70 passes all 177
+measured oracle suites. Its full declaration suite passes 64 tests across 8,407
+configurations, each built twice; exact coverage accepts 10,193 JavaScript maps
+and 10,397 declaration maps. Raw reports, observations and suite logs are
+preserved in the durable archive. All 21,084 original observations and all
+39,118 Main41 observation identities/classifications remain intact in the
+matching source42 publication. Source/case/accounting/status checks and
+inventory regressions pass. K.11 passes 28 API and 22 real-process tests, with
+original Native fingerprints and fixture authorities unchanged.
+
+The ordinary map-on/off regression exposed an inconsistent trailing separator
+between private-field store renderers. The uniform separator preserves its
+logical-end anchor; all 51 products, the 15-test accessor suite, five affected
+private-field suites (43 tests), and the complete new compiler cohort pass.
+The launcher budget fixture replaces an unauthorized Array constructor with
+a 33-element literal, preserving every budget and owner-policy assertion.
+The final complete unfiltered source42 workspace passes after matching data
+publication, alongside format and warnings-denied all-target Clippy. Earlier
+failed/interrupted runs remain failed, and source41 Native evidence remains
+separately preserved. Final hashes, raw measurements and requirement verification
+are in [GE5_CURRENT_INTEGRATION_MEASUREMENT.json](GE5_CURRENT_INTEGRATION_MEASUREMENT.json).
+G-E5 is complete for its frozen scope; full TypeScript parity remains OFF.
+Next is the existing G-C3 package; G-M3 stays deferred without a new platform gate.
+
+
+## Phase L — G-C3 frozen implementation matrix
+
+The existing G-C3 scope is frozen before production changes in
+[GC3_FROZEN_MATRIX.json](GC3_FROZEN_MATRIX.json):296 new configurations from 86
+source forms plus all 148 original K.10 configurations. The 995 original fixture
+files retain their exact hashes. The original 212 Native and source42 Blue
+observations and observer protocol are retained in the
+[baseline archive](GC3_BASELINE_ARTIFACTS.json). The fresh Native collection
+has 140 accepts, 156 rejects, 12 actual runtime failures and no syntax errors.
+
+The 220 new direct rows cover the named JSX overload/union/recursive props,
+provider compositions, imported/global declaration contexts and preserved JSX,
+plus decorator replacement/context inference, abstract/generic constraints,
+Symbol.metadata and accessor receivers. All 76 original owner-policy rows remain
+visible and excluded from direct agreement. The 64 same-source ES2022 decorator
+rows and 20 explicitly authored TS runtime JSX rows expose the corresponding
+language semantics without adding host-library or declaration-runtime authority.
+Explicit base Decorators spelling remains a direct requirement. This is one G-C3
+package, with no new TODO identifier or platform gate. No G-C3 completion is
+claimed, and full TypeScript parity remains OFF.
+
+The earlier immutable v19 source43/cache71 compiler
+`be3a884b6238a247daa221e95685e2a34134cf9a241f72439ee84b5518e92609`
+fully matches 204/220 direct rows in the complete 296-row replay. This retains all
+144 JSX rows: overload40, union20, recursive20, imported20, global20 and provider24.
+Metadata20 and accessor-receivers24 now match completely; replacement6/16,
+abstract/generic-constraints4/8 and legacy6/8 remain partial. All76 owner-policy
+controls remain separate rejections, and all12 actual Native runtime failures
+retain their outcomes. The remaining16 decorator rows still fail. Full G-C3
+acceptance remains open; the original matrix, Native references and K10 fixtures
+are unchanged.
+
+JSX function/class overloads select managed-prop candidates and retain exact TS2769
+candidate messages, related origins and UTF16 positions. Discriminant attributes
+retain union-field relationships. Recursive object errors locate their actual
+source leaf without adding an unrelated declaration origin. Imported static type
+dependencies and generic constraints travel through existing barrel origins; this
+closure is extracted into a separate module. Module-local namespaces shadow
+global augmentations, and .d.ts namespaces keep their ambient member export rules.
+Global declaration emit preserves declared values as well as type-only members.
+
+Authored and automatic runtime imports use distinct CommonJS aliases. Re-exported
+provider namespaces, inferred public declaration paths and global JSX roots are
+preserved. Configured declaration roots use the ordinary owner loader and graph limits;
+imported roots are visited once and never installed again as isolated host modules.
+Root selections are fingerprinted, and script-global changes invalidate all
+otherwise unconnected consumers. Isolated host declaration policy is unchanged. Ambient debug
+symbols retain their actual declaring source and UTF16 coordinates. TS2875/TS7016
+match missing/untyped providers, and noEmitOnError:false retains expected outputs.
+Owner, parser, budget, strict-runtime and declaration-runtime refusals remain in
+force. No JavaScript source or host-library authority is added.
+
+Earlier JSX-focused regressions pass 72 tests, including all 120 non-provider JSX compositions
+with exact diagnostics/declarations and existing namespace/overload/owner controls.
+The earlier JSX compiler passes warnings-denied workspace all-target Clippy. Four root/cache
+regressions and existing graph/host boundaries pass together (41 current tests);
+the broader 14-suite root/ambient gate passes 49 tests before the incremental
+correction. The final root/cache compiler repeats all 296 observations with the
+same 144 exact JSX matches and 76 separate owner-control rejections. Broader ordinary checks
+and final Native/workspace/publication gates remain required. The interrupted
+older diagnostic run and its duplicate-ambient failure are retained as failures,
+with the focused imported-augmentation repair regression passing afterward.
+[Exact logs and source-bound measurements](GC3_CURRENT_INTEGRATION_MEASUREMENT.json).
+
+Decorator calls now select overloads and instantiate generic constraints through
+the ordinary bounded call relation. Each intersection property uses its own
+expansion path, so earlier lookups cannot suppress receiver checking. Original
+static decorator declarations retain method bivariance and contextual callback
+receivers. Explicit Decorators and ESNext.Decorators selections remain distinct;
+only the latter adds a hash-bound static Symbol.metadata component. Owner symbol
+constructors and runtime binding refusals retain precedence. Constructor relations
+preserve generic constraints and their implicit prototype without granting static
+members. Abstract class decorator lowering preserves parameter-property fields and
+assignments before the generated class pass erases constructor modifiers.
+
+The current affected 16-suite run records74 passing tests, three failing decorator
+family tests and14 explicitly ignored Native tests. G-T2/G-T8 byte regressions are
+repaired without changing their references. The separate actual Node regression
+passes12 base/derived, target and field-mode products. Remaining direct differences
+are overload/descriptor diagnostics, generic method factories, imported field
+context inference, generic constructor member diagnostics and exact union order in
+two declarations. Current warnings-denied workspace all-target Clippy passes;
+final complete Native/workspace and publication gates remain separate from this
+partial progress. No G-C3 commit.
+
+### G-C3 complete composition comparison and Native reproduction — 2026-11-06
+
+Immutable compiler `8f7c922e8b7e0845320c40213198b754c1833a0816ebf2acc6ed68bece141a26`
+passes all220 direct cases in the full296 replay. All144 JSX and76 decorator
+rows agree on complete primary/recursive-related diagnostics, selected inputs,
+raw declarations, full inventories, syntax and physical/preserved outcomes.
+The76 owner controls retain their exact owner denials separately; they never
+count as Native agreement. All12 actual Native runtime failures retain their
+outcomes. Independent Native reproduction passes all296 original observations,
+including raw artifacts after capture-root normalization of JavaScript paths.
+Original frozen registry/reference/matrix and all995 K10 fixture bytes remain
+unchanged. Complete raw outputs, observations and logs are preserved in
+`GC3_COMPLETE_COMPOSITIONS_EVIDENCE.tar.gz` with the member hash index in
+`GC3_COMPLETE_COMPOSITIONS_ARTIFACTS.json`; earlier partial failures stay intact.
+
+The full ordinary run exposed two actual regressions: widened generic-constraint
+raw text and strictBindCallApply non-spread argument text. Their following
+repairs need verification. Nine inventory failures correctly reject stale
+source42 publication. The new portable full296 Rust/Node harness and case-role
+adapter will enter the final source-bound both-crate Native catalog. Complete
+ordinary/Native/workspace gates and matching source/case/status publication
+remain pending. G-C3 stays unchecked; no commit is made.
+
+### G-C3 shared-signature repair and complete Native replay — 2026-11-06
+
+The first complete catalog attempt on source `e99092068e33a523b885641da8d144cb179bfd34`
+exposed the original G-T6 nested-generic signature regression after116 successful
+suites. Its actual failure, deliberately interrupted safe-home child, original
+source and reports remain in `GC3_E990_FAILURE_EVIDENCE.tar.gz`; none is relabeled
+as a success. The repair preserves shared binders only for the same real,
+nonempty generic declaration span and resolves both callable types before
+normalization. Distinct declarations still check constraints and ordinary
+member compatibility remains enforced. All18 Native-derived positive/negative
+products,15 focused tests and the separate70-suite development replay pass.
+
+Source `backend-tree:314b3a4e4b369817a44c59d601ef5b1b020397fa`, immutable compiler
+`c4004d013d1974beea7ed72b96588d4ef79e09a8d694f33dfb0cc7d6010e8467`, now passes
+the complete179-suite replay (1,024 functions; zero failures, skips or filters).
+Every suite log and frozen tool hash is verified. This includes the complete296
+composition replay and independent Native reproduction, the original G-T6 gate,
+the87-test core-oracle harness and all64 map tests. All8,407 map/declaration
+configurations are built twice with zero differences. The original212
+observations and all148 K.10 configurations /995 fixture files remain intact;
+76 owner controls and 12 parameter-property controls remain separate from direct
+agreement. All 220 direct comparisons retain the12 actual Native runtime failures.
+
+The general declaration-consumer requirement is independently measured on all 118
+direct configurations with emitted declarations (208 declaration files per
+implementation). Pinned TypeScript5.9.3 checks236 physical consumer programs with
+full primary/related diagnostics and selected inputs. Every original executable
+TypeScript source is absent from these consumer graphs; owner declaration and
+package files retain their original paths. Results agree for all 118 graphs:
+108 accept and 10 retain TS7016 for the authored-runtime sibling's
+`./provider.js`, whose owner declaration is not published beside that JavaScript
+by the frozen Native emit. No declaration relocation or executable-source
+fallback hides those actual Native outcomes. Full graphs, consumer sources and
+observations are retained for final archival; the separate measurement is
+`GC3_CONSUMER_MEASUREMENT.json` and adds nothing to the39,426-case denominator.
+
+Matching source/case/status publication preserves all39,118 old identities and
+classifications and adds308 scoped cases (39,426 total). Current workspace format
+and warnings-denied all-target Clippy pass. The first complete workspace attempt and corrected retry are recorded below;
+the final acceptance record supersedes their intermediate pending status.
+
+The first complete workspace attempt exited with code 101: 7,586 passed, 238 failed
+and 386 existing opt-in ignored tests across 712 result groups. Sixteen targets
+failed; the log contains 233 `Operation not permitted` reports from local TCP/Unix socket
+binds and their downstream failures. The complete failed log, receipt and original
+state are retained without relabeling. Unix/TCP preflight and two actual original
+engine socket fixtures pass under escalated execution. The corrected complete retry uses that permission profile on the same source.
+Both attempts retain their actual compiler identity; Native179 remains bound to
+its separate immutable compiler. Final acceptance is recorded below.
+
+### G-C3 final scoped acceptance — 2026-11-06
+
+Source `backend-tree:314b3a4e4b369817a44c59d601ef5b1b020397fa` passes every frozen G-C3 requirement.
+The complete Native catalog passes 179/179 suites and 1,024 functions with zero
+failures, skips or filters, using immutable CLI `c4004d013d1974beea7ed72b96588d4ef79e09a8d694f33dfb0cc7d6010e8467`.
+The unfiltered escalated workspace passes 7,824 tests with zero
+failures/filters and 386 existing opt-in ignored tests, using
+its separately recorded CLI `e6ea0bbe2dfc15728d74ecd62a0aa775a7bb79a339f9a4e056ccd81dd9976743`. Its 38 public
+G-C3 tests pass with zero skips/filters. The original failed sandbox run remains
+a failure; the corrected full run executes the original assertions with working
+local TCP/Unix sockets. No product authority or test assertion was weakened.
+
+All 220 direct composition comparisons, 76 separate owner controls, 12 actual
+Native runtime failures, 212 original observations and 148 K.10 configurations /
+995 fixture files retain their required boundaries. Pinned declaration consumers
+match all 118 graphs / 208 declarations per implementation: 108 accept and 10 retain
+the same Native TS7016 diagnostics. These 236 programs and 12 parameter-property
+controls remain separately scoped. Both Native/workspace map suites compare
+all 8,407 configurations twice with zero differences. Format, warnings-denied
+workspace all-target Clippy, tool/accounting and source/case/status checks pass.
+All 39,118 earlier case identities/classifications remain, with 308 new cases and
+39,426 total. The final archive and every member are SHA-256 verified.
+
+`GC3_CURRENT_INTEGRATION_MEASUREMENT.json` records the final requirement audit;
+`GC3_COHORT_ARTIFACTS.json` indexes complete outputs, consumer graphs, logs,
+source snapshots and both actual workspace attempts. Intermediate current-record
+history is retained byte-for-byte in that archive; original failed cohorts keep
+their separate original artifact indexes. G-C3 is complete for this frozen scope.
+All 21 active Phase L packages are complete; optional G-M3 remains deferred under
+the existing rule. Broader feature rows retain their policy and full parity is OFF.
+
+
+## Phase L — G-M3 frozen Windows x86_64 implementation matrix
+
+Activated at the user's request on 2026-11-09. `GM3_FROZEN_MATRIX.json` freezes
+all 25 previously excluded names: 24 test functions plus the repointed-symlink
+oracle row. Original fixture hashes and the baseline commit remain recorded.
+The Windows VM already has Developer Mode and actual file/directory symlink
+creation; its Rust 1.98.0 and Node 24.21.0 tools are available. The dedicated
+workspace uses the existing B: filesystem with sufficient free space.
+
+A test-only `windows-symlink-tests` feature compiles these original fixtures on
+Windows through native file/directory link APIs. Existing default Windows case
+selection is preserved; the G-M3 run explicitly enables the feature and records
+actual test execution. Source-derived default skip reports cannot count as passes.
+The fixed minimum is every named Windows case, a fresh 82-core oracle run, the
+same local ordinary/Native/workspace/style/publication gates, and durable logs
+bound to actual source/compiler/toolchain hashes. No new TODO identifier, VM
+privilege, filesystem-authority expansion, arm64 or hosted-CI prerequisite is added.
+At activation, implementation and focused testing were pending. The final
+acceptance below records completion against this frozen matrix.
+
+
+### Reproducing the complete G-M3 local Native cohort
+
+The complete Native catalog includes fixtures that require explicit report
+locations and an immutable normal CLI hash. The five output variables below
+match the earlier accepted G-C3 Native profile. With `--jobs 4`, the existing
+runner assigns each suite a separate directory under its output root. The G-C3
+scratch root must use its canonical spelling on macOS (`/private/...`), so a
+`/var` alias does not leak into an otherwise identical expected error trace.
+These are measurement inputs; missing required inputs are setup failures.
+
+Build both crates' tests first with the same Cargo profile, identify the normal
+`bluetsc` executable (Cargo `profile.test = false`), and hash those exact bytes.
+Set the pinned TypeScript 5.9.3 and Acorn 8.15.0 shims, then run on macOS/Linux:
+
+```sh
+CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 \
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 RUST_TEST_THREADS=4 \
+BLUEICE_BLUETSC_ORACLE="<pinned-tsc-shim>" \
+BLUEICE_ACORN_ORACLE="<pinned-acorn-shim>" FORCE_COLOR=0 \
+BLUEICE_GE5_EXPECTED_COMPILER_SHA256="<normal-bluetsc-sha256>" \
+BLUEICE_GC3_REPORT_DIRECTORY="<canonical-capture-root>/gc3" \
+BLUEICE_GE5_ROLE_REPORT_DIRECTORY="<canonical-capture-root>/roles" \
+BLUEICE_GE5_ROLE_OBSERVATION_DIRECTORY="<canonical-capture-root>/observations" \
+BLUEICE_GE5_ADJACENT_OBSERVATION_DIRECTORY="<canonical-capture-root>/adjacent" \
+BLUEICE_GE5_NODE_ROLE_REPORT="<canonical-capture-root>/node-roles.json" \
+node development/browser_core/phase-18-bluets/tools/measure_compatibility_cases.cjs \
+  --output-dir "<new-empty-output>" --staged-source --jobs 4
+```
+
+For the complete local workspace, use the canonical package executable
+`node_modules/typescript/bin/tsc` and `node_modules/acorn/bin/acorn`. The local
+string-export verifier derives a sibling package from the TypeScript program
+location; a `.bin/tsc` alias is the same executable but does not supply that
+package layout. Keep the original failure when correcting this setup and replay
+the unchanged complete target with its source/binary identities verified.
+
+The frozen source/catalog must already pass `--check-staged`. Never publish a
+partial component as the full case denominator. A same-source continuation
+must verify all retained selections, raw log hashes, source/tool digests and the
+normal CLI hash before retaining successful suites; failed raw results remain
+archived. The accepted Windows selection is separate: its `--ignored` command
+runs all 82 pinned oracles and filters six ordinary support tests. Verify the
+selected names against `--list --ignored`; those six are not skipped oracles.
+
+
+## Phase L — G-M3 final bounded Windows acceptance — 2026-11-09
+
+The frozen 25-case Windows x86_64 contract is complete at `backend-tree:41f02c04944c3195cd9c00c664b4b1264beda805`.
+All 24 original test functions and the repointed-symlink Native matrix row pass,
+with unchanged assertion invocations and original oracle fixture bytes.
+Windows also passes all 82 pinned core oracles. Its six filtered ordinary support
+tests are named separately and verified against the compiled ignored selection;
+they are not omitted oracles. All 14,598 extracted source files match the frozen
+archive-plus-two-file-patch manifest. The existing SYSTEM token and Developer
+Mode supplied file/directory link capability; no privileges were enabled.
+
+The test-only feature shares one platform link helper. Windows reparse targets
+use native separators before verbatim canonicalization, and the owner-gate
+snapshot reuses the existing project-path normalizer. Production code and
+canonical owner authority are unchanged; the expected Native/BlueTS owner
+refusal difference remains intact. Default Windows binaries keep their explicit
+25-case exclusions. Actual execution and the static exclusion report are separate.
+
+The complete local cohort passes 179/179 suites and
+1,027 functions, with zero failed, ignored or filtered tests.
+It retains 48 verified same-source v2 successes and 20 v3 successes, then runs 111
+failed/unrun suites. Every retained test selection, raw log hash, source/tool
+digest and normal CLI identity is verified. Failed raw components remain in the
+archive. The generated composite header is also retained before correcting
+inherited subset counts; no test outcome, runtime timestamp or source identity
+changes. The exact selected suites and continuation scope are versioned.
+
+The complete workspace cohort passes 7,827 unique tests with zero unresolved failures and
+386 existing ignored tests. Workspace formatting, all-target Clippy with
+warnings denied (including the test feature), Node/Python tooling and final
+source/case/status accounting pass. Native and workspace each retain a separate
+process-bound 8407x2 declaration/JavaScript metadata-and-bounds report with zero
+differences. The original full `cargo test --workspace --no-fail-fast` invocation
+retains its exit 101 and one oracle-alias setup failure. The exact unchanged
+local-string-export target then passes 120 configurations, 180 maps, 240 executions
+and 22,662 controls after using the same physical TypeScript executable at its
+canonical package path. The complete initial selection plus this exact replay
+is validated as one workspace cohort; the original invocation is never relabelled
+as a zero-exit run. All 39,426 earlier case identities and classifications remain intact;
+Windows assertions and replays are not added to that denominator.
+
+Tooling checks pass 297 Node tests and all 13 Python tests. The three existing
+optional Node skips retain their platform/explicit-opt-in conditions and are
+not credited as Windows parity.
+
+CLI identities: Native `c4004d013d1974beea7ed72b96588d4ef79e09a8d694f33dfb0cc7d6010e8467`;
+Windows `9308a818dfa3612ea25f02610b78516708be543bb8169fa9dedae6477f570a28`;
+workspace `e6ea0bbe2dfc15728d74ecd62a0aa775a7bb79a339f9a4e056ccd81dd9976743`. Their builds/platforms remain
+separate. [Accepted measurements](GM3_CURRENT_INTEGRATION_MEASUREMENT.json) and
+[raw evidence index](GM3_COHORT_ARTIFACTS.json) bind exact names, commands, tools,
+source hashes and logs. The source manifest, Windows compiler and both original
+Windows runs are preserved alongside local failures and successful continuations.
+
+All 22 finite Phase L checklist packages are complete. The broader G-M3 row stays
+open outside this measured Windows profile, as do other unmeasured feature-row
+scopes. Full TypeScript parity remains OFF. Hosted CI and a new arm64 run are not
+acceptance prerequisites.
+
+
+## Maintenance — decorator and page-runtime modularization — 2026-11-09
+
+The user-authorized follow-up is complete at `backend-tree:ad7f2dc43c2b7f2eefcaadf97312ee7d8da68fb3`.
+`decorators.rs` shrinks from 1,442 to 664 lines; its class-level lowering is a
+788-line private module. The class method preserves lexical content and every
+string literal after resolving parent paths and its internal visibility.
+The versioned helper identity, emitted edits and canonical owner boundaries are
+unchanged. `page_runtime.rs` shrinks from 1,688 to 80 lines; six responsibility
+modules contain all 51 original test bodies byte-for-byte, with a maximum of
+408 lines. Existing 51 page-runtime and 22 focused decorator tests pass.
+
+Fresh complete regression: 179 Native suites / 1,027 functions, zero failed,
+ignored or filtered; the full workspace command exits zero with
+7,827 passed, 386 existing ignored, zero failed/filtered.
+Formatting, warnings-denied workspace all-target Clippy (including the Windows
+test feature), 297 Node tooling tests and 13 Python tests pass. Three existing
+optional Node skips remain separate. Both process-bound 8,407 × 2 decoded-map
+reports retain zero differences and their separate Native/workspace CLI hashes.
+Windows x86_64 passes all 25 named symlink cases and all 82 pinned core oracles;
+its six filtered ordinary support tests remain separately named. All 14,605
+files match the recorded original-source-plus-patches manifest. Existing link
+capability is reused without changing VM settings or privileges.
+
+All 39,426 earlier case identities, classifications and counts remain intact.
+The split adds no language coverage claim or new G-ID; broader feature rows
+remain open and full TypeScript parity stays OFF. The [measurement](MODULARIZATION_MEASUREMENT.json)
+and [raw evidence index](MODULARIZATION_ARTIFACTS.json) bind source, compiler,
+test selections, original source, module sizes, commands, logs and tools.
+
+
+## Real-project audit — mitt 3.0.1 — 2026-11-09
+
+The user-authorized project audit and blocker triage are complete, with
+**project compatibility blocked**. The unchanged upstream source is pinned at
+`b240473b5707857ba2c6a8e6d707c28d1e39da49`, with original MIT license and
+source/package hashes preserved in its fixture archive. The CommonJS/ES2022/
+strict cold profile and explicit incremental profile are separate measurements.
+TypeScript 5.9.3 compiles the complete source, passes all eight authored event
+runtime scenarios, accepts the positive declaration consumer, rejects the wrong
+payload with TS2345, and agrees across warm, edited and clean rebuilds.
+
+BlueTSC rejects the complete source. Five frozen minimal programs independently
+locate the boundary: both compilers accept generic class methods, ordinary
+object methods and a scalar control; only Native accepts the two generic
+object-literal methods. The constrained form produces spurious parse errors,
+while the unconstrained form receives a nested-function annotation refusal.
+Separately, enabling `incremental: true` on the otherwise accepted scalar
+project reproduces BlueTSC's unsupported-option rejection. These are two
+independent blockers; the diagnostic cascade is a symptom of the method gap.
+
+The investigation adds a reusable Node-only audit, three meaningful tool tests,
+complete raw commands/diagnostics/outputs, exact declaration comparison,
+consumer/runtime/rebuild checks, and archive/file hashes. Native success never
+supplies missing BlueTSC output. Original option-first and diagnostic attempts
+remain separate raw history. BlueTSC project-level compiler/MCP publication and
+debugger execution remain blocked by compilation. No gap is declared repaired,
+no new G-ID is created and these observations do not inflate the 39,426-case
+compatibility denominator or change full-parity-OFF policy.
+
+[Measured result and concrete repair gates](REAL_PROJECT_AUDIT.md),
+[exact measurement](REAL_PROJECT_MEASUREMENT.json),
+[raw evidence index](REAL_PROJECT_ARTIFACTS.json) and
+[reproduction commands](../../../differential-testing/bluets-projects/README.md)
+bind the accepted modularization source and actual Native-build CLI hash.
+The next implementation is existing G-T2/G-C1 generic object methods, followed
+by G-M2 explicit incremental configuration, with frozen negative controls and
+the existing complete acceptance gates.
+
+## Post-mitt inventory reconciliation — 2026-11-10
+
+The current inventory descriptions now link the completed G-T1/G-C1/G-M2 project repairs and complete map checks to [their accepted source and measurements](PROJECT_FOLLOWUP_ACCEPTANCE.md). The source symlink inventory contains 26 cases; the frozen Windows matrix still measures 25, and the added Unix-only incremental control is not a Windows pass. This documentation-only update preserves the 39,512 case identities/classifications, all 22 broad open areas and the original runtime evidence. [Recorded consistency checks](INVENTORY_FOLLOWUP_CHECKS.json) are not a new compiler or VM run.
+
+## Second real-project audit — defu, 2026-11-10
+
+The [frozen multi-file audit](DEFU_PROJECT_AUDIT.md) retains all three original
+production sources, exact Native declaration/edit baselines and twelve authored
+runtime scenarios. Native passes the full profile; BlueTSC's cold build is
+blocked by contextual parameter names, conditional tuple infer-rest parsing and
+null-first unknown-object flow. Eight independent minimal controls reproduce
+four false refusals across these three families. Original source is unchanged;
+all dependent BlueTSC checks stay blocked. This is completed investigation,
+with [source-bound measurements](DEFU_PROJECT_MEASUREMENT.json), not completed
+compiler compatibility. The TODO lists finite G-T1/G-T2/G-C1 prerequisite repair
+and subsequent G-M1/G-M2 evaluation separately. Existing 39,512 case identities,
+policy differences and broad feature statuses remain unchanged.
+
+## Callable utility follow-up — G-T7 / G-T2 (2026-11-11)
+
+The [frozen package](CALLABLE_UTILITY_FOLLOWUP.md) supplies Parameters,
+ConstructorParameters and InstanceType through the ordinary static library and
+conditional/infer engine. All 156 verdict/full-diagnostic observations and 75
+accepted declaration inventories agree with pinned TypeScript. Isolated Native
+consumers, selected-edition syntax, runtime and separate owner controls pass.
+[Current acceptance](CALLABLE_UTILITY_ACCEPTANCE.md) retains complete source-bound
+Native/local/Windows commands, actual compiler/map bindings, immutable baseline
+replay and raw evidence. The source/code and its corresponding measurements are
+accepted together; broad rows remain open and full parity stays OFF.
+
+## Receiver utility follow-up — G-T7 / G-T2 (2026-11-11)
+
+The [frozen package](RECEIVER_UTILITY_FOLLOWUP.md) supplies ThisParameterType and
+OmitThisParameter with general conditional/infer receiver matching, retained
+generic signatures and query identities, and instantiated labelled parameter
+packs. All 210 complete Native diagnostic observations and 105 declaration
+inventories agree; isolated consumers, syntax, execution and separate owner
+controls pass. [Current acceptance](RECEIVER_UTILITY_ACCEPTANCE.md) binds fresh
+complete Native/local/Windows gates, both full map reports, actual compilers,
+current project regressions and original failures to the implementation source.
+The separate presence inventory leaves six ES2022 utility names and seven ES5
+names open; it is not a semantic-completeness claim or a case denominator.
+All 22 broader rows remain open and full TypeScript parity stays OFF.
+
+## P0-A — NoInfer follow-up acceptance (2026-11-12)
+
+Source `backend-tree:1b539964f6587dc42b42a87f53001f1ee6d5751f` completes the finite shared inference-barrier package.
+The [acceptance](NOINFER_ACCEPTANCE.md) and [measurement](NOINFER_MEASUREMENT.json)
+record 282 frozen primary observations plus four diagnostic regressions,
+153 exact declaration inventories / 159 files, 306 isolated consumers,
+159 syntax checks and six executions per actual compiler. Three owner/runtime
+and nine configured-budget controls remain separate. Complete Native
+185-suite/1,053-function and local workspace gates, both fresh 8,407×2 map
+profiles, Windows 82-core/25-path/seven-cohort evidence, project regressions
+and all tooling pass. All prior case identities/classifications are preserved;
+N is 40,213. P0-B/P0-C and all 22 broader feature rows remain open; full parity
+is OFF. The acceptance record explains temporary-evidence recovery and uses
+fresh local proof plus the hash-identical retained Windows run.
+
+## P0-J — Assertion result semantics acceptance (2026-11-20)
+
+Source `backend-tree:fd642c71683fbd992d1319e5598c51f5379dc766` completes the
+[frozen assertion-result package](ASSERTION_RESULTS_CONTRACT.json) and the
+[approved `unknown as T` amendment](ASSERTION_RESULTS_POLICY_AMENDMENT.json).
+Asserted semantic types remain distinct from readonly/opaque runtime provenance;
+actual protected writes, owner budgets and default-deny boundaries stay enforced.
+Each of three actual compilers passes1,296 semantic/owner observations,1,008 exact
+declarations,2,016 complete maps,6,144 consumers and768 executions.
+
+The [acceptance](ASSERTION_RESULTS_ACCEPTANCE.md) and
+[measurements](ASSERTION_RESULTS_MEASUREMENT.json) bind the complete193-suite /
+1,113-function Native catalog, workspace8,081/zero failures, fmt/all-target Clippy,
+Windows77 cohorts/82 core oracles/25 paths, both55-family/298-function map profiles
+with8,407 configurations twice, both14-step program-root profiles and all four
+original projects, plus319 Node tests and the Python/accounting/status gates.
+The [independent audit](ASSERTION_RESULTS_ACCEPTANCE_AUDIT.json) verifies every
+byte of1,664,840 source/evidence files in25 bounded archives with complete
+[file and fragment ledgers](ASSERTION_RESULTS_ARTIFACTS.json). Original failures,
+host recovery and the exact two recorder repairs remain documented and preserved.
+The original43,276 case objects and prior P0-I evidence remain intact;216 measured
+primary/control additions bring N to43,492. All22 broader feature rows remain
+open and full TypeScript parity stays OFF.
+
+### P0-K — Parser-owned erased type regions — 2026-11-27
+
+The shared runtime call traversal now uses parser-owned type ranges for generic,
+`as` and `satisfies` operands. Type-list commas no longer become runtime
+arguments; complete-call handling avoids duplicate nested diagnostics, and
+ES5 emission removes a final runtime call separator. The existing approved
+`unknown as T` return, owner mutation boundaries and bounded contextual
+inference remain covered.
+
+The [frozen contract](ERASED_TYPE_REGIONS_CONTRACT.json) passes all 124 primary
+observations, exact declarations, 192 consumers, eight executions, 208 complete
+maps and 104 syntax checks per actual compiler/surface. Same-source acceptance
+includes 194 Native suites / 1,118 functions, the complete workspace with
+8,086 passes / zero failures, format and workspace all-target warnings-denied
+Clippy, both original map and program/project profiles, and 322 Node tests.
+Windows x86_64 passes 78 complete cohorts, 82 core oracles and 25 path cases.
+
+[Measurements](ERASED_TYPE_REGIONS_MEASUREMENT.json),
+[acceptance](ERASED_TYPE_REGIONS_ACCEPTANCE.md) and
+[final review](ERASED_TYPE_REGIONS_FINAL_REVIEW.json) bind the exact sources,
+actual compilers and all 593,878 source/evidence files in 15 bounded archives.
+The 12 separate discovery controls and 52 exact output observations per profile
+remain open. All 43,492 original case objects remain; 136 additions give
+43,628. All 22 broader feature rows remain open and full TypeScript parity
+stays OFF. Tuple cardinality and conditional contravariant inference remain
+separate next P0 packages.

@@ -11,35 +11,50 @@ use crate::compiler::{
 use crate::diagnostic::{Diagnostic, DiagnosticCode, SourceSpan};
 use crate::parser::{Declaration, Module, TextEdit, Type, TypeParameter};
 use crate::strict_boundaries;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub use decorators::DECORATOR_HELPER_V1_VERSION;
 pub use legacy_decorators::LEGACY_DECORATOR_HELPER_V1_VERSION;
+pub(crate) use literal_order::VERSION as LITERAL_ORDER_VERSION;
 pub(crate) use module_wrappers::VERSION as MODULE_WRAPPERS_VERSION;
 pub use private_lowering::CLASS_HELPER_V1_VERSION;
 pub use source_map_lookup::{SourceMapLookupError, SourceMapOriginalPosition};
 pub(crate) use system::HELPER_SOURCE as SYSTEM_HELPER_SOURCE;
-pub(crate) use targets::TARGET_HELPER_V1_SOURCES;
+pub(crate) use targets::es5::OBJECT_LOWERING_VERSION as ES5_OBJECT_LOWERING_VERSION;
 pub use targets::TARGET_HELPER_V1_VERSION;
+pub(crate) use targets::{STRING_LITERAL_LOWERING_VERSION, TARGET_HELPER_V1_SOURCES};
 
+mod authored_type;
 mod callable_objects;
 mod class_expressions;
 mod class_lowering;
+mod static_admission;
+pub(crate) use static_admission::semantics as validate_static_semantics;
+pub(crate) use static_admission::validate as validate_no_emit_admission;
 mod classes;
 mod commonjs;
 mod computed_fields;
 mod declaration_maps;
+pub(crate) use declaration_maps::VERSION as DECLARATION_MAP_VERSION;
+mod binding_patterns;
 mod declarations;
 mod decorators;
 mod enums;
 mod global_declarations;
 mod helper_selection;
+pub(crate) use helper_selection::VERSION as HELPER_SELECTION_VERSION;
+mod inference_literals;
 mod inferred_declarations;
 mod inferred_returns;
+mod javascript_maps;
 mod jsx;
-mod legacy_decorators;
+pub(crate) mod legacy_decorators;
+mod literal_order;
+mod module_lowering;
 mod module_wrappers;
 mod namespaces;
+mod native_layout;
+mod node_imports;
 mod output_options;
 mod private_lowering;
 mod reexports;
@@ -164,6 +179,10 @@ pub(crate) fn emit(
             let mut file_options = options.clone();
             file_options.module_kind = project.module_kind(id, options.module_kind);
             file_options.isolated_modules |= options.verbatim_module_syntax;
+            // Native layout uses original boundary ownership for printing,
+            // independently of whether the host publishes a source map.
+            file_options.source_map |=
+                options.javascript_layout == crate::JavaScriptLayout::TypeScript;
             let (emitted, strict_runtime) = if options.emit_declaration_only {
                 (
                     EmittedJavaScript {
@@ -196,23 +215,40 @@ pub(crate) fn emit(
             }
             let source_map = (options.source_map && !options.emit_declaration_only)
                 .then(|| source_map(id, &checked_module.module.source, &emitted, options));
+            let mut declaration_origins = BTreeMap::new();
             let declaration = options
                 .declaration
                 .then(|| {
-                    let context = inferred_declarations::Context::new(checked_module, project)?;
-                    emit_declaration(
-                        &inferred_returns::declaration_module(checked_module),
+                    let order = literal_order::Order::new(&checked_module.module, options)?;
+                    let mut context = inferred_declarations::Context::new(
+                        checked_module,
+                        project,
+                        &order,
+                        options,
+                    )?;
+                    let text = emit_declaration(
+                        &inferred_returns::declaration_module(checked_module, &order),
                         &checked_module.symbols,
                         Some(&context),
                         options,
-                    )
+                    )?;
+                    declaration_origins = context.take_map_origins();
+                    Ok::<_, Diagnostic>(text)
                 })
                 .transpose()?;
             let declaration = declaration.map(|text| output_options::format_text(text, options));
             let declaration_map = if options.declaration_map {
                 declaration
                     .as_deref()
-                    .map(|text| declaration_maps::build(id, &checked_module.module, text, options))
+                    .map(|text| {
+                        declaration_maps::build(
+                            id,
+                            &checked_module.module,
+                            text,
+                            &declaration_origins,
+                            options,
+                        )
+                    })
                     .transpose()?
             } else {
                 None
@@ -382,16 +418,17 @@ fn emit_javascript(
     let emitting_module = if options.verbatim_module_syntax {
         std::borrow::Cow::Borrowed(module)
     } else {
-        type_elision::queries(module)
+        type_elision::queries(module, project, options)
     };
     let module = emitting_module.as_ref();
     let mut edits = module.edits.clone();
     output_options::erase_type_comments(module, &mut edits);
     if wrapper == crate::ModuleKind::System {
-        system::validate(module)?;
+        system::validate(module, options)?;
     }
     let lexical = targets::es5::prepare(module, project, options, &mut edits)?;
     type_elision::lower(module, options.module_kind, &mut edits);
+    node_imports::lower(module, options, &mut edits);
     for declaration in &module.declarations {
         let (specifier, span) = match declaration {
             Declaration::Import(import) if !import.is_type_only() => {
@@ -430,49 +467,41 @@ fn emit_javascript(
             replacement: format!("{quote}{emitted_specifier}{quote}"),
         });
     }
-    let signatures = classes::overload_signature_erasures(module);
-    // Whole-member erasure owns its modifier/annotation edits as well.
-    edits.retain(|edit| {
-        !signatures
-            .iter()
-            .any(|signature| edit.start >= signature.start && edit.end <= signature.end)
-    });
-    edits.extend(signatures);
-    // CommonJS name rewriting goes first so that the lowerings below, which copy
-    // or move source text (a static initializer, a decorator expression), take
-    // the rewritten text with them.
-    let references = if options.module_kind == crate::compiler::ModuleKind::CommonJs {
-        commonjs::lower_commonjs(
-            module,
-            options,
-            &mut edits,
-            wrapper == crate::ModuleKind::System,
-        )?
-    } else {
-        BTreeMap::new()
-    };
-    class_lowering::lower_class_members(module, options, &mut edits)?;
-    enums::lower_enums(module, project, exported_enums, options, &mut edits)?;
-    namespaces::lower_namespaces(module, options, &mut edits)?;
-    if options.experimental_decorators {
-        legacy_decorators::lower_legacy_decorators(module, options, &mut edits)?;
-    } else {
-        decorators::lower_decorators(module, options, &mut edits)?;
-    }
-    jsx::lower_jsx(module, options, &references, &mut edits)?;
+    javascript_maps::separate_arrow_entries(module, options, &mut edits);
+    module_lowering::lower(
+        module,
+        project,
+        exported_enums,
+        options,
+        &mut edits,
+        wrapper,
+    )?;
     let plan = strict_boundaries::plan_emission(module, options)?;
     let mut strict_runtime = None;
     if let Some((strict_edits, record)) = plan {
         edits.extend(strict_edits);
         strict_runtime = Some(record);
     }
+    let token_anchors = if options.source_map {
+        javascript_maps::token_anchors(module, options, &edits)
+    } else {
+        BTreeMap::new()
+    };
+    javascript_maps::separate_method_entries(module, options, &token_anchors, &mut edits);
     let emitted = decorators::targets::lower(
-        apply_edits_with_token_provenance(
+        apply_edits_with_anchors(
             &module.source,
             edits,
             options
                 .source_map
                 .then_some(options.limits.max_source_map_segments),
+            token_anchors,
+            if options.source_map {
+                javascript_maps::token_end_anchors(module, options)
+            } else {
+                BTreeMap::new()
+            },
+            None,
             options.source_map && options.diagnostic_source_map,
         ),
         module,
@@ -480,8 +509,21 @@ fn emit_javascript(
         options,
     )?;
     let emitted = targets::lower(emitted, module, options)?;
-    let emitted = targets::es5::lower(emitted, module, options, &lexical)?;
-    helper_selection::validate(&emitted, module, options)?;
+    let emitted = targets::es5::lower_module(
+        emitted,
+        module,
+        options,
+        &lexical,
+        wrapper,
+        targets::es5::ClassContext::for_project(project),
+    )?;
+    let emitted = if wrapper == crate::ModuleKind::System {
+        targets::es5::lower_system_bindings(emitted, module, options)?
+    } else {
+        emitted
+    };
+    let emitted = helper_selection::lower(emitted, module, project, options)?;
+    let emitted = type_elision::preserve_module_identity(emitted, module, options);
     let emitted = if wrapper == crate::ModuleKind::System {
         system::wrap(
             emitted,
@@ -493,7 +535,9 @@ fn emit_javascript(
         emitted
     };
     let emitted = module_wrappers::wrap(emitted, module, options, wrapper);
-    let emitted = output_options::format_javascript(emitted, module, options)?;
+    let emitted = targets::lower_string_literals(emitted, module, options)?;
+    let emitted = native_layout::format(emitted, module, project, options)?;
+    let emitted = output_options::format_javascript(emitted, module, project, options)?;
     if let Some(record) = &mut strict_runtime {
         record.helper_import.expected_text =
             output_options::format_text(record.helper_import.expected_text.clone(), options);
@@ -583,18 +627,34 @@ fn apply_edits(source: &str, edits: Vec<TextEdit>) -> EmittedJavaScript {
     apply_edits_with_provenance(source, edits, None)
 }
 
+/// Provenance for a compiler-owned insertion, such as a selected runtime check.
+pub(crate) fn source_anchor(offset: usize) -> String {
+    relocations::source_anchor(offset)
+}
+
 fn apply_edits_with_provenance(
     source: &str,
     edits: Vec<TextEdit>,
     segment_limit: Option<usize>,
 ) -> EmittedJavaScript {
-    apply_edits_with_token_provenance(source, edits, segment_limit, false)
+    apply_edits_with_anchors(
+        source,
+        edits,
+        segment_limit,
+        BTreeMap::new(),
+        BTreeMap::new(),
+        None,
+        false,
+    )
 }
 
-fn apply_edits_with_token_provenance(
+fn apply_edits_with_anchors(
     source: &str,
     mut edits: Vec<TextEdit>,
     segment_limit: Option<usize>,
+    token_anchors: BTreeMap<usize, Option<usize>>,
+    token_end_anchors: BTreeMap<usize, usize>,
+    copied_boundaries: Option<Vec<usize>>,
     diagnostic_source_map: bool,
 ) -> EmittedJavaScript {
     edits.sort_by_key(|edit| (edit.start, edit.end));
@@ -604,12 +664,22 @@ fn apply_edits_with_token_provenance(
     let snapshot = relocating.then(|| edits.clone());
     let mut emitted =
         ProvenanceEmitter::new(source, source.len(), segment_limit, diagnostic_source_map);
+    emitted.token_anchors = token_anchors;
+    emitted.token_end_anchors = token_end_anchors;
+    emitted.copied_boundaries = copied_boundaries;
     let mut cursor = 0usize;
     for edit in edits {
         if edit.start < cursor || edit.end < edit.start || edit.end > source.len() {
             // A nested erase is fully covered by its outer erase.  Parser
             // ownership produces these intentionally for `declare function`.
             continue;
+        }
+        if cursor == 0
+            && emitted.javascript.is_empty()
+            && source[..edit.start].trim_start().starts_with("/*")
+            && !edit.replacement.is_empty()
+        {
+            emitted.mark(0);
         }
         emitted.copy(&source[cursor..edit.start], cursor);
         let parts = snapshot
@@ -620,13 +690,20 @@ fn apply_edits_with_token_provenance(
             || edit.replacement.clone(),
             |parts| parts.iter().map(relocations::Part::text).collect(),
         );
+        let ends_explicit = parts.as_ref().is_some_and(|parts| {
+            matches!(
+                parts.last(),
+                Some(relocations::Part::Unmapped | relocations::Part::Anchor(_))
+            )
+        });
         if replacement.is_empty() {
             // Preserve physical lines so line-level source maps, diagnostics,
             // and ordinary text diffs remain stable after type erasure.
-            emitted.preserve_line_breaks(&source[edit.start..edit.end], edit.start);
+            emitted.preserve_line_breaks(&source[edit.start..edit.end]);
         } else if segment_limit.is_some()
             && (decorators::is_helper_insertion(&edit)
-                || legacy_decorators::is_helper_insertion(&edit))
+                || legacy_decorators::is_helper_insertion(&edit)
+                || (edit.start == edit.end && parts.is_none()))
         {
             emitted.insert_unmapped(&replacement);
         } else if let Some(parts) = parts {
@@ -636,6 +713,9 @@ fn apply_edits_with_token_provenance(
                     relocations::Part::Generated(text) if anchored => {
                         emitted.append_generated(&text);
                         anchored = false;
+                    }
+                    relocations::Part::Generated(text) if edit.start == edit.end => {
+                        emitted.insert_unmapped(&text);
                     }
                     relocations::Part::Generated(text) => emitted.replace(&text, edit.start),
                     relocations::Part::Anchor(offset) => {
@@ -649,6 +729,9 @@ fn apply_edits_with_token_provenance(
                             emitted.insert_unmapped("");
                             anchored = true;
                         }
+                    }
+                    relocations::Part::Inherited => {
+                        anchored = true;
                     }
                     relocations::Part::Relocated {
                         text,
@@ -665,7 +748,12 @@ fn apply_edits_with_token_provenance(
         } else {
             emitted.replace(&replacement, edit.start);
         }
-        if segment_limit.is_none() || !replacement.is_empty() {
+        if segment_limit.is_none()
+            || (!replacement.is_empty()
+                && edit.start != edit.end
+                && !ends_explicit
+                && !replacement.ends_with(['\r', '\n']))
+        {
             emitted.mark(edit.end);
         }
         cursor = edit.end;
@@ -676,13 +764,23 @@ fn apply_edits_with_token_provenance(
 
 fn type_to_ts(value: &Type) -> String {
     match value {
+        Type::RuntimeQualified { semantic, .. } => type_to_ts(semantic),
         Type::Conditional(_)
+        | Type::StringMapping(_)
+        | Type::InferenceBarrier(_)
         | Type::Infer(_)
         | Type::Mapped(_)
         | Type::TemplateLiteral(_)
         | Type::Readonly(_)
         | Type::IndexedRecord { .. } => value.operator_text(type_to_ts).expect("operator type"),
-        Type::KeyOf(value) => format!("keyof {}", type_to_ts(value)),
+        Type::KeyOf(value) => {
+            let operand = type_to_ts(value);
+            if value.needs_parentheses_after_keyof() {
+                format!("keyof ({operand})")
+            } else {
+                format!("keyof {operand}")
+            }
+        }
         Type::IndexedAccess { object, index, .. } => {
             format!("{}[{}]", type_to_ts(object), type_to_ts(index))
         }
@@ -701,11 +799,14 @@ fn type_to_ts(value: &Type) -> String {
         Type::Number => "number".to_string(),
         Type::String => "string".to_string(),
         Type::Literal(value) => value.clone(),
+        Type::StringLiteral(value) => value.declaration_text(),
+        Type::Intrinsic(_) => "intrinsic".to_string(),
         Type::Named { name, arguments } if arguments.is_empty() => {
             crate::parser::source_type_name(name).to_string()
         }
         Type::Named { name, arguments } => format!(
-            "{name}<{}>",
+            "{}<{}>",
+            crate::parser::source_type_name(name),
             arguments
                 .iter()
                 .map(type_to_ts)
@@ -786,7 +887,14 @@ fn type_to_ts(value: &Type) -> String {
             .join(" | "),
         Type::Intersection(values) => values
             .iter()
-            .map(type_to_ts)
+            .map(|value| {
+                let text = type_to_ts(value);
+                if matches!(value, Type::Union(_)) {
+                    format!("({text})")
+                } else {
+                    text
+                }
+            })
             .collect::<Vec<_>>()
             .join(" & "),
     }
@@ -831,9 +939,14 @@ struct ProvenanceEmitter<'a> {
     diagnostic_source_map: bool,
     overflowed: bool,
     tokens: Vec<crate::syntax::Token>,
+    line_comment_starts: BTreeSet<usize>,
+    line_comment_ends: BTreeSet<usize>,
     source_cursor: usize,
     source_line: usize,
     source_column: usize,
+    token_anchors: BTreeMap<usize, Option<usize>>,
+    token_end_anchors: BTreeMap<usize, usize>,
+    copied_boundaries: Option<Vec<usize>>,
 }
 
 impl<'a> ProvenanceEmitter<'a> {
@@ -843,6 +956,15 @@ impl<'a> ProvenanceEmitter<'a> {
         segment_limit: Option<usize>,
         diagnostic_source_map: bool,
     ) -> Self {
+        let tokens = if segment_limit.is_some() {
+            crate::syntax::lex("<source-map>", source).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let comments = output_options::comment_ranges_in_trivia(source, &tokens)
+            .into_iter()
+            .filter(|range| source[range.clone()].starts_with("//"))
+            .collect::<Vec<_>>();
         Self {
             source,
             javascript: String::with_capacity(capacity),
@@ -852,83 +974,110 @@ impl<'a> ProvenanceEmitter<'a> {
             segment_limit,
             diagnostic_source_map,
             overflowed: false,
-            tokens: if segment_limit.is_some() {
-                crate::syntax::lex("<source-map>", source).unwrap_or_default()
-            } else {
-                Vec::new()
-            },
+            tokens,
+            line_comment_starts: comments.iter().map(|range| range.start).collect(),
+            line_comment_ends: comments.iter().map(|range| range.end).collect(),
             source_cursor: 0,
             source_line: 0,
             source_column: 0,
+            token_anchors: BTreeMap::new(),
+            token_end_anchors: BTreeMap::new(),
+            copied_boundaries: None,
         }
     }
 
     fn copy(&mut self, value: &str, source_offset: usize) {
+        if let Some(boundaries) = &self.copied_boundaries {
+            let mut index = boundaries.partition_point(|offset| *offset < source_offset);
+            self.mark(source_offset);
+            let mut characters = value.char_indices().peekable();
+            while let Some((offset, character)) = characters.next() {
+                let position = source_offset + offset;
+                if self.copied_boundaries.as_ref().unwrap().get(index) == Some(&position) {
+                    self.mark(position);
+                    index += 1;
+                }
+                self.push(
+                    character,
+                    characters.peek().map(|(_, character)| *character),
+                );
+            }
+            if self.copied_boundaries.as_ref().unwrap().get(index)
+                == Some(&(source_offset + value.len()))
+            {
+                self.mark(source_offset + value.len());
+            }
+            return;
+        }
         let mut token_index = self
             .tokens
             .partition_point(|token| token.end <= source_offset);
-        if self.segment_limit.is_none() || source_offset == 0 {
+        if !value.is_empty()
+            && (self.segment_limit.is_none()
+                || (source_offset == 0 && self.source.starts_with("//"))
+                || (source_offset == 0
+                    && self.javascript.is_empty()
+                    && self.source.starts_with("/*")
+                    && self
+                        .tokens
+                        .first()
+                        .is_some_and(|token| value.len() >= token.end)))
+        {
             self.mark(source_offset);
         }
         let mut characters = value.char_indices().peekable();
         while let Some((offset, character)) = characters.next() {
             let position = source_offset + offset;
-            if let Some(token) = self.tokens.get(token_index) {
-                // The lexer keeps a template, including its substitutions,
-                // in one token. Every unchanged character boundary inside it
-                // has exact copy provenance; no nested token scan or guessed
-                // nearest source-map segment is needed. The existing segment
-                // cap also bounds these denser diagnostic-only positions.
-                let copied_template_position = self.diagnostic_source_map
-                    && token.kind == crate::syntax::TokenKind::Template
-                    && token.start <= position
-                    && position < token.end;
-                if copied_template_position
-                    || token.start == position
-                        && token.kind != crate::syntax::TokenKind::Eof
-                        && (self.diagnostic_source_map
-                            || token_maps::mark_start(self.source, &self.tokens, token_index))
-                {
-                    self.mark(position);
+            if let Some(&anchor) = self.token_anchors.get(&position) {
+                if let Some(anchor) = anchor {
+                    self.mark(anchor);
+                } else {
+                    self.insert_unmapped("");
                 }
+            } else if self.line_comment_starts.contains(&position)
+                || self.line_comment_ends.contains(&position)
+                || self.tokens.get(token_index).is_some_and(|token| {
+                    let template_character = self.diagnostic_source_map
+                        && token.kind == crate::syntax::TokenKind::Template
+                        && token.start <= position
+                        && position < token.end;
+                    template_character
+                        || token.start == position
+                            && token.kind != crate::syntax::TokenKind::Eof
+                            && (self.diagnostic_source_map
+                                || token_maps::mark_start(self.source, &self.tokens, token_index))
+                })
+            {
+                self.mark(position);
             }
             let next = characters.peek().map(|(_, character)| *character);
-            if self.segment_limit.is_some() && is_line_break(character, next) {
-                let line_start = self.source[..position]
-                    .rfind('\n')
-                    .map_or(0, |index| index + 1);
-                if self.source[line_start..position]
-                    .trim_start()
-                    .starts_with("//")
-                {
-                    self.mark(position);
-                }
-            }
             self.push(character, next);
             if let Some(token) = self.tokens.get(token_index) {
                 if token.end == position + character.len_utf8() {
-                    if token_maps::mark_end(token) {
+                    if let Some(&anchor) = self.token_end_anchors.get(&token.end) {
+                        self.mark(anchor);
+                    } else if self.token_anchors.get(&token.start) != Some(&None)
+                        && !(token.is("{") && self.token_anchors.contains_key(&token.start))
+                        && token_maps::mark_end(&self.tokens, token_index)
+                    {
                         self.mark(token.end);
                     }
                     token_index += 1;
                 }
             }
-            if is_line_break(character, next) && position + character.len_utf8() < self.source.len()
-            {
-                self.mark(source_offset + offset + character.len_utf8());
-            }
+        }
+        let end = source_offset + value.len();
+        if !value.is_empty() && self.line_comment_ends.contains(&end) {
+            self.mark(end);
         }
     }
 
-    fn preserve_line_breaks(&mut self, value: &str, source_offset: usize) {
-        let mut characters = value.char_indices().peekable();
-        while let Some((offset, character)) = characters.next() {
-            let next = characters.peek().map(|(_, character)| *character);
+    fn preserve_line_breaks(&mut self, value: &str) {
+        let mut characters = value.chars().peekable();
+        while let Some(character) = characters.next() {
+            let next = characters.peek().copied();
             if matches!(character, '\r' | '\n') {
                 self.push(character, next);
-                if is_line_break(character, next) {
-                    self.mark(source_offset + offset + character.len_utf8());
-                }
             }
         }
     }
@@ -1046,7 +1195,6 @@ fn is_line_break(character: char, next: Option<char>) -> bool {
     character == '\n' || (character == '\r' && next != Some('\n'))
 }
 
-#[cfg(test)]
 fn source_line_column(source: &str, offset: usize) -> (usize, usize) {
     let prefix = &source[..offset];
     let mut line = 0usize;

@@ -5,6 +5,8 @@
 //! Array/call spread preserves receiver evaluation and sparse array entries.
 
 use super::*;
+use crate::emitter::relocations;
+mod origins;
 
 pub(super) fn lower(
     mut emitted: EmittedJavaScript,
@@ -25,28 +27,72 @@ pub(super) fn lower(
         let Some((open, close, parts, call)) = candidate(&tokens) else {
             return Ok(emitted);
         };
-        let append = unused_name(&emitted.javascript, "spread_array", &mut sequence);
-        let invoke = unused_name(&emitted.javascript, "spread_call", &mut sequence);
+        let external = crate::emitter::helper_selection::external(options);
+        let append = if external {
+            crate::emitter::helper_selection::reference(&emitted.javascript, "__spreadArray")
+        } else {
+            unused_name(&emitted.javascript, "spread_array", &mut sequence)
+        };
+        let invoke = if external {
+            "(function(callee,receiver,values){return Function.prototype.apply.call(callee,receiver,values);})".to_string()
+        } else {
+            unused_name(&emitted.javascript, "spread_call", &mut sequence)
+        };
+        let construct = if external {
+            "(function(callee,values){var bound=Function.prototype.bind.apply(callee,[null].concat(values));return new bound();})".to_string()
+        } else {
+            unused_name(&emitted.javascript, "spread_construct", &mut sequence)
+        };
         let iterator = unused_name(&emitted.javascript, "spread_iterator", &mut sequence);
         let step = unused_name(&emitted.javascript, "spread_step", &mut sequence);
+        let direct = external && call && parts.len() == 1 && parts[0].2;
+        let arguments_end = parts.last().map(|(_, end, _)| tokens[end - 1].end);
+        let mut construction_end = None;
         let mut array = "[]".to_string();
         for (first, end, spread) in parts {
             let begin = first + usize::from(spread);
             let source = if begin < end {
-                &emitted.javascript[tokens[begin].start..tokens[end - 1].end]
+                relocations::relocated_verbatim(tokens[begin].start, tokens[end - 1].end)
             } else {
-                ""
+                String::new()
             };
             let source = if spread {
-                format!("({source})")
+                format!(
+                    "({source}{})",
+                    relocations::source_anchor(tokens[end - 1].end)
+                )
             } else {
                 let hole = !call && (begin == end || end > begin && tokens[end - 1].is(","));
                 format!("[{source}{}]", if hole { "," } else { "" })
             };
-            array = format!(
-                "{append}({array}, {source}, {spread}, {})",
-                options.downlevel_iteration
-            );
+            array = if direct {
+                if options.downlevel_iteration {
+                    format!(
+                        "{}({source})",
+                        crate::emitter::helper_selection::reference(&emitted.javascript, "__read")
+                    )
+                } else {
+                    source
+                }
+            } else if external {
+                let values = if spread && options.downlevel_iteration {
+                    format!(
+                        "{}({source})",
+                        crate::emitter::helper_selection::reference(&emitted.javascript, "__read")
+                    )
+                } else {
+                    source
+                };
+                format!(
+                    "{append}({array}, {values}, {})",
+                    spread && !options.downlevel_iteration
+                )
+            } else {
+                format!(
+                    "{append}({array}, {source}, {spread}, {})",
+                    options.downlevel_iteration
+                )
+            };
         }
         let mut edits = Vec::new();
         let (start, replacement) = if call {
@@ -57,7 +103,7 @@ pub(super) fn lower(
                     "spread callee was not retained",
                 )
             })?;
-            if tokens[start].is("new") || tokens[start].is("super") {
+            if tokens[start].is("super") {
                 return Err(unsupported(
                     module,
                     &SourceSpan::new(&module.id, 0, 0),
@@ -71,10 +117,18 @@ pub(super) fn lower(
             } else {
                 None
             };
-            let replacement = if let Some(receiver_end) = receiver_end.filter(|end| *end > start) {
+            let replacement = if tokens[start].is("new") {
+                construction_end = arguments_end;
+                let callee = relocations::relocated_verbatim(tokens[start].end, tokens[open].start);
+                format!("{construct}(({callee}), {array})")
+            } else if let Some(receiver_end) = receiver_end.filter(|end| *end > start) {
                 let temporary = unused_name(&emitted.javascript, "spread_receiver", &mut sequence);
-                let receiver = &emitted.javascript[tokens[start].start..tokens[receiver_end].start];
-                let member = &emitted.javascript[tokens[receiver_end].start..tokens[open].start];
+                let receiver = relocations::relocated_verbatim(
+                    tokens[start].start,
+                    tokens[receiver_end].start,
+                );
+                let member =
+                    relocations::relocated_verbatim(tokens[receiver_end].start, tokens[open].start);
                 let insertion = directive_end(&tokens);
                 edits.push(TextEdit {
                     start: insertion,
@@ -83,21 +137,44 @@ pub(super) fn lower(
                 });
                 format!("({temporary} = ({receiver}), {invoke}({temporary}{member}, {temporary}, {array}))")
             } else {
-                let callee = &emitted.javascript[tokens[start].start..tokens[open].start];
-                format!("{invoke}(({callee}), void 0, {array})")
+                let callee =
+                    relocations::relocated_verbatim(tokens[start].start, tokens[open - 1].end);
+                origins::invoke(
+                    &invoke,
+                    &callee,
+                    &array,
+                    external,
+                    tokens[start].start,
+                    tokens[open - 1].end,
+                )
             };
             (tokens[start].start, replacement)
         } else {
-            (tokens[open].start, array)
+            (
+                tokens[open].start,
+                format!(
+                    "{}{array}",
+                    relocations::source_anchor(tokens[open - 1].start)
+                ),
+            )
         };
-        let helper = include_str!("../spread_helpers.v1.js")
-            .replace("__blueice_target_spread_array", &append)
-            .replace("__blueice_target_spread_call", &invoke)
-            .replace("__blueice_target_iterator", &iterator)
-            .replace("__blueice_target_step_result", &step);
-        let iterator_helper = include_str!("../iteration_helpers.v1.js")
-            .replace("__blueice_target_iterator", &iterator)
-            .replace("__blueice_target_step_result", &step);
+        let helper = if external {
+            String::new()
+        } else {
+            include_str!("../spread_helpers.v1.js")
+                .replace("__blueice_target_spread_array", &append)
+                .replace("__blueice_target_spread_call", &invoke)
+                .replace("__blueice_target_spread_construct", &construct)
+                .replace("__blueice_target_iterator", &iterator)
+                .replace("__blueice_target_step_result", &step)
+        };
+        let iterator_helper = if external {
+            String::new()
+        } else {
+            include_str!("../iteration_helpers.v1.js")
+                .replace("__blueice_target_iterator", &iterator)
+                .replace("__blueice_target_step_result", &step)
+        };
         let insertion = directive_end(&tokens);
         edits.push(TextEdit {
             start: insertion,
@@ -109,64 +186,82 @@ pub(super) fn lower(
             end: tokens[close].end,
             replacement,
         });
-        emitted = mapped_edits(emitted, edits);
+        emitted = if let Some(operand_end) = construction_end {
+            origins::complete_construction(emitted, edits, tokens[close].end, operand_end)
+        } else {
+            mapped_edits(emitted, edits)
+        };
     }
 }
 
 type Candidate = (usize, usize, Vec<(usize, usize, bool)>, bool);
 
 fn candidate(tokens: &[Token]) -> Option<Candidate> {
-    for open in (1..tokens.len()).rev() {
-        let call = tokens[open].is("(")
-            && (tokens[open - 1].kind == TokenKind::Identifier
-                || matches!(tokens[open - 1].text.as_str(), ")" | "]")
-                || open >= 2 && tokens[open - 2].is("."));
-        let array = tokens[open].is("[")
-            && matches!(
-                tokens[open - 1].text.as_str(),
-                "=" | "(" | "[" | "," | ":" | "return" | "=>"
-            );
-        if !(call || array)
-            || call && open >= 2 && matches!(tokens[open - 2].text.as_str(), "function" | "*")
-        {
+    (1..tokens.len())
+        .rev()
+        .find_map(|open| candidate_at(tokens, open))
+}
+
+/// A lowered construction uses the established complete class helper ABI.
+/// Share the exact spread operand analysis with the lowering pass.
+pub(super) fn has_constructor_spread(tokens: &[Token]) -> bool {
+    (1..tokens.len()).any(|open| {
+        candidate_at(tokens, open).is_some_and(|(_, _, _, call)| {
+            call && exponentiation::operand_start(tokens, open)
+                .is_some_and(|start| tokens[start].is("new"))
+        })
+    })
+}
+
+fn candidate_at(tokens: &[Token], open: usize) -> Option<Candidate> {
+    let call = tokens[open].is("(")
+        && (tokens[open - 1].kind == TokenKind::Identifier
+            || matches!(tokens[open - 1].text.as_str(), ")" | "]")
+            || open >= 2 && tokens[open - 2].is("."));
+    let array = tokens[open].is("[")
+        && matches!(
+            tokens[open - 1].text.as_str(),
+            "=" | "(" | "[" | "," | ":" | "return" | "=>"
+        );
+    if !(call || array)
+        || call && open >= 2 && matches!(tokens[open - 2].text.as_str(), "function" | "*")
+    {
+        return None;
+    }
+    let close = exponentiation::matching_close(tokens, open)?;
+    let mut parts = Vec::new();
+    let mut start = open + 1;
+    let mut index = start;
+    while index < close {
+        if matches!(tokens[index].text.as_str(), "(" | "[" | "{") {
+            index = exponentiation::matching_close(tokens, index)? + 1;
             continue;
         }
-        let close = exponentiation::matching_close(tokens, open)?;
-        let mut parts = Vec::new();
-        let mut start = open + 1;
-        let mut index = start;
-        while index < close {
-            if matches!(tokens[index].text.as_str(), "(" | "[" | "{") {
-                index = exponentiation::matching_close(tokens, index)? + 1;
+        if tokens[index].is(",") {
+            parts.push((start, index));
+            start = index + 1;
+        }
+        index += 1;
+    }
+    if start < close {
+        parts.push((start, close));
+    }
+    if !parts
+        .iter()
+        .any(|&(first, end)| first < end && tokens[first].is("..."))
+    {
+        return None;
+    }
+    let mut groups: Vec<(usize, usize, bool)> = Vec::new();
+    for (first, end) in parts {
+        let spread = first < end && tokens[first].is("...");
+        if !spread {
+            if let Some(previous) = groups.last_mut().filter(|group| !group.2) {
+                previous.1 = end;
                 continue;
             }
-            if tokens[index].is(",") {
-                parts.push((start, index));
-                start = index + 1;
-            }
-            index += 1;
         }
-        if start < close {
-            parts.push((start, close));
-        }
-        if !parts
-            .iter()
-            .any(|&(first, end)| first < end && tokens[first].is("..."))
-        {
-            continue;
-        }
-        let mut groups: Vec<(usize, usize, bool)> = Vec::new();
-        for (first, end) in parts {
-            let spread = first < end && tokens[first].is("...");
-            if !spread {
-                if let Some(previous) = groups.last_mut().filter(|group| !group.2) {
-                    previous.1 = end;
-                    continue;
-                }
-            }
-            groups.push((first, end, spread));
-        }
-        return Some((open, close, groups, call));
+        groups.push((first, end, spread));
     }
-    None
+    Some((open, close, groups, call))
 }

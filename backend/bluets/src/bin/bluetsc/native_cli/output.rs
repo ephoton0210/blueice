@@ -5,14 +5,21 @@
 //! Native emission replaces individual artifacts and preserves project inputs.
 
 use super::*;
-use std::io::Write;
+use crate::publication_ownership::{self, OwnedOutputs};
+
+pub(super) struct Published {
+    pub(super) paths: Vec<PathBuf>,
+    pub(super) declarations: BTreeMap<PathBuf, PathBuf>,
+    pub(super) runtimes: BTreeMap<PathBuf, PathBuf>,
+}
 
 pub(super) fn publish(
     invocation: &Invocation,
     summary: &CompileSummary,
     loader: &FileLoader,
     source_files: &[PathBuf],
-) -> io::Result<Vec<PathBuf>> {
+    retirement: publication_ownership::RetirementPolicy,
+) -> io::Result<Published> {
     let metadata = build_metadata(invocation, summary, package_manifest(invocation, loader));
     let project = invocation.project_config.as_ref().expect("native project");
     if invocation.options.runtime_policy == RuntimePolicy::StrictRuntime {
@@ -46,7 +53,10 @@ pub(super) fn publish(
             &metadata,
         )?;
         let mut emitted = Vec::new();
+        let mut declarations = BTreeMap::new();
+        let mut runtimes = BTreeMap::new();
         for (module, artifact) in &summary.artifacts {
+            let source = invocation.root.join(module);
             let relative = tsconfig::emitted_path(module, &metadata)?;
             let extension =
                 output_extension(&relative, invocation.options.jsx == Some(JsxMode::Preserve));
@@ -55,8 +65,12 @@ pub(super) fn publish(
                 emitted.push(path.with_extension(format!("{extension}.map")));
             }
             if artifact.declaration.is_some() {
-                emitted.push(path.with_extension(node_modules::declaration_extension(extension)));
+                let declaration =
+                    path.with_extension(node_modules::declaration_extension(extension));
+                declarations.insert(source.clone(), declaration.clone());
+                emitted.push(declaration);
             }
+            runtimes.insert(source, path.clone());
             emitted.push(path);
         }
         emitted.extend([
@@ -67,10 +81,16 @@ pub(super) fn publish(
             emitted.push(out.join("bluetsc.importmap.json"));
         }
         emitted.sort();
-        return Ok(emitted);
+        return Ok(Published {
+            paths: emitted,
+            declarations,
+            runtimes,
+        });
     }
     strict_publish::verify(&metadata, &summary.artifacts, &summary.declaration_modules)?;
     let mut writes = BTreeMap::new();
+    let mut declarations = BTreeMap::new();
+    let mut runtimes = BTreeMap::new();
     for (module, artifact) in &summary.artifacts {
         let source = invocation.root.join(module);
         let relative = tsconfig::emitted_path(module, &metadata)?;
@@ -100,7 +120,13 @@ pub(super) fn publish(
                     blueice_bluets::NewLine::Lf => "\n",
                     blueice_bluets::NewLine::CrLf => "\r\n",
                 };
-                javascript.push_str(&format!("{newline}//# sourceMappingURL={url}{newline}"));
+                if invocation.options.javascript_layout
+                    == blueice_bluets::JavaScriptLayout::TypeScript
+                {
+                    javascript.push_str(&format!("//# sourceMappingURL={url}"));
+                } else {
+                    javascript.push_str(&format!("{newline}//# sourceMappingURL={url}{newline}"));
+                }
                 if !invocation.inline_source_map {
                     insert(
                         &mut writes,
@@ -128,9 +154,11 @@ pub(super) fn publish(
                     map.to_json().into_bytes(),
                 )?;
             }
+            declarations.insert(source.clone(), path.clone());
             insert(&mut writes, path, declaration.into_bytes())?;
         }
         if !invocation.options.emit_declaration_only {
+            runtimes.insert(source.clone(), javascript_path.clone());
             insert(&mut writes, javascript_path, javascript.into_bytes())?;
         }
     }
@@ -162,10 +190,102 @@ pub(super) fn publish(
         }
     }
     let paths = writes.keys().cloned().collect();
-    for (path, contents) in writes {
-        atomic_write(&path, &contents, &invocation.root)?;
+    let receipt = publication_ownership::PrivateState::new(&invocation.root, &project.config_path)?;
+    let mut previous = receipt.read()?;
+    // Migrate the earlier project-local receipt in the same public file plan.
+    // Its bytes must still prove ownership before it can be retired.
+    let legacy_receipt = project.config_path.with_extension("bluetsc.outputs.json");
+    authorize(&legacy_receipt, &invocation.root)?;
+    if fs::symlink_metadata(&legacy_receipt).is_ok() {
+        let legacy = OwnedOutputs::read(&invocation.root, &legacy_receipt)?;
+        previous.extend_rebased(&legacy, &invocation.root, &invocation.root)?;
+        previous.insert_existing(&invocation.root, &legacy_receipt)?;
     }
-    Ok(paths)
+    if let Some(manifest) = legacy_manifest_to_retire(invocation, source_files, &metadata)? {
+        let out = manifest.parent().expect("legacy manifest parent");
+        previous.extend_rebased(&OwnedOutputs::legacy(out)?, out, &invocation.root)?;
+        previous.insert_existing(&invocation.root, &manifest)?;
+    }
+    let owned = OwnedOutputs::from_writes(&invocation.root, &writes)?;
+    let retired = previous.retired_with_policy(&invocation.root, &owned, retirement)?;
+    for path in &retired {
+        let canonical = fs::canonicalize(path).ok();
+        if source_files
+            .iter()
+            .chain(project.config_inputs.iter())
+            .chain(project.files.iter())
+            .any(|input| input == path || canonical.as_ref() == Some(input))
+        {
+            return Err(io::Error::other(
+                "output retirement would replace a project input",
+            ));
+        }
+    }
+    if !writes.is_empty() || !retired.is_empty() || receipt.exists() {
+        publication_ownership::publish(&invocation.root, writes, retired, &receipt, &owned)?;
+    }
+    Ok(Published {
+        paths,
+        declarations,
+        runtimes,
+    })
+}
+
+fn legacy_manifest_to_retire(
+    invocation: &Invocation,
+    source_files: &[PathBuf],
+    metadata: &BuildMetadata,
+) -> io::Result<Option<PathBuf>> {
+    let Some(out) = &invocation.out_dir else {
+        return Ok(None);
+    };
+    let path = out.join("bluetsc.manifest.json");
+    let information = match fs::symlink_metadata(&path) {
+        Ok(information) => information,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if information.file_type().is_symlink() {
+        return Err(io::Error::other(
+            "cannot retire symlinked publication metadata",
+        ));
+    }
+    if !information.is_file() || information.len() > 8 * 1024 * 1024 {
+        return Ok(None);
+    }
+    authorize(&path, &invocation.root)?;
+    let contents = match fs::read(&path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&contents) else {
+        return Ok(None);
+    };
+    let owned = value["languageVersion"] == metadata.language_version
+        && value["classHelperVersion"] == metadata.class_helper_version
+        && value["entries"].is_array()
+        && value["fingerprint"].as_str().is_some_and(|fingerprint| {
+            fingerprint
+                .strip_prefix("bts-project-")
+                .is_some_and(|hash| {
+                    hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+        });
+    if !owned {
+        return Ok(None);
+    }
+    let project = invocation.project_config.as_ref().expect("native project");
+    let canonical = fs::canonicalize(&path)?;
+    if source_files
+        .iter()
+        .chain(project.config_inputs.iter())
+        .chain(project.files.iter())
+        .any(|input| input == &path || input == &canonical)
+    {
+        return Err(io::Error::other("publication metadata is a project input"));
+    }
+    Ok(Some(path))
 }
 fn insert(
     writes: &mut BTreeMap<PathBuf, Vec<u8>>,
@@ -204,31 +324,6 @@ fn authorize(path: &Path, root: &Path) -> io::Result<()> {
         }
     }
 }
-fn atomic_write(path: &Path, contents: &[u8], root: &Path) -> io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::other("output has no parent"))?;
-    fs::create_dir_all(parent)?;
-    authorize(path, root)?;
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let stage = parent.join(format!(".bluetsc-write-{}-{nonce}", std::process::id()));
-    let result = (|| {
-        let mut file = fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&stage)?;
-        file.write_all(contents)?;
-        fs::rename(&stage, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(stage);
-    }
-    result
-}
-
 fn declaration_map_path(declaration: &Path) -> PathBuf {
     let mut path = declaration.as_os_str().to_os_string();
     path.push(".map");

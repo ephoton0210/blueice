@@ -9,16 +9,19 @@ use super::*;
 mod array_diagnostics;
 mod checking_flags;
 mod classes;
+mod computed_keys;
 mod diagnostics;
 mod enums;
 mod functions;
 mod generators;
 mod import_attributes;
+mod import_elision;
 pub(in crate::checker::module) use generators::GeneratorContext;
 mod modules;
 mod names;
 mod predicates;
 mod reexports;
+mod rest_parameters;
 mod return_types;
 mod standard_library;
 mod variable_patterns;
@@ -27,7 +30,6 @@ use modules::specialize_imported_class_type;
 mod namespaces;
 pub(in crate::checker::module) use functions::promise_value_type;
 pub(crate) use namespaces::{ExportedValue, NamespaceExport, NamespaceMembers};
-pub(in crate::checker::module) use nested_functions::async_result;
 pub(in crate::checker) use nested_functions::declared_function_type;
 mod nested_functions;
 pub(in crate::checker) use classes::{
@@ -53,7 +55,10 @@ impl<'a> ModuleChecker<'a> {
         max_type_expansions: usize,
     ) -> Self {
         let mut policy = policy;
-        if module.id.ends_with(".js") && policy.check_javascript == Some(false) {
+        if crate::parser::is_javascript(&module.id)
+            && crate::parser::checking_directive(&module.source).or(policy.check_javascript)
+                == Some(false)
+        {
             policy.enforce_types = false;
             policy
                 .checking
@@ -61,12 +66,17 @@ impl<'a> ModuleChecker<'a> {
                 .no_implicit_any = false;
         }
         Self {
+            no_emit: policy.no_emit,
+            verbatim_module_syntax: policy.verbatim_module_syntax,
+            runtime_imports: None,
             checking: policy
                 .checking
                 .unwrap_or_else(crate::CheckingOptions::legacy),
             explicit_checking: policy.checking.is_some(),
             target: policy.target,
             library_target: policy.library_target,
+            library_mode: policy.library_mode,
+            symbol_metadata: policy.symbol_metadata,
             project,
             scopes: None,
             flow: None,
@@ -83,10 +93,12 @@ impl<'a> ModuleChecker<'a> {
             define_class_fields: policy.define_class_fields,
             isolated_modules: policy.isolated_modules,
             module_kind: project.module_kind(&module.id, policy.module_kind),
+            selected_module_kind: policy.module_kind,
             import_attributes: policy.import_attributes,
             es_module_interop: policy.es_module_interop,
             jsx_mode: policy.jsx,
             experimental_decorators: policy.experimental_decorators,
+            emit_decorator_metadata: policy.emit_decorator_metadata,
             jsx_factory: policy.jsx_factory.clone(),
             jsx_fragment_factory: policy.jsx_fragment_factory.clone(),
             jsx_pragmas: crate::jsx::Pragmas::of(&module.source),
@@ -124,14 +136,19 @@ impl<'a> ModuleChecker<'a> {
             strict_catch_unknown: false,
             record_spread_inference_failure: Cell::new(None),
             generic_inference_failure: Cell::new(None),
+            instantiation: instantiation::Failures::default(),
             return_inference: Default::default(),
         }
     }
 
     pub(crate) fn bind(&mut self) {
         self.bind_declarations();
+        self.bind_owned_ambient_namespaces();
         self.bind_ambient_declarations();
+        self.bind_import_types();
         self.bind_standard_library();
+        self.bind_computed_key_values();
+        self.canonicalize_rest_signatures();
         self.bind_jsx_runtime_namespace();
         self.infer_module_return_signatures();
         self.validate_function_overloads();
@@ -139,6 +156,7 @@ impl<'a> ModuleChecker<'a> {
         self.validate_value_exports();
         self.validate_module_system();
         self.validate_import_attributes();
+        self.validate_verbatim_type_imports();
     }
 
     /// Binds what the module's (or a namespace body's) own declarations declare.
@@ -292,6 +310,34 @@ impl<'a> ModuleChecker<'a> {
         }
     }
 
+    fn bind_owned_ambient_namespaces(&mut self) {
+        if !self
+            .project
+            .ambient_declaration_modules
+            .contains(&self.module.id)
+        {
+            return;
+        }
+        // Injected providers are checked without a consumer's ambient table.
+        // Bind their own global namespace bodies here so metadata belongs to
+        // the declaring source, rather than being copied into each consumer.
+        for body in crate::checker::global_declarations::bodies(self.project) {
+            for declaration in body {
+                let Declaration::Namespace(namespace) = declaration else {
+                    continue;
+                };
+                if namespace.span.module != self.module.id
+                    || self.module.declarations.iter().any(|declaration| {
+                        matches!(declaration, Declaration::Namespace(local) if local.span == namespace.span)
+                    })
+                {
+                    continue;
+                }
+                self.bind_namespace(namespace);
+            }
+        }
+    }
+
     fn bind_ambient_declarations(&mut self) {
         let Some(ambient) = self.ambient else {
             return;
@@ -299,6 +345,7 @@ impl<'a> ModuleChecker<'a> {
         let local_types = self.types.keys().cloned().collect::<BTreeSet<_>>();
         let local_values = self.values.keys().cloned().collect::<BTreeSet<_>>();
         let local_functions = self.functions.keys().cloned().collect::<BTreeSet<_>>();
+        let local_namespaces = self.namespaces.keys().cloned().collect::<BTreeSet<_>>();
         self.types.extend(ambient.private_types.clone());
         if let Some(types) = ambient.module_types.get(&self.module.id) {
             self.types.extend(types.clone());
@@ -314,11 +361,34 @@ impl<'a> ModuleChecker<'a> {
             }
         }
         for (name, signatures) in &ambient.functions {
-            if !local_values.contains(name) && !local_functions.contains(name) {
+            let shared_overloads = self.namespace_path.is_empty()
+                && !self.project.is_external_module(self.module)
+                && ambient
+                    .function_groups
+                    .get(name)
+                    .is_some_and(|group| group.has_overloads);
+            if shared_overloads || (!local_values.contains(name) && !local_functions.contains(name))
+            {
                 self.functions.insert(name.clone(), signatures.clone());
             }
         }
+        for (name, class) in &ambient.classes {
+            if !local_types.contains(name) && !local_values.contains(name) {
+                self.class_constructors
+                    .insert(name.clone(), class.constructor_binding.clone());
+            }
+        }
         for namespace in &ambient.type_namespaces {
+            if self.module.declarations.iter().any(|declaration| {
+                matches!(declaration,Declaration::Namespace(local) if local.span == namespace.span)
+            }) {
+                continue;
+            }
+            if self.project.is_external_module(self.module)
+                && local_namespaces.contains(&namespace.name)
+            {
+                continue;
+            }
             self.bind_namespace(namespace);
         }
     }
@@ -333,6 +403,7 @@ impl<'a> ModuleChecker<'a> {
                 _ => None,
             })
             .collect::<Vec<_>>();
+        let mut incompatible_implementations = BTreeSet::new();
         for overload in overloads {
             let implementations = self
                 .module
@@ -344,11 +415,21 @@ impl<'a> ModuleChecker<'a> {
                             && !function.overload
                             && !function.declared =>
                     {
-                        Some(function)
+                        Some(global_declarations::implementation(function))
                     }
                     _ => None,
                 })
                 .collect::<Vec<_>>();
+            let implementations = if self.namespace_path.is_empty()
+                && !self.project.is_external_module(self.module)
+            {
+                self.ambient
+                    .and_then(|ambient| ambient.function_groups.get(&overload.name))
+                    .map(|group| group.implementations.clone())
+                    .unwrap_or(implementations)
+            } else {
+                implementations
+            };
             let Some(implementation) = implementations.first() else {
                 if !is_declaration_module(&self.module.id) {
                     self.type_error(
@@ -364,19 +445,23 @@ impl<'a> ModuleChecker<'a> {
             };
             match overload_is_compatible_with_implementation(
                 overload,
-                implementation,
+                &implementation.signature,
                 &self.types,
                 self.max_type_expansions,
             ) {
                 Ok(true) => {}
-                Ok(false) => self.type_error(
-                    &overload.span,
-                    format!(
-                        "overload signature for {} is incompatible with its implementation",
-                        overload.name
-                    ),
-                    DiagnosticCode::TypeMismatch,
-                ),
+                Ok(false) => {
+                    if incompatible_implementations.insert(implementation.span.start) {
+                        self.type_error(
+                            &overload.span,
+                            format!(
+                                "overload signature for {} is incompatible with its implementation",
+                                overload.name
+                            ),
+                            DiagnosticCode::TypeMismatch,
+                        );
+                    }
+                }
                 Err(()) => self.type_error(
                     &overload.span,
                     format!(
@@ -594,6 +679,7 @@ impl<'a> ModuleChecker<'a> {
             }
         }
         self.report_return_inference_failures();
+        self.report_instantiation_failures();
         if let Some(span) = self.generic_inference_failure.take() {
             self.type_error(
                 &span,
@@ -628,10 +714,7 @@ impl<'a> ModuleChecker<'a> {
         span: &SourceSpan,
         parameters: &[TypeParameter],
     ) {
-        let previous_parameters = self.type_parameters.clone();
-        self.check_type_parameters(parameters);
-        self.check_type(value, span);
-        self.type_parameters = previous_parameters;
+        self.with_lexical_type_scope(parameters, |checker| checker.check_type(value, span));
     }
 
     pub(super) fn check_interface_heritage(
@@ -771,10 +854,15 @@ impl<'a> ModuleChecker<'a> {
         }
         if variable.annotation.is_none() && !variable.initializer.is_empty() && !variable.declared {
             let inferred = self
-                .alias_function_signatures(variable, &scope)
+                .class_constructors
+                .contains_key(&variable.name)
+                .then(|| self.values.get(&variable.name).cloned())
+                .flatten()
+                .or_else(|| self.alias_function_signatures(variable, &scope))
                 .unwrap_or_else(|| self.infer_variable_type(variable, &scope));
             self.values.insert(variable.name.clone(), inferred.clone());
             self.refresh_variable_symbol(variable, inferred);
+            self.bind_computed_key_values();
         }
     }
 
@@ -787,7 +875,12 @@ impl<'a> ModuleChecker<'a> {
             self.infer_in_context(&variable.initializer, scope, annotation);
         }
         if !variable.initializer.is_empty() && !variable.declared {
-            self.check_direct_runtime_expression(&variable.initializer, scope, &variable.span);
+            self.check_runtime_expression_in_context(
+                &variable.initializer,
+                scope,
+                &variable.span,
+                variable.annotation.as_ref(),
+            );
         }
         let Some(annotation) = &variable.annotation else {
             return;
@@ -829,9 +922,21 @@ impl<'a> ModuleChecker<'a> {
         scope: &BTreeMap<String, Type>,
         span: &SourceSpan,
     ) {
+        self.check_runtime_expression_in_context(tokens, scope, span, None);
+    }
+
+    fn check_runtime_expression_in_context(
+        &mut self,
+        tokens: &[Token],
+        scope: &BTreeMap<String, Type>,
+        span: &SourceSpan,
+        context: Option<&Type>,
+    ) {
         if tokens.is_empty() {
             return;
         }
+        self.check_tuple_index_reads(tokens, scope, span);
+        self.check_computed_symbol_reads(tokens, scope, span);
         if self.check_class_expression(tokens, scope) {
             return;
         }
@@ -904,16 +1009,21 @@ impl<'a> ModuleChecker<'a> {
             return;
         }
         self.check_type_only_class_value_uses(tokens, scope, span);
-        if self.check_optional_property_read(tokens, scope, span) {
+        let call_chain = self.check_call_chain(tokens, scope, span);
+        if !call_chain && self.check_optional_property_read(tokens, scope, span) {
             return;
         }
         self.check_class_constructions_in_expression(tokens, scope, span);
         self.check_bound_class_calls_in_expression(tokens, scope, span);
         self.check_flow_in_subjects(tokens, scope);
-        self.check_function_call(tokens, scope, span);
+        if !call_chain {
+            self.check_function_call_in_context(tokens, scope, span, None, context);
+        }
         self.check_flow_calls(tokens, scope, span);
-        self.check_member_calls_in_expression(tokens, scope, span);
-        self.check_indexed_calls_in_expression(tokens, scope, span);
+        if !call_chain {
+            self.check_member_calls_in_expression(tokens, scope, span);
+            self.check_indexed_calls_in_expression(tokens, scope, span);
+        }
         self.check_class_index_accesses(tokens, scope);
         for range in member_calls::property_access_ranges(tokens, |start| {
             self.module.generic_call_type_arguments.contains_key(&start)

@@ -47,6 +47,16 @@ impl ScopeModel<'_> {
                     .max(index + 1);
             }
         }
+        if let Some(alias) = self.local_type_aliases.get(&token.start).cloned() {
+            self.type_declarations
+                .insert((scope, alias.name.clone()), (alias.span.clone(), false));
+            self.scopes[scope].types.insert(alias.name.clone());
+            let inner = self.generic_scope(scope, &alias.span, &alias.type_parameters);
+            self.type_scopes(&alias.value, &alias.span, inner);
+            return tokens
+                .partition_point(|token| token.start < alias.span.end)
+                .max(index + 1);
+        }
         if let Some(function) = self.local_functions.get(&token.start).cloned() {
             self.value(
                 scope,
@@ -66,6 +76,24 @@ impl ScopeModel<'_> {
                 .max(index + 1);
         }
         if let Some(expression) = self.module.class_expression(token.start) {
+            if expression.statement {
+                let name = expression
+                    .name
+                    .as_ref()
+                    .expect("a class declaration is named");
+                self.value(
+                    scope,
+                    name,
+                    expression.class.span.end,
+                    false,
+                    false,
+                    Type::Unknown,
+                );
+                self.binding_kind(scope, name, BindingKind::Class);
+                self.scopes[scope].types.insert(name.clone());
+                self.declaration_names
+                    .insert(expression.class.name_span.start);
+            }
             self.class(&expression.class, scope, true);
             return tokens
                 .partition_point(|token| token.start < expression.class.span.end)
@@ -134,9 +162,7 @@ impl ScopeModel<'_> {
             span.start = last.end;
         }
         let scope = self.child(Some(parent), span, true, true);
-        self.scopes[scope]
-            .types
-            .extend(function.type_parameters.iter().map(|p| p.name.clone()));
+        self.declare_type_parameters(scope, &function.type_parameters);
         if function.kind != NestedFunctionKind::Arrow {
             self.value(scope, "arguments", 0, false, false, Type::Unknown);
             self.value(scope, "this", 0, false, false, Type::Unknown);
@@ -236,7 +262,9 @@ impl ScopeModel<'_> {
                     .is_some_and(|token| token.is("(") || token.is("await"))
             {
                 self.iteration_mutation(tokens, index, current);
-                if let Some(operator) = self.for_of_operator(tokens, index) {
+                if let Some(operator) =
+                    targets::for_of_operator(tokens, index, |token| self.erased(token))
+                {
                     loop_operators.insert(operator);
                 }
                 let end = loop_end(tokens, index).map_or(token.end, |end| tokens[end].end);
@@ -248,7 +276,7 @@ impl ScopeModel<'_> {
                 );
                 statement_scopes.insert(current);
             }
-            if token.is("{") {
+            if token.is("{") && !self.erased(token) {
                 let end = matching_end(tokens, index, "{", "}")
                     .map_or(self.scopes[current].span.end, |end| tokens[end].end);
                 stack.push(current);
@@ -258,7 +286,7 @@ impl ScopeModel<'_> {
                     false,
                     false,
                 );
-            } else if token.is("}") {
+            } else if token.is("}") && !self.erased(token) {
                 current = stack.pop().unwrap_or(scope);
                 while statement_scopes.contains(&current)
                     && token.end >= self.scopes[current].span.end
@@ -436,37 +464,6 @@ impl ScopeModel<'_> {
             };
         }
     }
-
-    /// `of` is also a valid identifier. Only the first separator at the top
-    /// level of a for-of head is syntax; RHS uses still resolve as values.
-    fn for_of_operator(&self, tokens: &[Token], start: usize) -> Option<usize> {
-        let open = (start + 1..tokens.len()).find(|index| tokens[*index].is("("))?;
-        let close = matching_end(tokens, open, "(", ")")?;
-        let first = open + 1;
-        let binding_name = if matches!(tokens.get(first)?.text.as_str(), "const" | "let" | "var") {
-            first + 1
-        } else {
-            first
-        };
-        let mut depth = 0usize;
-        let mut separator = None;
-        for (index, token) in tokens.iter().enumerate().take(close).skip(first) {
-            if depth == 0 {
-                if token.is(";") || (separator.is_none() && token.is("in")) {
-                    return None;
-                }
-                if index != binding_name && token.is("of") && !self.erased(token) {
-                    separator.get_or_insert(index);
-                }
-            }
-            match token.text.as_str() {
-                "(" | "[" | "{" => depth += 1,
-                ")" | "]" | "}" => depth = depth.saturating_sub(1),
-                _ => {}
-            }
-        }
-        separator
-    }
 }
 
 pub(super) fn is_value_name(token: &Token) -> bool {
@@ -476,6 +473,8 @@ pub(super) fn is_value_name(token: &Token) -> bool {
                 && matches!(
                     token.text.as_str(),
                     "any"
+                        | "as"
+                        | "satisfies"
                         | "asserts"
                         | "constructor"
                         | "from"

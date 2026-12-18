@@ -6,6 +6,9 @@
 
 use super::*;
 use crate::parser::Parameter;
+mod raw;
+mod rest;
+pub(super) use raw::lower;
 
 pub(super) fn prologue(
     module: &Module,
@@ -71,9 +74,12 @@ pub(super) fn prologue(
                 replacement: String::new(),
             });
             let index = unused_name(&module.source, "argument", sequence);
-            output.push_str(&format!(
-                "var {0} = []; for (var {1} = {2}; {1} < arguments.length; {1}++) {{ {0}[{1} - {2}] = arguments[{1}]; }}\n",
-                parameter.name, index, position,
+            output.push_str(&rest::prologue(
+                &parameter.name,
+                &index,
+                position,
+                parameter.span.start,
+                parameter.span.end,
             ));
         }
     }
@@ -125,10 +131,23 @@ pub(super) fn declarations(
         }
         if function.kind == NestedFunctionKind::Method {
             let first = tokens.partition_point(|token| token.start < function.span.start);
-            let parameter_open = if function.computed_key.is_empty() {
+            let head = if function.computed_key.is_empty() {
                 first + 1
             } else {
                 exponentiation::matching_close(tokens, first).map_or(first, |close| close + 1)
+            };
+            let parameter_open = if function.type_parameters.is_empty() {
+                head
+            } else {
+                // The parser owns the entire generic head, including constraints
+                // with callable types. Its erasure ends at the actual `(`.
+                module
+                    .edits
+                    .iter()
+                    .find(|edit| edit.start == tokens[head].start && edit.replacement.is_empty())
+                    .map_or(head, |edit| {
+                        tokens.partition_point(|token| token.start < edit.end)
+                    })
             };
             if tokens
                 .get(parameter_open)
@@ -137,7 +156,10 @@ pub(super) fn declarations(
                 edits.push(TextEdit {
                     start: tokens[parameter_open].start,
                     end: tokens[parameter_open].start,
-                    replacement: ": function ".into(),
+                    replacement: format!(
+                        "{}: function ",
+                        relocations::source_anchor(tokens[head].start)
+                    ),
                 });
             }
         }

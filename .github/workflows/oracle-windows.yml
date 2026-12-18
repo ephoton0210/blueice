@@ -1,0 +1,89 @@
+name: Oracle Windows
+
+# Slice S2 of K.13.1.3: run only the pinned TypeScript oracle suite on the two
+# Windows architectures, so a Windows-specific fix does not need the full
+# multi-hour CI. Merged back into ci.yml's typescript-oracle matrix (S4) and
+# removed once both legs are green there. The push trigger is path-filtered to
+# this file and the oracle tests because workflow_dispatch only works from the
+# default branch.
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/bluets-integration]
+    paths:
+      - ".github/workflows/oracle-windows.yml"
+      - ".github/scripts/windows-oracle-shards*.cjs"
+      - ".github/scripts/pin-ge5-compiler*.cjs"
+      - ".github/scripts/measure-compatibility-cases.test.cjs"
+      - "backend/bluets/tests/**"
+      - "backend/bluets-bluejs/tests/**"
+      - "development/browser_core/phase-18-bluets/tools/**"
+
+env:
+  CARGO_BUILD_JOBS: "2"
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  oracle:
+    name: Windows TypeScript oracles (${{ matrix.os }}, ${{ matrix.shard }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ (matrix.shard == 'other' || startsWith(matrix.shard, 'ge')) && 360 || 120 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-11-arm]
+        # Keep the same Windows test partition as the required CI workflow.
+        shard: [core, checker, project, ge2, ge5-1, ge5-2, ge5-3, other, unit]
+    steps:
+      - uses: actions/checkout@v4
+        id: source_checkout
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@v2
+      - name: Configure the Windows oracle test environment
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          # Limit concurrent in-process TypeScript compiler loads.
+          "RUST_TEST_THREADS=2" >> $env:GITHUB_ENV
+      - name: Install pinned TypeScript and Acorn oracles
+        run: >-
+          npm install --no-save --package-lock=false --ignore-scripts
+          --prefix "${{ runner.temp }}/bluets-oracles"
+          typescript@5.9.3 acorn@8.15.0
+      - name: Select pinned oracle commands
+        run: >-
+          node development/browser_core/phase-18-bluets/tools/select_oracle_commands.cjs
+          ${{ (matrix.shard == 'other' || startsWith(matrix.shard, 'ge5-')) && '--ge5-bluets-only' || '' }}
+      - name: Pin the selected compiler before Windows shard builds
+        if: matrix.shard == 'other' || startsWith(matrix.shard, 'ge5-')
+        run: node .github/scripts/pin-ge5-compiler.cjs
+      - name: Verify cross-platform oracle support
+        run: >-
+          node --test --test-concurrency=2
+          backend/bluets/tests/fixtures/oracle_support/fixture_paths.test.cjs
+          backend/bluets/tests/fixtures/oracle_support/normalize_map_source.test.cjs
+          backend/bluets/tests/fixtures/oracle_support/redact_root.test.cjs
+          backend/bluets/tests/fixtures/oracle_support/resolve_package.test.cjs
+          development/browser_core/phase-18-bluets/tools/assertion_results/policy.test.cjs
+          development/browser_core/phase-18-bluets/tools/gc3_policy.test.cjs
+          development/browser_core/phase-18-bluets/tools/ge2_observations.test.cjs
+          development/browser_core/phase-18-bluets/tools/gm2_state_paths.test.cjs
+          development/browser_core/phase-18-bluets/tools/virtual_compiler_host.test.cjs
+          development/browser_core/phase-18-bluets/tools/select_oracle_commands.test.cjs
+          .github/scripts/measure-compatibility-cases.test.cjs
+      - name: Verify shard assignment
+        run: node --test .github/scripts/windows-oracle-shards.test.cjs .github/scripts/pin-ge5-compiler.test.cjs
+      - name: Run pinned TypeScript 5.9.3 oracle shard ${{ matrix.shard }}
+        env:
+          FORCE_COLOR: "0"
+        run: node .github/scripts/windows-oracle-shards.cjs ${{ matrix.shard }}
+      - name: Report Windows symlink exclusions
+        if: runner.os == 'Windows' && !cancelled() && steps.source_checkout.outcome == 'success'
+        run: node development/browser_core/phase-18-bluets/tools/report_windows_symlink_tests.cjs

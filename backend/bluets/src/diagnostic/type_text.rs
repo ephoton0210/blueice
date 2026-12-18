@@ -4,6 +4,8 @@
 
 //! Diagnostic type spelling is separate from stable BTS prose and checking.
 use crate::parser::{Parameter, Type};
+mod imports;
+pub(crate) use imports::display as import_display;
 mod names;
 mod parameters;
 mod relations;
@@ -19,7 +21,14 @@ pub(crate) fn render_in(value: &Type, project: &crate::Project) -> String {
     text(value, 0, Some(project))
 }
 
+pub(crate) fn render_exact_optional(value: &Type, project: &crate::Project) -> String {
+    text_options(value, 0, Some(project), true)
+}
+
 fn field_name(field: &crate::parser::TypeField, project: Option<&crate::Project>) -> String {
+    if let Some(name) = crate::symbol_keys::display(&field.name) {
+        return name;
+    }
     if let Some(source) = project.and_then(|p| p.source(&field.span.module)) {
         if let Some(text) = source.get(field.span.start..field.span.end) {
             let text = text.trim_start();
@@ -43,30 +52,73 @@ fn field_name(field: &crate::parser::TypeField, project: Option<&crate::Project>
 }
 
 fn text(value: &Type, depth: usize, project: Option<&crate::Project>) -> String {
+    text_options(value, depth, project, false)
+}
+
+fn text_options(
+    value: &Type,
+    depth: usize,
+    project: Option<&crate::Project>,
+    exact_optional: bool,
+) -> String {
+    let value = value.semantic_type();
+    if let Some(display) = crate::type_operator_profiles::diagnostic(value) {
+        return display.to_string();
+    }
     if depth >= 128 {
         return "...".into();
     }
-    let render = |value: &Type| text(value, depth + 1, project);
+    let render = |value: &Type| text_options(value, depth + 1, project, exact_optional);
     match value {
+        Type::RuntimeQualified { .. } => unreachable!("semantic view has no runtime wrapper"),
         Type::Conditional(_)
+        | Type::StringMapping(_)
+        | Type::InferenceBarrier(_)
         | Type::Infer(_)
         | Type::Mapped(_)
         | Type::TemplateLiteral(_)
         | Type::Readonly(_)
         | Type::IndexedRecord { .. } => value.operator_text(render).expect("operator type"),
-        Type::KeyOf(value) => format!("keyof {}", render(value)),
+        Type::KeyOf(value) => {
+            let text = render(value);
+            if value.needs_parentheses_after_keyof() {
+                format!("keyof ({text})")
+            } else {
+                format!("keyof {text}")
+            }
+        }
         Type::IndexedAccess { object, index, .. } => {
             format!("{}[{}]", render(object), render(index))
         }
         Type::Predicate(predicate) => predicate.text(render),
         Type::Literal(value) => {
-            if value.starts_with('\'') && value.ends_with('\'') {
-                serde_json::to_string(&value[1..value.len() - 1]).unwrap()
+            if let Some(value) = crate::utf16::Utf16String::parse_literal(value) {
+                value.native_literal()
             } else {
                 value.clone()
             }
         }
+        Type::StringLiteral(value) => value.diagnostic_text(),
+        Type::Intrinsic(_) => "intrinsic".into(),
         Type::Named { name, arguments } => {
+            if let Some(Type::Named { name, arguments }) =
+                project.and_then(|project| imports::display(value, project))
+            {
+                return if arguments.is_empty() {
+                    name
+                } else {
+                    format!(
+                        "{name}<{}>",
+                        arguments.iter().map(render).collect::<Vec<_>>().join(", ")
+                    )
+                };
+            }
+            if name == "Readonly"
+                && arguments.len() == 1
+                && matches!(&arguments[0], Type::Array(_) | Type::Tuple(_))
+            {
+                return format!("readonly {}", render(&arguments[0]));
+            }
             if name == "ReadonlyArray" && arguments.len() == 1 {
                 return format!("readonly {}", arguments[0].array_element_text(render));
             }
@@ -113,7 +165,12 @@ fn text(value: &Type, depth: usize, project: Option<&crate::Project>) -> String 
                 .join(", ")
         ),
         Type::CallableRecord { fields, signatures } => {
-            let record_text = text(&Type::Record(fields.clone()), depth, project);
+            let record_text = text_options(
+                &Type::Record(fields.clone()),
+                depth,
+                project,
+                exact_optional,
+            );
             if record_text.starts_with("typeof ") {
                 return record_text;
             }
@@ -172,11 +229,15 @@ fn text(value: &Type, depth: usize, project: Option<&crate::Project>) -> String 
                                 _ => None,
                             })
                     }
-                    if let Some(name) = project
-                        .modules
-                        .values()
-                        .find_map(|module| class_at(&module.declarations, &prototype.span))
-                    {
+                    if let Some(name) = project.modules.values().find_map(|module| {
+                        class_at(&module.declarations, &prototype.span).or_else(|| {
+                            module
+                                .class_expressions
+                                .values()
+                                .find(|expression| expression.class.name_span == prototype.span)
+                                .and_then(|expression| expression.name.as_deref())
+                        })
+                    }) {
                         return format!("typeof {name}");
                     }
                 }
@@ -186,7 +247,7 @@ fn text(value: &Type, depth: usize, project: Option<&crate::Project>) -> String 
             }
             let fields = fields.iter().map(|field| {
                 let optional=field.optional && !matches!(field.value,Type::Any|Type::Unknown);
-                let mut value = if optional && !matches!(&field.value,Type::Union(values) if values.contains(&Type::Undefined)) {
+                let mut value = if optional && !exact_optional && !matches!(&field.value,Type::Union(values) if values.contains(&Type::Undefined)) {
                     let value=render(&field.value);
                     if matches!(field.value,Type::Function {..}) {format!("({value}) | undefined")} else {format!("{value} | undefined")}
                 } else { render(&field.value) };
@@ -195,7 +256,7 @@ fn text(value: &Type, depth: usize, project: Option<&crate::Project>) -> String 
                     let source_method = project.and_then(|project|project.source(&field.span.module).or_else(||(field.span.module=="<inferred>").then(||project.modules.values().find_map(|module|module.source.get(field.span.start..field.span.end).filter(|source|source.trim_start().starts_with(&field.name)).map(|_|module.source.as_str()))).flatten())).and_then(|source|source.get(field.span.start..field.span.end)).is_some_and(|source|source.trim_start().strip_prefix(&field.name).is_some_and(|rest|rest.trim_start_matches('?').trim_start().starts_with('(')));
                     if source_method { return format!("{}{}({}): {};",field.name,if field.optional {"?"} else {""},parameters::list(parameters,project),render(result)); }
                 }
-                if optional && matches!(field.value,Type::Union(_)) {value=render(&Type::Union(match &field.value {Type::Union(values)=>{let mut values=values.clone();if !values.contains(&Type::Undefined) {values.push(Type::Undefined)} values},_=>unreachable!()}));}
+                if optional && !exact_optional && matches!(field.value,Type::Union(_)) {value=render(&Type::Union(match &field.value {Type::Union(values)=>{let mut values=values.clone();if !values.contains(&Type::Undefined) {values.push(Type::Undefined)} values},_=>unreachable!()}));}
                 format!("{}{}{}: {value};",if field.readonly {"readonly "} else {""},field_name(field,project),if field.optional {"?"} else {""})
             }).collect::<Vec<_>>().join(" ");
             format!("{{ {fields} }}")
@@ -234,18 +295,23 @@ fn text(value: &Type, depth: usize, project: Option<&crate::Project>) -> String 
             )
         }
         Type::Union(values) => {
-            let literal_union = values.iter().all(|value| matches!(value, Type::Literal(_)));
+            let literal_union = values.iter().all(Type::is_literal);
+            let deferred_keys = values.iter().all(|value| matches!(value, Type::KeyOf(_)));
+            let inferred_records = values.iter().all(|value| {
+                matches!(value, Type::Record(fields)
+                if fields.iter().all(|field| field.span.module == "<inferred>"))
+            });
             let mut values = values
                 .iter()
                 .map(|value| {
-                    if matches!(value, Type::Function { .. }) {
+                    if matches!(value, Type::Function { .. } | Type::Intersection(_)) || matches!(value, Type::CallableRecord {fields, signatures} if fields.is_empty() && signatures.len() == 1 && signatures[0].constructor_arrow) {
                         format!("({})", render(value))
                     } else {
                         render(value)
                     }
                 })
                 .collect::<Vec<_>>();
-            if !literal_union {
+            if !literal_union && !inferred_records && !deferred_keys {
                 values.sort_by_key(|value| {
                     (
                         match value.as_str() {
@@ -264,7 +330,25 @@ fn text(value: &Type, depth: usize, project: Option<&crate::Project>) -> String 
             values.dedup();
             values.join(" | ")
         }
-        Type::Intersection(values) => values.iter().map(render).collect::<Vec<_>>().join(" & "),
+        Type::Intersection(values) => values
+            .iter()
+            .map(|value| {
+                let text = render(value);
+                if matches!(
+                    value,
+                    Type::Union(_)
+                        | Type::Intersection(_)
+                        | Type::Function { .. }
+                        | Type::GenericFunction { .. }
+                        | Type::Conditional(_)
+                ) {
+                    format!("({text})")
+                } else {
+                    text
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" & "),
         Type::Any => "any".into(),
         Type::Unknown | Type::StrictUnknown => "unknown".into(),
         Type::BigInt => "bigint".into(),
@@ -300,9 +384,20 @@ fn text(value: &Type, depth: usize, project: Option<&crate::Project>) -> String 
 
 pub(crate) fn argument(actual: &Type, expected: &Type) -> String {
     match (actual, expected) {
-        (Type::Literal(value), Type::Union(values))
-            if !values.iter().any(|value| matches!(value, Type::Literal(_))) =>
-        {
+        (Type::StringLiteral(_), Type::Union(values)) if !values.iter().any(Type::is_literal) => {
+            "string".into()
+        }
+        (
+            Type::StringLiteral(_),
+            Type::Number
+            | Type::String
+            | Type::Boolean
+            | Type::StringMapping(_)
+            | Type::Array(_)
+            | Type::Record(_)
+            | Type::Function { .. },
+        ) => "string".into(),
+        (Type::Literal(value), Type::Union(values)) if !values.iter().any(Type::is_literal) => {
             if value.starts_with(['\'', '"']) {
                 "string".into()
             } else if value.parse::<f64>().is_ok() {
@@ -316,6 +411,7 @@ pub(crate) fn argument(actual: &Type, expected: &Type) -> String {
             Type::Number
             | Type::String
             | Type::Boolean
+            | Type::StringMapping(_)
             | Type::Array(_)
             | Type::Record(_)
             | Type::Function { .. },
@@ -342,7 +438,35 @@ pub(crate) fn argument_in(actual: &Type, expected: &Type, project: &crate::Proje
 }
 
 pub(crate) fn assignment_in(actual: &Type, expected: &Type, project: &crate::Project) -> String {
-    if matches!(actual, Type::Literal(value) if value.starts_with(['\'', '"'])
+    if matches!(expected, Type::String | Type::Number | Type::Boolean) {
+        if let Some(Type::Union(parts)) =
+            crate::standard_library::presentation::alias_value(actual, project)
+        {
+            if parts.iter().all(Type::is_literal) {
+                return assignment_in(&Type::Union(parts), expected, project);
+            }
+        }
+    }
+    if let Type::Union(parts) = actual {
+        if matches!(expected, Type::String | Type::Number | Type::Boolean)
+            && parts.iter().all(Type::is_literal)
+        {
+            let mut values = parts
+                .iter()
+                .map(|part| argument_in(part, expected, project))
+                .collect::<Vec<_>>();
+            values.sort_by_key(|value| match value.as_str() {
+                "string" => 0,
+                "number" => 1,
+                "boolean" => 2,
+                _ => 3,
+            });
+            values.dedup();
+            return values.join(" | ");
+        }
+    }
+    if matches!(actual, Type::StringLiteral(_))
+        || matches!(actual, Type::Literal(value) if value.starts_with(['\'', '"'])
         || value.parse::<f64>().is_ok() || matches!(value.as_str(), "true" | "false"))
     {
         argument_in(actual, expected, project)

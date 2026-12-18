@@ -7,162 +7,548 @@ outside it is refused with a diagnostic (section 4) or is listed as an open gap 
 claim "full parity" is the conjunction of J.6.1 to J.6.3 *and* no open required gap; section 3
 has required gaps open, so it stays closed.
 
-The measured K.5–K.10 source at `87ebda8c7` passed all 29 jobs in
-[hosted CI run 38106557070](https://github.com/ephoton0210/blueice/actions/runs/38106557070),
-including both pinned TypeScript oracles and the coverage gates. This
-confirms the recorded subset, not the still-open K.11–K.14 work or full parity.
+K.1–K.14 are complete within their measured subsets and decision scope. K.13.2 confirms the four
+hosted oracle legs (Ubuntu, macOS, Windows x86_64 and Windows arm64) in
+[run 38877729768](https://github.com/ephoton0210/blueice/actions/runs/38877729768)
+at `d4b13ff5e`; this is an oracle result, not a claim that the entire workflow
+or the later K.13.4 source has passed that run. AC-K14.2's versioned case-rate
+measurement is complete. AC-K14.3 uses the user's accepted Windows VM/local gates.
+AC-K14.4 row accounting, AC-K14.5's scoped decision and AC-K14.6's four-document
+consistency verification are complete. Broader required G-* gaps remain open.
 
 The authority for every expectation is the pinned `typescript@5.9.3` executable (`BLUEICE_BLUETSC_ORACLE`),
-not documentation. The inventory below is regenerated, not remembered: section 1 is the list of `#[ignore]`
-test files (`grep -rl '#\[ignore' backend/bluets*/tests`), section 4 is
-`python3 tools/inventory_refusals.py` over the source, and CI runs every ignored suite on Linux and macOS
-(`.github/workflows/ci.yml`, job `typescript-oracle`).
+not documentation. Section 1 is generated from one committed Git tree using a
+Rust syntax parser, including tests in external modules, not a grep over text.
+Section 4 is `python3 tools/inventory_refusals.py` over production source.
+CI runs the ignored suites on four oracle platforms; the Windows legs report
+their Unix-only exclusions explicitly (`.github/workflows/ci.yml`, job
+`typescript-oracle`). Suite/function counts in section 1 are not a substitute
+for K.14.2's versioned program/configuration denominators or agreement rates.
+An agreement is limited to the properties asserted by that named suite
+(for example diagnostics, execution, declarations or source-map metadata),
+not universal byte-for-byte output or language-wide equivalence.
+Broader unmeasured gaps in section 3 remain outside this finite case set;
+the agreement percentage does not close them.
+
+<!-- BEGIN CURRENT BLUETS STATUS -->
+
+**Current BlueTS / BlueTSC compatibility status (2026-12-14).**
+**Full TypeScript parity: OFF; do not advertise full parity.**
+
+Pinned compiler: **TypeScript 5.9.3**. **N = 43,628 suite-qualified
+case assertions**, not unique programs or a percentage of the TypeScript language.
+
+| Current measurement | Count / scope |
+| --- | --- |
+| Direct agreement | 42,601/42,619 (99.9578%); 11 open, 7 refused observations |
+| Separate controls | 633 native-reference + 376 BlueTS owner = 1,009; excluded from direct agreement |
+| Case labels | 43,610 scoped closed (including controls), 11 open, 7 refused |
+| Suite inventory | 194 suites / 399 ignored Rust functions; not a case denominator |
+| Suite labels | 189 scoped closed, 2 open, 3 refused |
+| Broader G-* feature rows | 23 total: 1 scoped closed, 22 open |
+| Direct BlueJS runtime profile | Open; separate from the TypeScript comparison claim |
+| Source refusal sites | 230 in 11 areas; condition-specific locations, not extra failing cases |
+
+All 43,628 recorded case expectations pass; expected differences/refusals are not
+agreements. The complete case measurement is **darwin-arm64**, not all-platform proof.
+Accepted baseline runtime evidence (AC-K14.3; its recorded source): Windows
+x86_64 VM **82/82** core oracles plus the complete local test gate. This is not
+a new Windows run for the compiler/oracle source below. Hosted CI and coverage
+are supplementary, not prerequisites. This consistency check does not rerun
+those runtime gates.
+
+Compiler/oracle source: `backend-tree:1e06a049be9115b41d4c38e4e7fa8c027fd77b12`.
+Input graph SHA-256: `7c050c186547876e434ccb76a45efcc456edcce31c56e2c7dca146949ab17273`.
+Versioned authorities: `COMPATIBILITY_CASES.json`, `COMPATIBILITY_SUITES.json`
+and `COMPATIBILITY_MEASUREMENT.json` in `development/browser_core/phase-18-bluets/`.
+Older dated measurements below retain their original scope; they are not this current summary.
+
+<!-- END CURRENT BLUETS STATUS -->
+
+The GC3 diagnostic path correction changes a regular Rust test outside the 194
+oracle suites. The GM1 change uses the shared path helper to check the selected
+files in the Windows `--listFiles` owner control. The 194 suites retain their
+test names, fixtures and 43,628 case assertions. The complete execution and
+the 767 regular and 399 pinned local replay results are recorded under
+`source_equivalence` in `COMPATIBILITY_MEASUREMENT.json`.
+The updated GM1 suite passed all 13 tests on macOS with Rust 1.96. On Windows
+x64, the native CLI replay reproduced both original assertions and verified
+the normalized file sets and TypeScript sibling removal and restoration.
+The changed GC3 harness passed all nine tests on macOS and Windows x64.
+
+**Same-source Windows follow-up (2026-11-26):** P0-K source `backend-tree:f37bddc3ad3d842b3dcf261e7c6e6fedcca1290e` passes all **78 compiler cohorts, 82 core oracles and 25 path cases** on the Windows x86_64 VM. The [acceptance](ERASED_TYPE_REGIONS_ACCEPTANCE.md), [measurements](ERASED_TYPE_REGIONS_MEASUREMENT.json) and [final review](ERASED_TYPE_REGIONS_FINAL_REVIEW.json) bind the actual compiler and full source. This is a finite Windows regression profile; the full 43,628-case measurement above retains its darwin-arm64 scope. All 22 broader rows remain open.
+
+
+<!-- BEGIN GM3 CURRENT PLATFORM EVIDENCE -->
+
+**Current platform regression (2026-11-09):** source `backend-tree:ad7f2dc43c2b7f2eefcaadf97312ee7d8da68fb3` passes Windows x86_64 symlink 25/25 and core oracle 82/82 plus the complete local gates after the module split. All 14,605 files in the recorded source-archive-plus-patches manifest match their expected hashes. [Current modularization acceptance](MODULARIZATION_MEASUREMENT.json) retains fresh commands and raw evidence; the [original G-M3 acceptance](GM3_CURRENT_INTEGRATION_MEASUREMENT.json) keeps its prior recorded source. Broader platform/toolchain combinations remain open.
+
+<!-- END GM3 CURRENT PLATFORM EVIDENCE -->
 
 ## 1. What is compared with `tsc`, and how
 
-| Suite (`backend/bluets/tests/`, `backend/bluets-bluejs/tests/`) | Compares | Size |
-| --- | --- | --- |
-| `typescript_oracle.rs` | accepted/rejected verdicts, diagnostics, emitted JavaScript, declarations and runtime output of the core language subset (functions, arrows, async, generators, tuples, destructuring, records, generics, modules) | 109 cases, plus the fixture directories below |
-| `class_checker_matrix.rs` | accept/reject of class forms (fields, accessors, visibility, heritage, parameter properties, private names, static blocks) | 523 entries |
-| `class_modifiers_checker_matrix.rs` and `class_modifiers.rs` | abstract/implements/override origins, structural verdicts and exact primary/related diagnostics, constructor capability aliases, runtime and declarations | 95 programs, 12 further capability controls, 5 runtime and 6 declaration witnesses |
-| `class_dynamic_checker_matrix.rs` and `bluets-bluejs/tests/class_dynamic_direct.rs` | generic heritage/methods, captured class expressions and constructor aliases, computed/indexed members, exact primary/related diagnostics, both field modes and ES2020/ES2022 expression lowering | 160 programs, 30 runtime and 36 declaration witnesses, 4 direct tests |
-| `class_retirement_checker_matrix.rs` and `bluets-bluejs/tests/class_retirement_direct.rs` | separate accessor read/write contracts, inferred getters, imported member kinds, merged interface heritage and constructor branch initialization; exact diagnostics, execution and declarations | 35 programs, 16 runtime and 17 declaration witnesses, 3 direct tests |
-| `module_exports_checker_matrix.rs` and `bluets-bluejs/tests/module_exports_direct.rs` | default expressions/declarations, live named/star/namespace re-exports, exact diagnostics, execution and declarations, incremental type refresh and direct default-name/snapshot semantics | 74 programs, 41 runtime and 47 declaration witnesses, 5 direct tests and 2 boundary/cache controls |
-| `module_types_checker_matrix.rs`, `module_type_resolution.rs`, `contextual_type_imports.rs`, `json_default_binding.rs` and `bluets-bluejs/tests/module_types_direct.rs` | whole/inline type forms, attributes, qualified static surfaces, UMD declarations, exact diagnostics, Node/declarations, per-edge conditions and contextual binding names | 86 matrix programs, 54 runtime and 60 declaration witnesses, 8 further pinned programs and 5 direct controls |
-| `ambient_checker_matrix.rs`, `ambient_static_boundaries.rs`, `ambient_static_cache.rs`, `ambient_incremental.rs` and `ambient_reexport_boundaries.rs` | named/merged/shorthand ambient surfaces, module/global augmentation, imported declaration contexts, bounded path/type/lib directives, type queries and re-exports; exact diagnostics, Node/declarations and owner/resource/runtime/cache controls | 80 programs, 44 runtime and declaration witnesses, 16 public controls |
-| `enum_checker_matrix.rs`, `enum_oracle.rs` | accept/reject of enum forms; emitted objects, reverse mappings, `const enum` options run under Node | 57 entries |
-| `namespace_checker_matrix.rs`, `namespace_oracle.rs`, `namespace_declaration_oracle.rs` | accept/reject of namespace forms; ES2022/ES2020 emit run under Node; `.d.ts` output | 76 entries, 2 targets |
-| `class_downlevel_oracle.rs` | private names, fields and static blocks below ES2022, under both field semantics | ES2020 and ES2022 |
-| `commonjs_oracle.rs` | `--module commonjs` output (live bindings, cycles, `export =`, `import = require`, interop) run under Node | 6 programs |
-| `source_extras.rs`, `source_option_boundaries.rs` | relative JSON assets and owner-enabled JavaScript, allow/check policy, exact primary diagnostics, selected physical inputs, declarations/output inventory, asset values and actual emitted execution; canonical symlink and policy controls | 28 configurations, 18 runtime/declaration witnesses, 6 CLI controls |
-| `jsx_typing_extras.rs` and `bluets-bluejs/tests/jsx_direct.rs` | generic tag arguments/components, ElementType, managed/class attributes/defaultProps, duplicate/children/namespaced errors; exact primary/related positions, declarations/inputs/inventory and every actual emitted execution | 60 configurations (26 accept, 34 reject), 26 emitted witnesses, 9 direct Native programs and a CLI argument-refusal guard |
-| `jsx_runtime_namespace.rs` and `jsx_runtime_boundaries.rs` | automatic package JSX namespaces, production/development runtimes, pragma priority, global fallback, per-file provider identity, exact diagnostics/declarations/inputs/inventory and physical execution; owner/cache/resource/symlink controls | 28 configurations (16 accept, 12 reject), 16 emitted witnesses, 8 related records and 6 public controls |
-| `decorator_typing.rs` | standard/legacy replacement compatibility, class/member context fields/access/initializers, wrong-kind and readonly diagnostics, exact declarations/inputs/inventory and actual physical execution | 60 configurations (32 accept, 28 reject; 48 standard, 12 legacy), 32 emitted witnesses and 4 related records |
-| `jsx_checker_matrix.rs`, `jsx_oracle.rs` | accept/reject of JSX against the declared `JSX` namespace (53 entries); every `jsx` mode, factory, pragma and runtime option run under Node | 53 entries, 11 programs |
-| `decorators_checker_matrix.rs`, `decorators_oracle.rs` | standard decorators: accept/reject (32); evaluation/application order, contexts, metadata, class replacement, errors at class definition, run under Node | 32 entries, 20 programs |
-| `legacy_decorators_checker_matrix.rs`, `legacy_decorators_oracle.rs` | `experimentalDecorators`/`emitDecoratorMetadata`: accept/reject (19); `__decorate`/`__param`/metadata call order and values, ES2022 and ES2020, ESM and CommonJS | 19 entries, 18 programs |
-| `unknown_name_checker_matrix.rs` | accept/reject through `check` and `build` for lexical value/type names, hoisting, TDZ, imports, namespaces and shadowing; one program compares Node output and declarations | 108 entries, 1 program |
-| `immutable_checker_matrix.rs` | accept/reject through `check` and `build` for const/import rebinding, compound/update/pattern/iteration writes, shadowing and readonly members; one program compares Node output and declarations | 173 entries, 1 program |
-| `imported_value_checker_matrix.rs` | accept/reject through `check` and `build` for named/default/namespace and CommonJS imports, retained checked value surfaces, private type identities and circular inference; linked Node programs and exact inferred declarations | 81 entries, 2 programs, 15 declaration cases |
-| `standard_library_checker_matrix.rs` | selected ECMAScript types and methods, matching target/lib, owner/runtime policy and versioned manifest; exact inferred declarations and linked Node execution | 123 entries, 1 program, 5 declaration cases |
-| `inferred_return_checker_matrix.rs` | unannotated function/member return signatures, freshness, recursion and completion, async/generators, lexical/default/pattern scopes and importers; exact declarations and Node execution | 121 entries, 1 program, 23 exact declaration cases, 2 union type-equality cases |
-| `declaration_inference.rs` | exact inferred/generic/overload/accessor/merged-namespace/export-assignment/ambient declarations, literal freshness and const-parameter positions; exact rejected primaries and every actual emitted execution/syntax observation | 84 configurations (77 accept, 7 reject), public checked namespace-symbol regression |
-| `declaration_options.rs` and `declaration_option_boundaries.rs` | exact declaration-only/directory/map artifacts and isolated-declaration diagnostics; actual emitted execution/syntax, live Native recorder, CLI override and owner-root publication guards | 48 configurations (28 accept, 20 reject), three CLI boundary tests |
-| `project_config.rs` | JSONC inheritance, normalized compiler options and selected files; owner overlays and confinement; exact declarations and Node runtime, including strict-helper relocation | 69 configurations (59 accept, 10 reject), 2 linked programs |
-| `strictness_flags.rs`, `strictness_controls.rs` | independent parent/strict-family and additional diagnostics, lexical/return/call/index boundaries, unchanged valid JavaScript and cache policy identity; pinned Node execution and exact declarations | 32 configurations (16 accept, 16 reject), 39 boundary controls, 1 program in 2 policies |
-| `cli_surface.rs` | native project CLI flags and overrides, default project discovery, normalized configuration, source/emitted lists, noEmit and pretty/exit observations; input preservation, Node execution and exact declarations | 30 observations (24 accept, 6 reject), 2 emission layouts |
-| `option_combinations_oracle.rs` | one linked multi-feature program over target, module system, default/explicit class-field policy, preservation, isolated modules, sourceMap, declaration, noEmit and strict; project verdicts, artifact inventory, Node output, exact declarations and source-map structure | 768 configurations (384 emitted, 384 noEmit) |
-| `bluets-bluejs/tests/namespace_parity.rs`, `jsx_direct.rs`, `decorators_direct.rs` | the direct runtime (BlueJS) against Node running `tsc`'s output | 7 + 9 + 6 programs |
-| `diagnostic_source_families.rs` | additional lexical/semantic diagnostic source families, exact primary codes and positions | 97 controls |
-| `diagnostics_matrix.rs` | verdicts, TypeScript primary code/template, rendered message, UTF-16 position and related information | 2,544 programs, 217 templates, 1,289 rejected primaries |
-| `diagnostics_projects.rs` | project/configuration, CLI and option-combination diagnostic positions | 867 observations |
-| `diagnostics_presentation.rs` | actual plain/pretty CLI presentation, summaries, related source context, exit status and artifacts | 22 observations |
-| `guards_checker_matrix.rs` | predicate/assertion signatures, lexical call effects, receiver guards and exhaustive completion; exact primary/related diagnostics, Node behavior and every emitted declaration | 75 programs, 5 runtime/declaration witnesses |
-| `inference_checker_matrix.rs` | bounded argument/contextual candidates, constraints/defaults, explicit arguments, generic callable/class/interface signatures and imported boundaries; exact primary/related diagnostics, every emitted declaration, Node behavior and owner budget refusal | 74 programs, 4 runtime/declaration witnesses |
-| `overloads_checker_matrix.rs` | ordered call/construct/method candidates, callback context, literal specialization, merged interface groups and implementation compatibility; exact primary/related diagnostics, every emitted declaration and Node behavior | 74 programs, 6 runtime/declaration witnesses |
-| `narrowing_checker_matrix.rs` | lexical control-flow verdicts and exact primary diagnostics; Node behavior and exact declarations | 123 programs, 14 runtime/declaration witnesses |
-| `operators_checker_matrix.rs` | bounded keyof/indexed/conditional/infer/mapped/template/recursive operators, exact diagnostics and declarations, literal ordering and expansion limits | 82 programs, 3 runtime/declaration witnesses, 6 budget controls |
-| `more_types_checker_matrix.rs` | readonly/indexed containers, bigint/symbol, const/satisfies, tuple metadata, unknown/never, enum and void/undefined forms; exact diagnostics, execution and declarations | 100 programs, 6 runtime/declaration witnesses |
-| `compatibility_checker_matrix.rs` | freshness, weak records, function/method variance, optional/undefined, generic and callable/indexed structural relations; exact diagnostics, execution and declarations | 88 programs, 4 runtime/declaration witnesses |
+<!-- BEGIN GENERATED K14 SUITES -->
 
-The fixture corpus under `tests/fixtures/typescript_oracle/` has 2754 top-level directories; each is an
-entry whose verdict was recorded from the pinned compiler by an ignored test
-(`BLUEICE_WRITE_*_MATRIX=1`), and the ordinary (non-ignored) tests replay the recorded verdicts offline.
+Generated by `cargo run -p blueice-bluets --example compatibility_inventory -- --write backend-tree:a807c1da4cb6d4152a61c60120a5aa80a358bb44`.
 
-BTS diagnostics retain BlueTS's own codes and raw messages. Their separate TypeScript
-counterparts compare exact primary codes, text, original UTF-16 positions and related information
-in the measured corpus. Source maps retain line-level provenance and are validated structurally;
-emitted JavaScript compares behavior under Node, while declarations compare deterministic text.
+Immutable backend tree: `backend-tree:a807c1da4cb6d4152a61c60120a5aa80a358bb44`. Pinned compiler: TypeScript **5.9.3**.
+Input graph SHA-256: `dc07ea8d74d9774e5921cc3f0929b2196e1e96641fcf6239ea9851d2d9f17d89`.
 
-The K.4.1 Linux verification covers all 33 differential suite files and all 128 ignored oracles.
-All 123 narrowing cases and fourteen runtime/declaration witnesses pass, and the CLI tracker
-compares 840 rejected primaries with zero message or related-information differences.
+**194 Cargo integration suites, 399 ignored Rust test functions.**
+These are harness counts, not program/configuration denominators or a pass rate.
+Unix-only tests remain included in this source inventory; platform selection is separate.
+The complete function names and Git blob ids of each harness's literal include/module closure
+are versioned in [COMPATIBILITY_SUITES.json](COMPATIBILITY_SUITES.json).
 
-The K.4.2 final frozen-source Linux gate passes all 1,105 tests in 69 groups,
-covering 34 differential suite files and all 130 ignored oracles. All 75 guard
-cases and five runtime/declaration witnesses pass; the 123-case narrowing
-regression and fourteen runtime/declaration witnesses also pass. The shared
-diagnostic corpus contains 1,596 programs and 145 templates.
+Row labels apply only to the measured case properties, not every possible program in a harness.
+Without a source-matched complete measurement a source row stays open.
 
-The K.4.3 final frozen-source Linux gate passes all 1,110 tests in 70 groups, including all 132 ignored oracles in 35 differential suite files. All 74 generic inference cases,
-four runtime/declaration witnesses and the contextual budget refusal pass.
-The shared diagnostic corpus contains 1,670 programs and 147 templates.
+| Harness (repository-relative) | Ignored Rust functions | Status | Evidence |
+| --- | ---: | --- | --- |
+| `backend/bluets-bluejs/tests/async_generator_targets.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/0) |
+| `backend/bluets-bluejs/tests/async_targets.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/1) |
+| `backend/bluets-bluejs/tests/decorators_direct.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/2) |
+| `backend/bluets-bluejs/tests/emitted_target_editions.rs` | 4 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/3) |
+| `backend/bluets-bluejs/tests/es5_scope_targets.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/4) |
+| `backend/bluets-bluejs/tests/explicit_this_parameters.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/5) |
+| `backend/bluets-bluejs/tests/exponentiation_targets.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/6) |
+| `backend/bluets-bluejs/tests/jsx_direct.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/7) |
+| `backend/bluets-bluejs/tests/logical_assignment_targets.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/8) |
+| `backend/bluets-bluejs/tests/namespace_parity.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/9) |
+| `backend/bluets-bluejs/tests/optional_targets.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/10) |
+| `backend/bluets-bluejs/tests/rest_array_parameters.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/11) |
+| `backend/bluets-bluejs/tests/target_syntax_profiles.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/12) |
+| `backend/bluets-bluejs/tests/template_suspension_order.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/13) |
+| `backend/bluets-bluejs/tests/variable_patterns.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/14) |
+| `backend/bluets/tests/ambient_checker_matrix.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/15) |
+| `backend/bluets/tests/assertion_results.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/16) |
+| `backend/bluets/tests/async_generator_context.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/17) |
+| `backend/bluets/tests/callable_utilities.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/18) |
+| `backend/bluets/tests/catch_flow_context.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/19) |
+| `backend/bluets/tests/class_checker_matrix.rs` | 1 | refused | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/20) |
+| `backend/bluets/tests/class_downlevel_oracle.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/21) |
+| `backend/bluets/tests/class_dynamic_checker_matrix.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/22) |
+| `backend/bluets/tests/class_modifiers.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/23) |
+| `backend/bluets/tests/class_modifiers_checker_matrix.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/24) |
+| `backend/bluets/tests/class_retirement_checker_matrix.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/25) |
+| `backend/bluets/tests/cli_surface.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/26) |
+| `backend/bluets/tests/commonjs_oracle.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/27) |
+| `backend/bluets/tests/compatibility_checker_matrix.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/28) |
+| `backend/bluets/tests/conditional_inference.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/29) |
+| `backend/bluets/tests/contextual_member_results.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/30) |
+| `backend/bluets/tests/contextual_type_imports.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/31) |
+| `backend/bluets/tests/declaration_inference.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/32) |
+| `backend/bluets/tests/declaration_options.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/33) |
+| `backend/bluets/tests/decorator_residuals.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/34) |
+| `backend/bluets/tests/decorator_targets.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/35) |
+| `backend/bluets/tests/decorator_typing.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/36) |
+| `backend/bluets/tests/decorators_checker_matrix.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/37) |
+| `backend/bluets/tests/decorators_oracle.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/38) |
+| `backend/bluets/tests/default_generators.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/39) |
+| `backend/bluets/tests/defu_prerequisites.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/40) |
+| `backend/bluets/tests/diagnostic_source_families.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/41) |
+| `backend/bluets/tests/diagnostics_matrix.rs` | 1 | refused | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/42) |
+| `backend/bluets/tests/diagnostics_presentation.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/43) |
+| `backend/bluets/tests/diagnostics_projects.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/44) |
+| `backend/bluets/tests/enum_checker_matrix.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/45) |
+| `backend/bluets/tests/enum_oracle.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/46) |
+| `backend/bluets/tests/erased_type_regions.rs` | 1 | open | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/47) |
+| `backend/bluets/tests/explicit_this_context.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/48) |
+| `backend/bluets/tests/gc1_explain_files.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/49) |
+| `backend/bluets/tests/gc1_object_generic_methods.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/50) |
+| `backend/bluets/tests/gc1_source_diagnostics.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/51) |
+| `backend/bluets/tests/gc3_compositions.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/52) |
+| `backend/bluets/tests/gc3_decorated_parameter_properties.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/53) |
+| `backend/bluets/tests/gd1_declarations.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/54) |
+| `backend/bluets/tests/gd2_declaration_maps.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/55) |
+| `backend/bluets/tests/ge1_downlevel.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/56) |
+| `backend/bluets/tests/ge2_module_helpers.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/57) |
+| `backend/bluets/tests/ge3_decorator_compositions.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/58) |
+| `backend/bluets/tests/ge4_declaration_options.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/59) |
+| `backend/bluets/tests/ge5_async_arrow_family.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/60) |
+| `backend/bluets/tests/ge5_async_arrow_finally_endpoints.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/61) |
+| `backend/bluets/tests/ge5_async_arrow_finally_family.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/62) |
+| `backend/bluets/tests/ge5_async_class_method_family.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/63) |
+| `backend/bluets/tests/ge5_async_generator_family.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/64) |
+| `backend/bluets/tests/ge5_async_generator_g2_endpoints.rs` | 3 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/65) |
+| `backend/bluets/tests/ge5_async_generator_g2_family.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/66) |
+| `backend/bluets/tests/ge5_async_generator_operands.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/67) |
+| `backend/bluets/tests/ge5_async_generator_runtime.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/68) |
+| `backend/bluets/tests/ge5_async_method_family.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/69) |
+| `backend/bluets/tests/ge5_async_super_family.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/70) |
+| `backend/bluets/tests/ge5_binding_maps.rs` | 5 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/71) |
+| `backend/bluets/tests/ge5_class_expressions.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/72) |
+| `backend/bluets/tests/ge5_class_maps.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/73) |
+| `backend/bluets/tests/ge5_class_retained.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/74) |
+| `backend/bluets/tests/ge5_decorator_adjacent_observations.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/75) |
+| `backend/bluets/tests/ge5_double_accessor_family.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/76) |
+| `backend/bluets/tests/ge5_generator_switch_endpoints.rs` | 4 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/77) |
+| `backend/bluets/tests/ge5_generator_switch_family.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/78) |
+| `backend/bluets/tests/ge5_helper_collision_family.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/79) |
+| `backend/bluets/tests/ge5_helper_collision_maps.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/80) |
+| `backend/bluets/tests/ge5_helper_provider_globals.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/81) |
+| `backend/bluets/tests/ge5_interop_expression_maps.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/82) |
+| `backend/bluets/tests/ge5_interop_module_maps.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/83) |
+| `backend/bluets/tests/ge5_iteration_maps.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/84) |
+| `backend/bluets/tests/ge5_legacy_class_phase.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/85) |
+| `backend/bluets/tests/ge5_legacy_decorator_module_maps.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/86) |
+| `backend/bluets/tests/ge5_lexical_arrow_driver.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/87) |
+| `backend/bluets/tests/ge5_lexical_arrow_family.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/88) |
+| `backend/bluets/tests/ge5_literal_accessor_module_maps.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/89) |
+| `backend/bluets/tests/ge5_literal_auto_accessor_module_maps.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/90) |
+| `backend/bluets/tests/ge5_literal_decorator_module_maps.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/91) |
+| `backend/bluets/tests/ge5_literal_method_family.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/92) |
+| `backend/bluets/tests/ge5_literal_replacement_module_maps.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/93) |
+| `backend/bluets/tests/ge5_metadata_callable.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/94) |
+| `backend/bluets/tests/ge5_metadata_class_alias.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/95) |
+| `backend/bluets/tests/ge5_metadata_classes.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/96) |
+| `backend/bluets/tests/ge5_metadata_import_type.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/97) |
+| `backend/bluets/tests/ge5_metadata_inline_type.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/98) |
+| `backend/bluets/tests/ge5_metadata_interface.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/99) |
+| `backend/bluets/tests/ge5_metadata_local_alias.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/100) |
+| `backend/bluets/tests/ge5_metadata_namespace_reexport.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/101) |
+| `backend/bluets/tests/ge5_metadata_nullable.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/102) |
+| `backend/bluets/tests/ge5_metadata_numeric_enum.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/103) |
+| `backend/bluets/tests/ge5_metadata_primitive.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/104) |
+| `backend/bluets/tests/ge5_metadata_reexport.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/105) |
+| `backend/bluets/tests/ge5_metadata_string_enum.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/106) |
+| `backend/bluets/tests/ge5_object_maps.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/107) |
+| `backend/bluets/tests/ge5_private_accessor_family.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/108) |
+| `backend/bluets/tests/ge5_retained_decorator_maps.rs` | 4 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/109) |
+| `backend/bluets/tests/ge5_safe_home_object.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/110) |
+| `backend/bluets/tests/ge5_source_maps.rs` | 21 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/111) |
+| `backend/bluets/tests/ge5_standard_decorator_family.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/112) |
+| `backend/bluets/tests/ge5_static_super_complete_family.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/113) |
+| `backend/bluets/tests/ge5_static_super_family.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/114) |
+| `backend/bluets/tests/gm1_resolver_compositions.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/115) |
+| `backend/bluets/tests/gm2_build_interop.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/116) |
+| `backend/bluets/tests/gm2_incremental_options.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/117) |
+| `backend/bluets/tests/gt10_import_types.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/118) |
+| `backend/bluets/tests/gt1_declaration_order.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/119) |
+| `backend/bluets/tests/gt1_flow.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/120) |
+| `backend/bluets/tests/gt2_inference.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/121) |
+| `backend/bluets/tests/gt3_operators.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/122) |
+| `backend/bluets/tests/gt4_overload_chains.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/123) |
+| `backend/bluets/tests/gt5_compositions.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/124) |
+| `backend/bluets/tests/gt6_structural.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/125) |
+| `backend/bluets/tests/gt7_library_manifest.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/126) |
+| `backend/bluets/tests/gt8_return_context.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/127) |
+| `backend/bluets/tests/gt9_classes.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/128) |
+| `backend/bluets/tests/guards_checker_matrix.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/129) |
+| `backend/bluets/tests/higher_order_inference.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/130) |
+| `backend/bluets/tests/immutable_checker_matrix.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/131) |
+| `backend/bluets/tests/imported_value_checker_matrix.rs` | 3 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/132) |
+| `backend/bluets/tests/indexed_call_context.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/133) |
+| `backend/bluets/tests/inference_checker_matrix.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/134) |
+| `backend/bluets/tests/inferred_return_checker_matrix.rs` | 4 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/135) |
+| `backend/bluets/tests/json_default_binding.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/136) |
+| `backend/bluets/tests/jsx_checker_matrix.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/137) |
+| `backend/bluets/tests/jsx_oracle.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/138) |
+| `backend/bluets/tests/jsx_runtime_namespace.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/139) |
+| `backend/bluets/tests/jsx_typing_extras.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/140) |
+| `backend/bluets/tests/legacy_decorators_checker_matrix.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/141) |
+| `backend/bluets/tests/legacy_decorators_oracle.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/142) |
+| `backend/bluets/tests/mapped_inference.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/143) |
+| `backend/bluets/tests/module_exports_checker_matrix.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/144) |
+| `backend/bluets/tests/module_script_helpers.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/145) |
+| `backend/bluets/tests/module_systems.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/146) |
+| `backend/bluets/tests/module_type_resolution.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/147) |
+| `backend/bluets/tests/module_types_checker_matrix.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/148) |
+| `backend/bluets/tests/more_types_checker_matrix.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/149) |
+| `backend/bluets/tests/namespace_checker_matrix.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/150) |
+| `backend/bluets/tests/namespace_declaration_oracle.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/151) |
+| `backend/bluets/tests/namespace_oracle.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/152) |
+| `backend/bluets/tests/narrowing_checker_matrix.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/153) |
+| `backend/bluets/tests/noinfer.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/154) |
+| `backend/bluets/tests/nonnullable_awaited.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/155) |
+| `backend/bluets/tests/object_method_context.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/156) |
+| `backend/bluets/tests/operators_checker_matrix.rs` | 3 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/157) |
+| `backend/bluets/tests/option_combinations_oracle.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/158) |
+| `backend/bluets/tests/output_options.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/159) |
+| `backend/bluets/tests/output_validation.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/160) |
+| `backend/bluets/tests/overloads_checker_matrix.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/161) |
+| `backend/bluets/tests/package_extras.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/162) |
+| `backend/bluets/tests/path_extras.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/163) |
+| `backend/bluets/tests/project_build_corrupt_state.rs` | 3 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/164) |
+| `backend/bluets/tests/project_build_equivalence.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/165) |
+| `backend/bluets/tests/project_build_errors.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/166) |
+| `backend/bluets/tests/project_build_freshness.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/167) |
+| `backend/bluets/tests/project_build_invalidation.rs` | 2 | open | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/168) |
+| `backend/bluets/tests/project_build_order.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/169) |
+| `backend/bluets/tests/project_build_watch.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/170) |
+| `backend/bluets/tests/project_cache_key.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/171) |
+| `backend/bluets/tests/project_config.rs` | 3 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/172) |
+| `backend/bluets/tests/project_reference_owner_gate.rs` | 1 | refused | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/173) |
+| `backend/bluets/tests/project_referenced_declarations.rs` | 4 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/174) |
+| `backend/bluets/tests/project_references.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/175) |
+| `backend/bluets/tests/receiver_parameter_boundaries.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/176) |
+| `backend/bluets/tests/receiver_utilities.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/177) |
+| `backend/bluets/tests/rest_array_context.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/178) |
+| `backend/bluets/tests/source_extras.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/179) |
+| `backend/bluets/tests/source_map_publication.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/180) |
+| `backend/bluets/tests/source_map_tokens_oracle.rs` | 9 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/181) |
+| `backend/bluets/tests/standard_library_checker_matrix.rs` | 3 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/182) |
+| `backend/bluets/tests/strictness_controls.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/183) |
+| `backend/bluets/tests/strictness_flags.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/184) |
+| `backend/bluets/tests/string_intrinsics.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/185) |
+| `backend/bluets/tests/symbolic_keys.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/186) |
+| `backend/bluets/tests/target_library_options.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/187) |
+| `backend/bluets/tests/target_protocols.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/188) |
+| `backend/bluets/tests/targets_checker_matrix.rs` | 5 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/189) |
+| `backend/bluets/tests/template_constant_context.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/190) |
+| `backend/bluets/tests/typescript_oracle.rs` | 82 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/191) |
+| `backend/bluets/tests/unknown_name_checker_matrix.rs` | 2 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/192) |
+| `backend/bluets/tests/variable_pattern_context.rs` | 1 | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/193) |
 
-The K.4.4 final frozen-source Linux gate passes all 1,114 tests in 71 groups,
-including all 134 ignored oracles in 36 differential suite files. All 74 ordered
-overload programs and six runtime/declaration witnesses pass. The shared
-diagnostic corpus contains 1,744 programs and 147 templates.
+The versioned `typescript_oracle/` corpus has **3392 top-level fixture directories**.
+The shared diagnostic record contains **3182 unique programs, 221 templates, 1855 accepts and 1327 rejects**.
+These overlapping observations must not be added to the harness count or to each other.
 
-The K.4.5 final frozen-source Linux gate passes all 1,120 tests in 72 groups,
-including all 137 ignored oracles in 37 differential suite files. All 82 operator
-programs, three exact runtime/declaration witnesses, both pinned recorders and
-six budget controls pass. The shared diagnostic corpus contains 1,826 programs
-and 152 templates.
+<!-- END GENERATED K14 SUITES -->
 
-The K.4.6 frozen-source Linux gate passes all 1,124 tests in 73 groups,
-including all 139 ignored oracles in 38 differential suite files. All 100 more-type
-programs and six exact runtime/declaration witnesses pass. The shared diagnostic
-corpus contains 1,926 programs and 164 templates.
+<!-- BEGIN GENERATED K14 CASES -->
 
-The K.4.7 frozen-source Linux gate passes all 1,128 tests in 74 groups,
-including all 141 ignored oracles in 39 differential suite files. All 88
-compatibility programs and four exact runtime/declaration witnesses pass. The
-shared diagnostic corpus contains 2,014 programs and 167 templates.
+### Versioned case pass rate (AC-K14.2)
 
-The K.5.2 frozen-source Linux gate passes all 1,151 tests in 79 groups,
-including all 146 ignored oracles in 42 suite files. Its 160 pinned class
-programs, 30 runtime and 36 exact declaration witnesses pass.
+Pinned TypeScript **5.9.3**; source `backend-tree:a807c1da4cb6d4152a61c60120a5aa80a358bb44`; measured on `darwin-arm64`.
+[COMPATIBILITY_CASES.json](COMPATIBILITY_CASES.json) lists every suite-qualified case and its origin selector.
+[COMPATIBILITY_MEASUREMENT.json](COMPATIBILITY_MEASUREMENT.json) records the complete suite run and per-log SHA-256.
 
-The K.5.3 frozen-source Linux gate passes all 1,158 tests in 81 groups,
-including all 148 ignored oracles in 43 suite files. Its 35 pinned programs,
-16 Node runtime, 17 exact declaration witnesses and three direct regressions
-pass. Three obsolete deferred class fixtures return to the ordinary matrix.
-The shared diagnostic corpus contains 2,304 programs and 195 templates.
-Hosted workspace verification remains open after the macOS IPC fixture race
-in [CI 37845418066](https://github.com/ephoton0210/blueice/actions/runs/37845418066);
-the isolated fixture correction passes all 136 IPC tests on Linux.
+Case assertions: **43628 / 43628 (100.0000%)**. Direct agreements: **42601 / 42619 (99.9578%)**, with **11 open** and **7 refused** comparisons.
+**633 native reference controls** and **376 BlueTS-only owner controls** are listed separately and never inflate direct agreement.
 
-The K.6.1 frozen-source Linux gate passes all 1,169 tests in 83 groups,
-including every one of the 150 ignored oracles in 44 suite files. All 74
-module-export programs, 41 Node and 47 exact declaration witnesses pass, as
-do the five direct tests and incremental/private boundary controls. The shared
-diagnostic corpus contains 2,378 programs and 198 templates. The existing
-direct arrow and measured ES2020 anonymous-private default-class refusals
-remain; broader default/re-export compositions stay in G-T10.
+A case is a versioned program/matrix row or an explicit supplemental program/configuration probe, not a Rust test function or a compiler invocation.
+Inputs overlap across suites; these are observations, not globally unique programs or a percentage of the TypeScript language.
+Rechecking a row's fields, repeating a deterministic compile, or comparing native/BlueTS output directories does not add a case.
+Explicit configuration axes are expanded. A passing assertion can confirm a documented gap/refusal; it is not an agreement.
+Fixture columns count unique versioned fixture-definition directories (including record files); inline-only programs may have none.
+This measurement is Unix-scoped; Windows exclusions are not silently credited. Full parity remains off.
 
-The K.6.2 frozen-source Linux gate passes all 1,192 tests in 92 groups,
-including every one of the 156 ignored oracles in 49 suite files. Its 86 pinned
-module-type programs, 54 Node and 60 exact declaration witnesses pass, together
-with eight supplemental pinned programs, direct controls and owner-bounded
-JSON asset/resource-limit/cache controls. The shared diagnostics record has
-2,464 programs and 211 templates and matches the actual recorder byte for byte.
-Final-source hosted workspace/platform/coverage CI remains open.
+Every row has a closed/open/refused label and evidence pointer in the schema-2 case inventory.
+Closed means only the asserted finite properties (or explicitly scoped reference/owner controls); it is not whole-feature parity.
+Suite status is open if any case is open, otherwise refused if any case is refused, otherwise closed.
 
-The final K.3/K.4 source CI passes all 29 jobs on `40de14abd`; workspace line
-coverage is 90.65%, independent BlueJS 93.00%, with no added exclusions.
-Evidence: [CI 37702047861](https://github.com/ephoton0210/blueice/actions/runs/37702047861). The remaining M8 leaves
-and recorded unmeasured combinations stay open.
+| Suite | Status | Evidence | Case assertions | Direct agreement | Open | Refused | Native / owner controls | Fixture dirs |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bluets-bluejs/tests/async_generator_targets` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/0) | 1 / 1 | 1 / 1 | 0 | 0 | 0 / 0 | 1 |
+| `bluets-bluejs/tests/async_targets` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/1) | 1 / 1 | 1 / 1 | 0 | 0 | 0 / 0 | 1 |
+| `bluets-bluejs/tests/decorators_direct` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/2) | 6 / 6 | 6 / 6 | 0 | 0 | 0 / 0 | 0 |
+| `bluets-bluejs/tests/emitted_target_editions` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/3) | 601 / 601 | 601 / 601 | 0 | 0 | 0 / 0 | 602 |
+| `bluets-bluejs/tests/es5_scope_targets` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/4) | 1 / 1 | 1 / 1 | 0 | 0 | 0 / 0 | 1 |
+| `bluets-bluejs/tests/explicit_this_parameters` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/5) | 1 / 1 | 1 / 1 | 0 | 0 | 0 / 0 | 1 |
+| `bluets-bluejs/tests/exponentiation_targets` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/6) | 2 / 2 | 2 / 2 | 0 | 0 | 0 / 0 | 1 |
+| `bluets-bluejs/tests/jsx_direct` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/7) | 9 / 9 | 9 / 9 | 0 | 0 | 0 / 0 | 0 |
+| `bluets-bluejs/tests/logical_assignment_targets` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/8) | 1 / 1 | 1 / 1 | 0 | 0 | 0 / 0 | 1 |
+| `bluets-bluejs/tests/namespace_parity` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/9) | 7 / 7 | 7 / 7 | 0 | 0 | 0 / 0 | 0 |
+| `bluets-bluejs/tests/optional_targets` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/10) | 1 / 1 | 1 / 1 | 0 | 0 | 0 / 0 | 1 |
+| `bluets-bluejs/tests/rest_array_parameters` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/11) | 1 / 1 | 1 / 1 | 0 | 0 | 0 / 0 | 1 |
+| `bluets-bluejs/tests/target_syntax_profiles` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/12) | 605 / 605 | 605 / 605 | 0 | 0 | 0 / 0 | 1 |
+| `bluets-bluejs/tests/template_suspension_order` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/13) | 2 / 2 | 2 / 2 | 0 | 0 | 0 / 0 | 1 |
+| `bluets-bluejs/tests/variable_patterns` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/14) | 1 / 1 | 1 / 1 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ambient_checker_matrix` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/15) | 80 / 80 | 80 / 80 | 0 | 0 | 0 / 0 | 81 |
+| `bluets/tests/assertion_results` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/16) | 216 / 216 | 136 / 136 | 0 | 0 | 0 / 80 | 2 |
+| `bluets/tests/async_generator_context` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/17) | 6 / 6 | 6 / 6 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/callable_utilities` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/18) | 156 / 156 | 156 / 156 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/catch_flow_context` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/19) | 12 / 12 | 12 / 12 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/class_checker_matrix` | refused | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/20) | 523 / 523 | 522 / 523 | 0 | 1 | 0 / 0 | 508 |
+| `bluets/tests/class_downlevel_oracle` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/21) | 30 / 30 | 30 / 30 | 0 | 0 | 0 / 0 | 6 |
+| `bluets/tests/class_dynamic_checker_matrix` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/22) | 160 / 160 | 160 / 160 | 0 | 0 | 0 / 0 | 161 |
+| `bluets/tests/class_modifiers` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/23) | 12 / 12 | 12 / 12 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/class_modifiers_checker_matrix` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/24) | 95 / 95 | 95 / 95 | 0 | 0 | 0 / 0 | 96 |
+| `bluets/tests/class_retirement_checker_matrix` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/25) | 35 / 35 | 35 / 35 | 0 | 0 | 0 / 0 | 36 |
+| `bluets/tests/cli_surface` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/26) | 30 / 30 | 30 / 30 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/commonjs_oracle` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/27) | 6 / 6 | 6 / 6 | 0 | 0 | 0 / 0 | 0 |
+| `bluets/tests/compatibility_checker_matrix` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/28) | 88 / 88 | 88 / 88 | 0 | 0 | 0 / 0 | 89 |
+| `bluets/tests/conditional_inference` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/29) | 396 / 396 | 384 / 384 | 0 | 0 | 0 / 12 | 1 |
+| `bluets/tests/contextual_member_results` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/30) | 164 / 164 | 160 / 160 | 0 | 0 | 0 / 4 | 1 |
+| `bluets/tests/contextual_type_imports` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/31) | 4 / 4 | 4 / 4 | 0 | 0 | 0 / 0 | 0 |
+| `bluets/tests/declaration_inference` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/32) | 84 / 84 | 84 / 84 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/declaration_options` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/33) | 48 / 48 | 48 / 48 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/decorator_residuals` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/34) | 264 / 264 | 264 / 264 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/decorator_targets` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/35) | 880 / 880 | 880 / 880 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/decorator_typing` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/36) | 60 / 60 | 60 / 60 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/decorators_checker_matrix` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/37) | 32 / 32 | 32 / 32 | 0 | 0 | 0 / 0 | 33 |
+| `bluets/tests/decorators_oracle` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/38) | 23 / 23 | 23 / 23 | 0 | 0 | 0 / 0 | 0 |
+| `bluets/tests/default_generators` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/39) | 8 / 8 | 8 / 8 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/defu_prerequisites` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/40) | 49 / 49 | 49 / 49 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/diagnostic_source_families` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/41) | 97 / 97 | 97 / 97 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/diagnostics_matrix` | refused | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/42) | 3182 / 3182 | 3181 / 3182 | 0 | 1 | 0 / 0 | 3120 |
+| `bluets/tests/diagnostics_presentation` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/43) | 22 / 22 | 22 / 22 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/diagnostics_projects` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/44) | 867 / 867 | 867 / 867 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/enum_checker_matrix` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/45) | 57 / 57 | 57 / 57 | 0 | 0 | 0 / 0 | 51 |
+| `bluets/tests/enum_oracle` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/46) | 12 / 12 | 12 / 12 | 0 | 0 | 0 / 0 | 3 |
+| `bluets/tests/erased_type_regions` | open | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/47) | 136 / 136 | 124 / 136 | 8 | 4 | 0 / 0 | 2 |
+| `bluets/tests/explicit_this_context` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/48) | 13 / 13 | 13 / 13 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/gc1_explain_files` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/49) | 5 / 5 | 4 / 4 | 0 | 0 | 0 / 1 | 1 |
+| `bluets/tests/gc1_object_generic_methods` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/50) | 56 / 56 | 53 / 53 | 0 | 0 | 0 / 3 | 1 |
+| `bluets/tests/gc1_source_diagnostics` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/51) | 27 / 27 | 27 / 27 | 0 | 0 | 0 / 0 | 2 |
+| `bluets/tests/gc3_compositions` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/52) | 296 / 296 | 220 / 220 | 0 | 0 | 0 / 76 | 1 |
+| `bluets/tests/gc3_decorated_parameter_properties` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/53) | 12 / 12 | 0 / 0 | 0 | 0 | 0 / 12 | 0 |
+| `bluets/tests/gd1_declarations` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/54) | 421 / 421 | 416 / 416 | 0 | 0 | 0 / 5 | 1 |
+| `bluets/tests/gd2_declaration_maps` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/55) | 398 / 398 | 392 / 392 | 0 | 0 | 0 / 6 | 1 |
+| `bluets/tests/ge1_downlevel` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/56) | 582 / 582 | 576 / 576 | 0 | 0 | 0 / 6 | 1 |
+| `bluets/tests/ge2_module_helpers` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/57) | 2610 / 2610 | 2586 / 2586 | 0 | 0 | 18 / 6 | 1 |
+| `bluets/tests/ge3_decorator_compositions` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/58) | 1006 / 1006 | 924 / 924 | 0 | 0 | 76 / 6 | 1 |
+| `bluets/tests/ge4_declaration_options` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/59) | 1542 / 1542 | 1536 / 1536 | 0 | 0 | 0 / 6 | 1 |
+| `bluets/tests/ge5_async_arrow_family` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/60) | 27 / 27 | 27 / 27 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_async_arrow_finally_endpoints` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/61) | 363 / 363 | 363 / 363 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_async_arrow_finally_family` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/62) | 363 / 363 | 363 / 363 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_async_class_method_family` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/63) | 51 / 51 | 51 / 51 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_async_generator_family` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/64) | 27 / 27 | 27 / 27 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_async_generator_g2_endpoints` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/65) | 423 / 423 | 423 / 423 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_async_generator_g2_family` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/66) | 363 / 363 | 363 / 363 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_async_generator_operands` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/67) | 27 / 27 | 27 / 27 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_async_generator_runtime` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/68) | 27 / 27 | 27 / 27 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_async_method_family` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/69) | 27 / 27 | 27 / 27 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_async_super_family` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/70) | 51 / 51 | 51 / 51 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_binding_maps` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/71) | 159 / 159 | 159 / 159 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_class_expressions` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/72) | 140 / 140 | 140 / 140 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_class_maps` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/73) | 661 / 661 | 661 / 661 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_class_retained` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/74) | 43 / 43 | 43 / 43 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_decorator_adjacent_observations` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/75) | 1024 / 1024 | 1024 / 1024 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_double_accessor_family` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/76) | 35 / 35 | 35 / 35 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_generator_switch_endpoints` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/77) | 423 / 423 | 423 / 423 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_generator_switch_family` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/78) | 363 / 363 | 363 / 363 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_helper_collision_family` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/79) | 363 / 363 | 363 / 363 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_helper_collision_maps` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/80) | 363 / 363 | 363 / 363 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_helper_provider_globals` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/81) | 12 / 12 | 0 / 0 | 0 | 0 | 0 / 12 | 0 |
+| `bluets/tests/ge5_interop_expression_maps` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/82) | 363 / 363 | 363 / 363 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_interop_module_maps` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/83) | 363 / 363 | 363 / 363 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_iteration_maps` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/84) | 339 / 339 | 339 / 339 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_legacy_class_phase` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/85) | 64 / 64 | 64 / 64 | 0 | 0 | 0 / 0 | 0 |
+| `bluets/tests/ge5_legacy_decorator_module_maps` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/86) | 363 / 363 | 363 / 363 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_lexical_arrow_driver` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/87) | 51 / 51 | 51 / 51 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_lexical_arrow_family` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/88) | 51 / 51 | 51 / 51 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_literal_accessor_module_maps` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/89) | 67 / 67 | 67 / 67 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_literal_auto_accessor_module_maps` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/90) | 51 / 51 | 51 / 51 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_literal_decorator_module_maps` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/91) | 67 / 67 | 67 / 67 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_literal_method_family` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/92) | 67 / 67 | 67 / 67 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_literal_replacement_module_maps` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/93) | 67 / 67 | 67 / 67 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_metadata_callable` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/94) | 41 / 41 | 41 / 41 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_metadata_class_alias` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/95) | 41 / 41 | 41 / 41 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_metadata_classes` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/96) | 182 / 182 | 182 / 182 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_metadata_import_type` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/97) | 43 / 43 | 43 / 43 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_metadata_inline_type` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/98) | 43 / 43 | 43 / 43 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_metadata_interface` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/99) | 41 / 41 | 41 / 41 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_metadata_local_alias` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/100) | 43 / 43 | 43 / 43 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_metadata_namespace_reexport` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/101) | 43 / 43 | 43 / 43 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_metadata_nullable` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/102) | 41 / 41 | 41 / 41 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_metadata_numeric_enum` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/103) | 43 / 43 | 43 / 43 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_metadata_primitive` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/104) | 41 / 41 | 41 / 41 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_metadata_reexport` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/105) | 43 / 43 | 43 / 43 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_metadata_string_enum` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/106) | 43 / 43 | 43 / 43 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_object_maps` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/107) | 351 / 351 | 351 / 351 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_private_accessor_family` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/108) | 291 / 291 | 291 / 291 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_retained_decorator_maps` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/109) | 28 / 28 | 28 / 28 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_safe_home_object` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/110) | 92 / 92 | 92 / 92 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_source_maps` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/111) | 8407 / 8407 | 8407 / 8407 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_standard_decorator_family` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/112) | 363 / 363 | 363 / 363 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_static_super_complete_family` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/113) | 282 / 282 | 282 / 282 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/ge5_static_super_family` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/114) | 282 / 282 | 282 / 282 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/gm1_resolver_compositions` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/115) | 139 / 139 | 134 / 134 | 0 | 0 | 0 / 5 | 1 |
+| `bluets/tests/gm2_build_interop` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/116) | 302 / 302 | 296 / 296 | 0 | 0 | 0 / 6 | 1 |
+| `bluets/tests/gm2_incremental_options` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/117) | 30 / 30 | 18 / 18 | 0 | 0 | 0 / 12 | 1 |
+| `bluets/tests/gt10_import_types` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/118) | 138 / 138 | 133 / 133 | 0 | 0 | 0 / 5 | 1 |
+| `bluets/tests/gt1_declaration_order` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/119) | 123 / 123 | 90 / 90 | 0 | 0 | 33 / 0 | 1 |
+| `bluets/tests/gt1_flow` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/120) | 47 / 47 | 45 / 45 | 0 | 0 | 0 / 2 | 1 |
+| `bluets/tests/gt2_inference` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/121) | 79 / 79 | 76 / 76 | 0 | 0 | 0 / 3 | 1 |
+| `bluets/tests/gt3_operators` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/122) | 104 / 104 | 76 / 76 | 0 | 0 | 22 / 6 | 1 |
+| `bluets/tests/gt4_overload_chains` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/123) | 106 / 106 | 102 / 102 | 0 | 0 | 0 / 4 | 2 |
+| `bluets/tests/gt5_compositions` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/124) | 91 / 91 | 86 / 86 | 0 | 0 | 0 / 5 | 1 |
+| `bluets/tests/gt6_structural` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/125) | 58 / 58 | 56 / 56 | 0 | 0 | 0 / 2 | 1 |
+| `bluets/tests/gt7_library_manifest` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/126) | 453 / 453 | 448 / 448 | 0 | 0 | 0 / 5 | 9 |
+| `bluets/tests/gt8_return_context` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/127) | 83 / 83 | 80 / 80 | 0 | 0 | 0 / 3 | 1 |
+| `bluets/tests/gt9_classes` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/128) | 257 / 257 | 250 / 250 | 0 | 0 | 2 / 5 | 1 |
+| `bluets/tests/guards_checker_matrix` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/129) | 75 / 75 | 75 / 75 | 0 | 0 | 0 / 0 | 76 |
+| `bluets/tests/higher_order_inference` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/130) | 396 / 396 | 384 / 384 | 0 | 0 | 0 / 12 | 3 |
+| `bluets/tests/immutable_checker_matrix` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/131) | 174 / 174 | 174 / 174 | 0 | 0 | 0 / 0 | 174 |
+| `bluets/tests/imported_value_checker_matrix` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/132) | 98 / 98 | 98 / 98 | 0 | 0 | 0 / 0 | 82 |
+| `bluets/tests/indexed_call_context` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/133) | 6 / 6 | 6 / 6 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/inference_checker_matrix` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/134) | 74 / 74 | 74 / 74 | 0 | 0 | 0 / 0 | 75 |
+| `bluets/tests/inferred_return_checker_matrix` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/135) | 147 / 147 | 147 / 147 | 0 | 0 | 0 / 0 | 122 |
+| `bluets/tests/json_default_binding` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/136) | 2 / 2 | 2 / 2 | 0 | 0 | 0 / 0 | 0 |
+| `bluets/tests/jsx_checker_matrix` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/137) | 53 / 53 | 53 / 53 | 0 | 0 | 0 / 0 | 54 |
+| `bluets/tests/jsx_oracle` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/138) | 12 / 12 | 12 / 12 | 0 | 0 | 0 / 0 | 0 |
+| `bluets/tests/jsx_runtime_namespace` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/139) | 28 / 28 | 28 / 28 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/jsx_typing_extras` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/140) | 60 / 60 | 60 / 60 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/legacy_decorators_checker_matrix` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/141) | 19 / 19 | 19 / 19 | 0 | 0 | 0 / 0 | 20 |
+| `bluets/tests/legacy_decorators_oracle` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/142) | 18 / 18 | 18 / 18 | 0 | 0 | 0 / 0 | 0 |
+| `bluets/tests/mapped_inference` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/143) | 416 / 416 | 404 / 404 | 0 | 0 | 0 / 12 | 1 |
+| `bluets/tests/module_exports_checker_matrix` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/144) | 74 / 74 | 74 / 74 | 0 | 0 | 0 / 0 | 75 |
+| `bluets/tests/module_script_helpers` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/145) | 12 / 12 | 12 / 12 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/module_systems` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/146) | 106 / 106 | 106 / 106 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/module_type_resolution` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/147) | 2 / 2 | 2 / 2 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/module_types_checker_matrix` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/148) | 86 / 86 | 86 / 86 | 0 | 0 | 0 / 0 | 87 |
+| `bluets/tests/more_types_checker_matrix` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/149) | 100 / 100 | 100 / 100 | 0 | 0 | 0 / 0 | 101 |
+| `bluets/tests/namespace_checker_matrix` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/150) | 76 / 76 | 76 / 76 | 0 | 0 | 0 / 0 | 69 |
+| `bluets/tests/namespace_declaration_oracle` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/151) | 6 / 6 | 6 / 6 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/namespace_oracle` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/152) | 94 / 94 | 94 / 94 | 0 | 0 | 0 / 0 | 46 |
+| `bluets/tests/narrowing_checker_matrix` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/153) | 123 / 123 | 123 / 123 | 0 | 0 | 0 / 0 | 124 |
+| `bluets/tests/noinfer` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/154) | 286 / 286 | 286 / 286 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/nonnullable_awaited` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/155) | 423 / 423 | 402 / 402 | 0 | 0 | 0 / 21 | 1 |
+| `bluets/tests/object_method_context` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/156) | 10 / 10 | 10 / 10 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/operators_checker_matrix` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/157) | 82 / 82 | 82 / 82 | 0 | 0 | 0 / 0 | 83 |
+| `bluets/tests/option_combinations_oracle` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/158) | 768 / 768 | 768 / 768 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/output_options` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/159) | 176 / 176 | 176 / 176 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/output_validation` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/160) | 18 / 18 | 18 / 18 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/overloads_checker_matrix` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/161) | 74 / 74 | 74 / 74 | 0 | 0 | 0 / 0 | 75 |
+| `bluets/tests/package_extras` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/162) | 54 / 54 | 54 / 54 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/path_extras` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/163) | 46 / 46 | 46 / 46 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/project_build_corrupt_state` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/164) | 8 / 8 | 8 / 8 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/project_build_equivalence` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/165) | 25 / 25 | 25 / 25 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/project_build_errors` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/166) | 3 / 3 | 3 / 3 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/project_build_freshness` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/167) | 10 / 10 | 10 / 10 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/project_build_invalidation` | open | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/168) | 7 / 7 | 2 / 5 | 3 | 0 | 2 / 0 | 1 |
+| `bluets/tests/project_build_order` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/169) | 5 / 5 | 5 / 5 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/project_build_watch` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/170) | 5 / 5 | 5 / 5 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/project_cache_key` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/171) | 6 / 6 | 6 / 6 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/project_config` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/172) | 71 / 71 | 70 / 70 | 0 | 0 | 0 / 1 | 1 |
+| `bluets/tests/project_reference_owner_gate` | refused | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/173) | 2 / 2 | 1 / 2 | 0 | 1 | 0 / 0 | 1 |
+| `bluets/tests/project_referenced_declarations` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/174) | 4 / 4 | 4 / 4 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/project_references` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/175) | 9 / 9 | 9 / 9 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/receiver_parameter_boundaries` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/176) | 6 / 6 | 6 / 6 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/receiver_utilities` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/177) | 210 / 210 | 210 / 210 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/rest_array_context` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/178) | 8 / 8 | 8 / 8 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/source_extras` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/179) | 28 / 28 | 28 / 28 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/source_map_publication` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/180) | 44 / 44 | 44 / 44 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/source_map_tokens_oracle` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/181) | 22 / 22 | 22 / 22 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/standard_library_checker_matrix` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/182) | 129 / 129 | 129 / 129 | 0 | 0 | 0 / 0 | 124 |
+| `bluets/tests/strictness_controls` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/183) | 39 / 39 | 39 / 39 | 0 | 0 | 0 / 0 | 0 |
+| `bluets/tests/strictness_flags` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/184) | 34 / 34 | 34 / 34 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/string_intrinsics` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/185) | 1000 / 1000 | 980 / 980 | 0 | 0 | 0 / 20 | 1 |
+| `bluets/tests/symbolic_keys` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/186) | 268 / 268 | 256 / 256 | 0 | 0 | 0 / 12 | 1 |
+| `bluets/tests/target_library_options` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/187) | 30 / 30 | 30 / 30 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/target_protocols` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/188) | 22 / 22 | 22 / 22 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/targets_checker_matrix` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/189) | 638 / 638 | 638 / 638 | 0 | 0 | 0 / 0 | 639 |
+| `bluets/tests/template_constant_context` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/190) | 10 / 10 | 10 / 10 | 0 | 0 | 0 / 0 | 1 |
+| `bluets/tests/typescript_oracle` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/191) | 588 / 588 | 108 / 108 | 0 | 0 | 480 / 0 | 576 |
+| `bluets/tests/unknown_name_checker_matrix` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/192) | 109 / 109 | 109 / 109 | 0 | 0 | 0 / 0 | 109 |
+| `bluets/tests/variable_pattern_context` | closed | [measurement](COMPATIBILITY_MEASUREMENT.json#/suites/193) | 10 / 10 | 10 / 10 | 0 | 0 | 0 / 0 | 1 |
 
-### Measured pass rate (2026-10-06, Linux aarch64 in Colima on Apple silicon, pinned `typescript@5.9.3`, Node 26)
+<!-- END GENERATED K14 CASES -->
 
-Every differential suite of section 1 was run against the pinned compiler with none skipped:
-**28 of 28 suites pass, 122 ignored oracle tests pass, 0 failures.** The versioned case list is the
-repository itself at the commit that carries this file: 69 project configurations
-(59 accept, 10 reject), 32 strictness configurations (16 accept, 16 reject) and 39 checking boundary controls, 30 native CLI observations (24 accept, 6 reject), 768 option combinations (all accept), separately from 1366 recorded accepted/rejected verdicts (class
-523, namespace 76, enum 57, JSX 53, decorators 32, legacy decorators 19, unknown names 108, immutables 173, imported values 81, standard library 123, inferred returns 121), 109 core-subset
-cases in `typescript_oracle.rs`, and the emit-and-run programs (JSX 11, standard decorators 20,
-legacy decorators 18, CommonJS 6, unknown names 1, immutables 1, imported values 2, standard library 1, inferred returns 1, option combinations 768 (384 emitted, 384 noEmit),
-namespace/enum/class downlevel under both targets, direct-runtime parity 20). The same suites run in CI on
-Ubuntu 24.04 and macOS 15; Windows is not covered (G-M3). The percentage means only: *of the forms inside
-the subset, every one agrees with `tsc`*. It says nothing about the forms in section 3, which are refused.
+### Row accounting maintenance (AC-K14.4)
 
-The M6 workspace milestone passed CI run [37387952696](https://github.com/ephoton0210/blueice/actions/runs/37387952696)
-on `8343929b7`, including all 29 jobs and both pinned oracle platforms. Workspace
-line coverage is 90.48%; independent BlueJS line coverage is 93.00%.
-The K.2 workspace verification passed CI run [37428756632](https://github.com/ephoton0210/blueice/actions/runs/37428756632)
-on `62f6a440d`: all 29 jobs succeeded, including both pinned oracle platforms.
-Workspace line coverage is 90.43%; independent BlueJS is 93.00%.
-The recorded subset measurements above remain the scope of the compatibility claim.
+The two suite tables are views of the same source-matched suite records, not
+separate programs. Schema 2 of `COMPATIBILITY_CASES.json` labels every suite
+and case `closed`, `open` or `refused`. A case's assertion selector and its
+measurement JSON pointer identify the evidence; the referenced suite also
+retains the raw log digest. Reference-only and owner-only controls are closed
+only within their named control scope and never become direct agreements.
+Broad feature rows below stay open even where the measured suite is closed.
+
+The Rust generator owns both generated tables and the case JSON. After its
+suite/case regeneration, `tools/account_inventory_rows.py --write` refreshes
+the reviewed feature labels, direct-profile label and source-derived refusal
+list. Missing/duplicate feature IDs and stale/foreign case evidence are errors.
+From the repository root, check all four boundaries without editing data:
+
+```sh
+cargo run -p blueice-bluets --example compatibility_inventory -- --check
+cargo run -p blueice-bluets --example compatibility_inventory -- --check-cases
+python3 development/browser_core/phase-18-bluets/tools/account_inventory_rows.py --check
+python3 development/browser_core/phase-18-bluets/tools/check_compatibility_status.py --check
+```
 
 ## 2. What the supported subset is (summary)
 
@@ -177,60 +563,67 @@ declarations. The precise per-feature descriptions, with their recorded gaps, ar
 
 ## 3. Open gaps against `tsc` 5.9.3
 
-Every row is a form `tsc` accepts and BlueTS does not (or accepts with different output), by area. All are
+Rows retain stable feature IDs with an explicit status and evidence pointer. The remaining open gaps are
 **required** for a full-parity claim. None is hidden: each is either refused with a diagnostic (a
-section 4 entry) or is a silent divergence listed as such. IDs are stable; closing one means a differential
-suite entry, then removing the row.
+section 4 entry) or is a documented divergence or unmeasured composition. A closed row is retained as an audit anchor only for its explicitly compared subset; it does not close broader type-system or library gaps.
 
 ### 3.1 Type system
 
-| ID | Gap |
-| --- | --- |
-| G-T1 | K.4.1 supplies lexical control-flow facts for the 123 pinned `typeof`/`instanceof`/`in`/literal/nullish/discriminant/truthiness, optional-chain, switch, loop, assignment and closure witnesses. Property facts retain their owning lexical binding and path. The three K.3.3 iterator-flow wording gaps are resolved and their message allowances removed. K.4.2 adds 75 pinned user-defined guard/assertion and exhaustive-completion witnesses, including imported and function-valued signatures, receiver predicates, explicit-call-target diagnostics and known `never` calls. Broader inferred predicate synthesis, exceptional-flow and dotted capture precision remain unmeasured. |
-| G-T2 | K.4.3 adds 74 pinned argument/contextual candidate, widening, constraint/default, explicit argument and generic callable/class/interface witnesses, including imported signatures and dependent defaults. Concrete record `keyof`/indexed projections supply the measured prerequisites, and contextual budget exhaustion remains a precise refusal. Remaining: inference across arbitrary recursive/operator forms, higher-kinded patterns and broader variance; K.4.5/K.4.7 provide measured operator/compatibility relations, and K.5.2 measures generic heritage/methods; unmeasured compositions remain. |
-| G-T3 | K.4.5 supplies 82 pinned record/array key-set, value-query, indexed, distributive/non-distributive conditional, infer, mapped modifier/remap/filter, template product/pattern and recursive-alias witnesses, with three exact runtime/declaration comparisons and six budget controls. Default ES2022 numeric products retain the measured 652-entry native cache order. Remaining: unmeasured nested patterns, overloaded queries, escape normalization and broader primitive/library keys; K.4.6 supplies measured index/readonly/symbol and homomorphic array/tuple composition; K.4.7 supplies measured structural relations; broader combinations remain open. Expansion beyond the configured budget remains a precise refusal. |
-| G-T4 | K.4.4 supplies 74 pinned ordered call/construct/method overload, callback-context, direct literal-priority, merged-interface-group and implementation-compatibility witnesses, with six exact runtime/declaration comparisons. Anonymous signatures retain data members and generic binders, and obsolete two-tag/named-callback restrictions are retired. Remaining: unmeasured candidate/operator/variance interactions and optional chaining/non-null assertion typing in every position. |
-| G-T5 | K.4.6 supplies 100 pinned index-signature, readonly array/tuple, bigint, symbol/unique-symbol, satisfies/const-assertion, tuple metadata, unknown/never, enum and void/undefined witnesses, with six exact runtime/declaration comparisons. Explicit strict unknown preserves legacy opaque compatibility; original Array/ReadonlyArray and homomorphic mapped container forms compose. Remaining: unmeasured computed symbol/index combinations, broader tuple and const/satisfies contexts, unknown/never flow combinations and unmeasured structural combinations beyond K.4.7. |
-| G-T6 | K.4.7 supplies 88 pinned freshness, weak-record, strict function/method variance, optional/undefined, declared variance, rigid generic parameter, predicate/assertion and callable/indexed alias witnesses, with four exact runtime/declaration comparisons. Freshness covers initializer/variable/member/element assignment, direct/member argument and explicit return boundaries, with nested/array/spread/union/generic controls. Existing exactOptionalPropertyTypes/noUncheckedIndexedAccess and readonly write controls remain green. Remaining: unmeasured computed/nested expression contexts, composed variance and broader library structural relations. |
-| G-T7 | K.1.4 adds an original, versioned minimum ECMAScript library selected by target, with owner replacement and no runtime grant. The tested Array/ReadonlyArray, boxed/primitive methods, Object/Function, Promise, collections, Math/JSON/Symbol, errors, iteration and Date/RegExp forms match the same pinned target/lib. Remaining catalogs, constructors, computed iteration, callback result precision and opaque compatibility names are enumerated in `STANDARD_LIBRARY.md`; DOM remains owner supplied. |
-| G-T8 | K.1.5 infers the tested unannotated function/getter/method signatures, unions, void/never completion, async Promise and generator types, with literal widening and a bounded recursion guard. Imports and declaration emit retain those signatures. Remaining: literal freshness and widening in all positions, broader contextual and flow-sensitive inference, unproven unknown getter bodies and declaration precision; K.4/K.8 retain these gaps. |
-| G-T9 | K.5.1 measures abstract classes/members, structural `implements`, `override`, constructor capabilities and imported aliases. K.5.2 measures generic heritage/methods/defaults, static lexical restrictions, named/anonymous class expressions with captured self types and constructor aliases, computed/string/numeric keys, index signatures and `declare` fields in 160 pinned programs, 30 runtime and 36 exact declaration witnesses. Same-named binders preserve declaration identities and TS2208 origins. ES2020 expression wrappers retain per-evaluation private/static stores, computed keys and contextual names; both field modes reach the direct VM. K.5.3 adds 35 pinned imported-base member-kind, accessor read/write, inferred getter, bounded merged-interface heritage and constructor branch/early-return witnesses, with 16 runtime, 17 exact declarations and three direct regressions. Remaining: unresolved getter bodies, generic merged interfaces or heritage outside bounded records; the precise branch-super parameter-property refusal (pinned assignment mode rejects TS2401; ES2022 define output throws before super); generators/auto-accessors, computed heritage expressions, stateful ES2020 expression keys containing await/yield, decorated class expressions and unmeasured combinations (section 4). |
-| G-T10 | K.1.3 supplies checked value types for the tested named/default/namespace and CommonJS import forms, with inferred variable declarations and module-owned type identities. K.6.1 measures 74 pinned default-expression, anonymous/named default declaration and named/star/namespace re-export programs under ESM/CommonJS, including live aliases, snapshot defaults, cycles, conflict/diamond origins and exact declaration output. Direct execution retains anonymous default names and snapshot versus alias semantics; incremental re-exports refresh dependency types. K.6.2 measures whole and inline type-only imports/exports, qualified static namespaces, imported value type queries, runtime/type-only attributes, UMD namespace declarations and contextual import names in its pinned witnesses. K.6.3 measures 80 pinned named/merged/shorthand ambient, module/global augmentation and path/type/lib directive programs, with declaration-local imports, static re-export aliases/stars/qualified/transitive surfaces and constant/function type queries. Referenced roots retain canonical owner bounds, source/edge/depth budgets and cache invalidation; ordinary imports used solely by the measured value queries are elided. Library directives select the owned ES2020/ES2022 subset; the full library set remains in G-L1/K.10. Remaining: `import("specifier")` type expressions, broader declaration merging, implicit import elision beyond the measured query forms and unmeasured type/module compositions. Anonymous ES2020 default classes with private names remain precisely refused: pinned TypeScript accepts them but its output fails under Node in both module/field modes. |
+| ID | Status | Gap / measured scope | Evidence |
+| --- | --- | --- | --- |
+| G-T1 | open | K.4.1 supplies 123 pinned lexical-flow witnesses and K.4.2 adds 75 user-defined guard/assertion and exhaustive-completion witnesses. Property facts retain their owning lexical binding and path. Phase L compares 45 inferred-predicate, exceptional-flow and capture programs: all verdicts/full diagnostics and all 35 accepted declarations agree exactly. Stage two adds 90 exact declarations across target/library profiles, with pinned consumers and unchanged JavaScript. The former raw-order exception is removed; original observations and negative controls remain. Separate graph/guard controls and 33 native allocation-profile controls do not inflate agreement. The [completed mitt follow-up](PROJECT_FOLLOWUP_ACCEPTANCE.md) additionally repairs erased annotation commas, optional named collection assignments and postfix non-null calls while retaining readonly owner data. Broader unmeasured flow/type and declaration compositions remain open; see [Phase L](PLAN.md#phase-l--g-t1-implementation). The [defu repair](DEFU_REPAIR_ACCEPTANCE.md) additionally measures null-first unknown-object guards and assignment/join/shadow invalidation within its 49-control matrix and complete unchanged multi-file project. | [evidence](COMPATIBILITY_CASES.json#/suites/153) |
+| G-T2 | open | K.4.3 retains 74 pinned inference/callable/class/interface witnesses. Phase L adds 76 accepted/rejected recursive/operator, contextual callback/body, dependency/default/constraint and directed-candidate observations, 38 exact declarations with bidirectional consumers, four executions and three separate owner budget controls; see the [finite package and evidence](PLAN.md#phase-l--g-t2-implementation). Concrete `Mapper<A,B>` composition is measured, not a new higher-kinded language feature. Remaining: arbitrary recursive/conditional/reverse-mapped forms, quantified/imported contextual compositions beyond the measured matrices and broader variance/flag combinations outside the frozen matrix. Configured-budget exhaustion remains a precise refusal; this broader row stays open. The [completed mitt follow-up](PROJECT_FOLLOWUP_ACCEPTANCE.md) repairs that project boundary: 53 frozen programs cover generic object methods, local aliases, dependent inference and complete diagnostics; three readonly owner families remain separate. The unchanged full project passes exact declarations, consumers and execution. Broader combinations beyond those matrices remain open. The [defu repair](DEFU_REPAIR_ACCEPTANCE.md) adds quantified callback/return/rest contexts, conditional/infer bounds, indexed constraints and recursive record compositions within 49 Native-frozen controls; accepted declarations remain byte-exact and budgets unchanged. Arbitrary combinations beyond these matrices remain open. The [callable utility follow-up](CALLABLE_UTILITY_ACCEPTANCE.md) additionally measures final overload selection, bounded generic operands, receiver/rest/optional tuples, abstract constructor queries and explicit any/never inference, including equivalent owner aliases. Every frozen verdict/diagnostic and accepted declaration is exact; broader dependent/recursive/higher-rank compositions remain open. The [receiver follow-up](RECEIVER_UTILITY_ACCEPTANCE.md) additionally measures explicit/absent receivers, final signatures, bounded generic erasure and preservation of generic signatures with unknown/any receivers, labelled parameter-pack substitution and named constructor results. Mixed/recursive/higher-rank receiver compositions remain open. The [NoInfer follow-up](NOINFER_ACCEPTANCE.md) accepts the frozen candidate-boundary compositions with exact diagnostics/declarations and complete source-bound gates; combinations outside that matrix remain open. | [evidence](COMPATIBILITY_CASES.json#/suites/134) |
+| G-T3 | open | K.4.5–K.4.7 retain their measured operator/index/readonly/symbol and structural witnesses. Phase L adds 76 native accepted/rejected compositions with complete diagnostics and exact declarations, 38 bidirectional consumers, three executions, 22 separate native key profiles and six budget/owner controls. It covers nested operators, escaped/repeated/constrained template infer, overloaded queries and primitive/library/shared-symbol keys; see the [finite package and evidence](PLAN.md#phase-l--g-t3-implementation). Remaining: unmeasured recursive/composed operators, query contexts, library augmentation and key/index combinations beyond the frozen matrix. Configured-budget exhaustion stays a precise refusal; this broader row remains open. | [evidence](COMPATIBILITY_CASES.json#/suites/157) |
+| G-T4 | open | K.4.4 retains 74 pinned overload/callback/merged-order witnesses and six exact runtime/declaration comparisons. Phase L adds 102 native accepted/rejected observations across call/construct/method, optional/non-null chains, both candidate orders, contextual-callback isolation and variance/nullability flags, with 51 byte-exact declarations, bidirectional consumers and four executions; see the [finite matrix and evidence](PLAN.md#phase-l--g-t4-implementation). Two budget and two readonly/never owner controls remain separate from native agreement. Candidate/operator/variance, imported/computed chains and other positions beyond the frozen matrix remain unmeasured; this broader row stays open. The [NoInfer follow-up](NOINFER_ACCEPTANCE.md) accepts the frozen candidate-boundary compositions with exact diagnostics/declarations and complete source-bound gates; combinations outside that matrix remain open. | [evidence](COMPATIBILITY_CASES.json#/suites/161) |
+| G-T5 | open | K.4.6 retains its 100 primitive/container witnesses and six runtime/declaration comparisons. Phase L adds 86 paired computed-symbol/index, optional/rest/named/variadic tuple, const/satisfies and unknown/never observations, 43 exact declarations with native consumers and six executions; see the [finite matrix](PLAN.md#phase-l--g-t5-implementation). Two budget and three readonly/opaque policy controls are separate from TypeScript agreement. Scope/import/class/interface computed-key contexts and broader structural, tuple, assertion, flow and flag combinations beyond the frozen ES2022 matrix remain unmeasured. | [evidence](COMPATIBILITY_CASES.json#/suites/149) |
+| G-T6 | open | K.4.7 retains its 88 compatibility witnesses and four exact runtime/declaration comparisons. Phase L adds 56 paired computed-literal/conditional/spread/stale, nested callback/generic/higher-order/method protocol and optional/indexed-flag observations across assignment, argument and return boundaries, with 28 byte-exact declarations, native consumers and two executions; see the [finite matrix](PLAN.md#phase-l--g-t6-implementation). Two owner-budget controls are separate from TypeScript agreement. Non-literal computed keys and expression, generic-variance or library relations beyond the frozen matrix remain unmeasured. The [NoInfer follow-up](NOINFER_ACCEPTANCE.md) accepts the frozen candidate-boundary compositions with exact diagnostics/declarations and complete source-bound gates; combinations outside that matrix remain open. | [evidence](COMPATIBILITY_CASES.json#/suites/28) |
+| G-T7 | open | The original v3 library adds a frozen 217-pair manifest for callbacks, Promise adoption/aggregates, collections/computed iteration, primitives/Object/Function/Math/JSON/Symbol/errors, Date/RegExp, Reflect/Intl/BigInt, buffers/DataView, all eleven typed arrays and Atomics. Fourteen native library-edition/ES5-output controls remain independent of runtime authority; five owner controls are separate from native agreement. Exact declarations and consumers are required. Full catalogs and unmeasured compositions in `STANDARD_LIBRARY.md` remain open; DOM/host APIs stay owner supplied. The [callable utility follow-up](CALLABLE_UTILITY_ACCEPTANCE.md) additionally supplies Parameters, ConstructorParameters and InstanceType through general conditional/infer operations: 156 full diagnostic observations across 52 forms and three profiles, 75 byte-exact declarations, 150 isolated consumers, 75 syntax checks and six executions per compiler output. Nine owner/local/runtime checks are separate. Other utility names, higher-rank constructor-pattern binders and unmeasured catalog/composition/flag combinations remain open. The [receiver utility follow-up](RECEIVER_UTILITY_ACCEPTANCE.md) adds ThisParameterType and OmitThisParameter through original static declarations and general conditional/infer matching: 210 complete diagnostic observations, 105 byte-exact declaration inventories, 210 isolated consumers, 105 syntax checks and six executions per actual compiler. Six owner checks and the 44 name-presence witnesses are separate. NonNullable, four string intrinsics, ES5 Awaited and unmeasured compositions remain open. The [NoInfer follow-up](NOINFER_ACCEPTANCE.md) accepts the frozen candidate-boundary compositions with exact diagnostics/declarations and complete source-bound gates; combinations outside that matrix remain open. | [evidence](COMPATIBILITY_CASES.json#/suites/126) |
+| G-T8 | open | K.1.5 retains its measured unannotated returns and bounded recursion. The finite [Phase L G-T8 matrix](PLAN.md#phase-l--g-t8-implementation) adds 80 native observations for local/imported freshness, contextual returns, object/class getters and methods, async/generator results and local recursion: 40 declaration graphs / 47 exact files, 80 downstream controls, four executions and three separate owner/budget controls. Remaining: unmeasured nested, imported, recursive, operator, flag and library compositions, broader flow-sensitive inference and declaration precision beyond this frozen matrix. This broader row stays open; full parity is OFF. The [NoInfer follow-up](NOINFER_ACCEPTANCE.md) accepts the frozen candidate-boundary compositions with exact diagnostics/declarations and complete source-bound gates; combinations outside that matrix remain open. | [evidence](COMPATIBILITY_CASES.json#/suites/135) |
+| G-T9 | open | K.5.1–K.5.3 retain their measured class modifiers, constructor capabilities, generic heritage, expression stores and member-kind witnesses. The finite [Phase L G-T9 matrix](PLAN.md#phase-l--g-t9-implementation) adds 28 forms / 252 native observations for getter calls/flow/inheritance, generic merged interfaces, named parenthesized/called/indexed/imported heritage, generator and auto-accessor members, suspended keys and parameter properties. Safe outputs pass 124 declaration graphs / 136 exact files, 248 consumers and 124 actual executions; five owner controls stay separate. Assignment-mode branch super matches TS2401. Two native-accepted define-mode outputs throw before super: they remain reference-only and BlueTS refuses publication. Remaining: broader recursive/imported getter and merge compositions, generic computed calls and other lexical constructor contexts, decorated class expressions, and unmeasured target/lib/flag combinations. Low-target and decorator compositions also remain in G-E1/G-E3. This broader row stays open; full parity is OFF. | [evidence](COMPATIBILITY_CASES.json#/suites/128) |
+| G-T10 | open | K.1.3 supplies checked value types for the tested named/default/namespace and CommonJS import forms, with inferred variable declarations and module-owned type identities. K.6.1 measures 74 pinned default-expression, anonymous/named default declaration and named/star/namespace re-export programs under ESM/CommonJS, including live aliases, snapshot defaults, cycles, conflict/diamond origins and exact declaration output. Direct execution retains anonymous default names and snapshot versus alias semantics; incremental re-exports refresh dependency types. K.6.2 measures whole and inline type-only imports/exports, qualified static namespaces, imported value type queries, runtime/type-only attributes, UMD namespace declarations and contextual import names in its pinned witnesses. K.6.3 measures 80 pinned named/merged/shorthand ambient, module/global augmentation and path/type/lib directive programs, with declaration-local imports, static re-export aliases/stars/qualified/transitive surfaces and constant/function type queries. Referenced roots retain canonical owner bounds, source/edge/depth budgets and cache invalidation; ordinary imports used solely by the measured value queries are elided. Library directives select the owned ES2020/ES2022 subset; the full library set remains in G-T7 and `STANDARD_LIBRARY.md`. G-T10's frozen matrix adds 133 observations for `import('specifier').Type` / `typeof import('specifier')`, generic and qualified projections, recursive/type-cycle aliases, merged declarations, static declaration-file edges, ordinary/mixed/type-only namespace elision and verbatim retention/diagnostics. It checks 58 exact declaration graphs (118 files), 116 downstream observations and 15 executions, with five separate owner controls. The finite G-T10 package is accepted in TODO/PLAN; this broader row remains open for unmeasured combinations. Remaining: broader declaration merging and unmeasured type/module compositions, including import attributes/resolution modes, private/generic/ambient combinations and decorator-metadata import retention. Anonymous ES2020 default classes with private names remain precisely refused: pinned TypeScript accepts them but its output fails under Node in both module/field modes. | [evidence](COMPATIBILITY_CASES.json#/suites/118) |
 
 ### 3.2 Emit
 
-| ID | Gap |
-| --- | --- |
-| G-E1 | K.7.1 compares all eleven ECMAScript targets in CommonJS and ESM: 638 pinned verdicts, 600 accepted Node/declaration/Acorn observations and 600 actual outputs parsed through BlueJS at the selected edition. Explicit `lib` and `downlevelIteration` are recorded in artifact/cache identity; original versioned helpers implement the measured lexical/default/rest/template/pattern/iteration/spread/class/generator/async forms. Broader computed heritage and `super` use, nested binding patterns, constructor spreads, async arrows/methods, template-contained suspension, complex suspension graphs and other combinations remain unmeasured. Unsupported named ES5 suspension graphs are explicit refusals. K.7.1 complete hosted CI passes all 29 jobs. K.7.2 adds measured AMD/UMD/System bindings, 24 Node16/NodeNext per-file/verbatim configurations and helper/script policies. All 106 native configurations (82 accept, 24 reject), including early System cyclic imported-function calls and default Node module detection without imports/exports, pass execution, declarations, suffixes and primary diagnostics. The final complete leaf gate passes all 1,297 tests, including all 190 ignored oracles; additional module/helper/target combinations remain unmeasured, including ESM Node import-equals lowering and broader helper ABI selection. |
-| G-E2 | K.7.2 measures AMD/UMD/System and owner-selected Node16/NodeNext formats, verbatim policies and helper/script controls in 106 pinned configurations. Broader module/target/helper compositions remain unmeasured, including ESM Node import-equals lowering, helper ABI selection beyond the recorded forms and Node declaration-input contexts. |
-| G-E3 | K.7.4 measures 1,144 standard/legacy decorator configurations across every K.7.1 target, both module modes and both class-field modes. Complete K.0 replay passes all 1,056 native accepted emitted outputs (execution, target/proposal syntax and exact declarations), plus 88 rejected primary diagnostics. Private auto-accessors/setters, replacement-class static field/block/getter/setter super receivers supplement the original computed names, namespaces, default exports and class expressions. All 1,316 K.0 tests pass; final-source hosted CI passes in the 29-job K.10.3 source run 38106557070. Literal decorated names, super in decorated private callables, static-initializer super writes/computed super keys, imported/unresolved metadata types and unmeasured compositions retain precise refusals. |
-| G-E4 | K.7.3 records comment removal, LF/CRLF, BOM, inline source content, source/map roots, declaration documentation/internal stripping and removed-option TS5102 diagnostics in 176 native configurations, plus 18 command/config validation controls. Class, namespace, interface, enum and exported record-alias member witnesses retain exact native declarations. Callable/indexed and empty alias controls reproduce 40 declaration differences before correction; all 176 configurations, 170 actual outputs and exact declarations pass focused verification. Strict helper sites preserve all eight target/newline/BOM controls. The final complete K.0 gate passes format, Clippy, all 1,111 ordinary tests and all 194 ignored oracles; final-source hosted CI passes in the 29-job K.10.3 source run 38106557070. Remaining: nested or inferred declaration-member compositions, `isolatedDeclarations`, field-mode interactions across the full target range (K.7.4), and other unmeasured option compositions. |
-| G-E5 | Source maps retain line-level provenance and measured `sourceRoot`, `mapRoot`, relative sources and optional `sourcesContent` metadata. K.8.2 measures exact declaration maps for annotated top-level scalar variables/functions. Token-level names, complete JavaScript mapping byte parity and broader declaration-map forms remain unmeasured. |
+| ID | Status | Gap / measured scope | Evidence |
+| --- | --- | --- | --- |
+| G-E1 | open | K.7.1 retains its measured eleven-target CommonJS/ESM profiles and versioned helper identity. The finite [Phase L G-E1 matrix](PLAN.md#phase-l--g-e1-implementation) adds 38 forms / 576 native observations: 500 accepted and 76 rejected across six lowering boundaries, both modules, named iteration and class-field modes. It covers switch/fallthrough, conditional/binary/logical/computed suspension, abrupt completion through finally, delegation, called/imported/indexed heritage, computed super calls, constructor spreads, nested/defaulted/parameter bindings, async arrows/methods, nested awaits, templates and helper-name collisions. All 524 byte-exact declarations, 1,000 consumer observations and 500 actual Node executions pass; six owner controls stay separate. The original opaque ES5 generator now executes and passes the BlueJS edition gate; native ES5 super-accessor rejections remain diagnostic agreements. Broader target/lib/flag/class/suspension compositions, including async super writes, remain unmeasured or precisely refused; module/helper ABI is tracked by G-E2 and new map precision by G-E5. This broader row stays open; full parity is OFF. | [evidence](COMPATIBILITY_CASES.json#/suites/56) |
+| G-E2 | open | K.7.2 retains its 106 pinned module/helper/script configurations. The finite [Phase L G-E2 matrix](PLAN.md#phase-l--g-e2-implementation) adds 24 forms / 2,604 configurations: Node ESM import-equals, require-mode conditional declarations and owner-verified Node declaration inputs, plus fourteen helper families across nine module/Node-format profiles, five target boundaries and all four helper-option pairs. All 2,527 safe accepted outputs agree on 3,095 byte-exact declarations, 5,054 independent consumer observations, 3,424 actual loader scenarios, imported ABI, suffixes and syntax; rejected configurations retain complete diagnostics. Six owner controls stay separate. Eighteen native System outputs omit required helpers: their errors remain reference-only and BlueTS precisely refuses publication. Versioned helper sources, provider identity and build-state invalidation remain bound to artifacts. Broader unmeasured module/target/library/provider compositions remain; new map precision belongs to G-E5. This broader row stays open; full parity remains OFF. | [evidence](COMPATIBILITY_CASES.json#/suites/57) |
+| G-E3 | open | Frozen G-E3 measures 1,000 standard/legacy configurations (803 native accepts / 197 rejects) across literal decorated keys, private-super callables, static/computed super writes, class expressions and imported/aliased metadata. The complete cohort passes 1,158 exact declaration files, 1,606 consumers, 757 direct BlueTSC executions and 46 complete preserved-class ASTs. Seventy-six broken native lowerings remain reference-only and use explicit safe execution authorities; six owner controls remain separate. Suspended logical super assignments, private parameter-initializer super, legacy computed auto-accessors, unresolved metadata and unmeasured compositions retain their precise boundaries. | [evidence](COMPATIBILITY_CASES.json#/suites/58) |
+| G-E4 | open | K.7.3 records comment removal, LF/CRLF, BOM, inline source content, source/map roots, declaration documentation/internal stripping and removed-option TS5102 diagnostics in 176 native configurations, plus 18 command/config validation controls. Class, namespace, interface, enum and exported record-alias member witnesses retain exact native declarations. Callable/indexed and empty alias controls reproduce 40 declaration differences before correction; all 176 configurations, 170 actual outputs and exact declarations pass focused verification. Strict helper sites preserve all eight target/newline/BOM controls. The final complete K.0 gate passes format, Clippy, all 1,111 ordinary tests and all 194 ignored oracles; final-source hosted CI passes in the 29-job K.10.3 source run 38106557070. Remaining: nested or inferred declaration-member compositions, `isolatedDeclarations`, field-mode interactions across the full target range (K.7.4), and other unmeasured option compositions. | [evidence](COMPATIBILITY_CASES.json#/suites/159) |
+| G-E5 | open | Source maps retain line-level provenance and measured `sourceRoot`, `mapRoot`, relative sources and optional `sourcesContent` metadata. K.8.2 measures exact declaration maps for annotated top-level scalar variables/functions. K.11 measures decoded token/name mappings, helper versus user attribution, relocated decorator spans and bounded retained-map validation for its frozen matrix. The [current source-bound follow-up](RECEIVER_UTILITY_ACCEPTANCE.md) revalidates complete declarations and JavaScript map metadata/bounds for 8,407 configurations with two builds under both actual compiler profiles, plus the existing complete source-role contracts. Deliberate corrections of the 572 recorded Native defects retain their original evidence. Complete JavaScript mapping byte parity for arbitrary constructs and forms beyond the frozen matrices remains unmeasured. | [evidence](COMPATIBILITY_CASES.json#/suites/181) |
 
 ### 3.3 Declarations
 
-| ID | Gap |
-| --- | --- |
-| G-D1 | K.1.3 compares inferred imported variable declarations, including nested callable/tuple types and unnameable external types. K.1.5 adds 23 exact inferred-return declaration comparisons and two pinned type-equality printing comparisons. K.8.1 records 84 native configurations (77 accepts, seven rejects) covering inferred objects/readonly tuples/arrays, generic functions/classes, overloads, accessor pairs, merged/nested namespaces, export assignments and ambient type-only dependencies. Explicit/const generic and literal annotations retain measured freshness; mutable enum arrays widen to their owning enum. Const parameters on functions and constructor types are accepted; interface/generic alias parameters reject with exact TS1277. The corrected 84-configuration focused replay, live recorder, format and three-crate Clippy pass, including lexical callable and ordered-overload controls; the complete 1,321-test K.0 gate passes, including all 200 ignored oracles. Remaining: broader contextual/const inference, imported/local freshness and arbitrary anonymous object unions, overload compositions and declaration merging beyond these controls. |
-| G-D2 | K.8.2 records 48 configurations (28 accepts, 20 rejects) for declarationDir, declaration-only publication, measured scalar declaration maps and isolated-declaration diagnostics. Exact maps/declarations/artifact inventory and all actual output executions agree; three CLI override/escape/symlink guards pass. Format/Clippy and the complete 1,328-test K.0 gate pass, including all 202 ignored oracles. Broader class/generic/namespace/inferred declaration maps retain a precise refusal, and arbitrary isolated-declaration compositions remain unmeasured. K.7.3 measures `stripInternal` for top-level and named class/namespace/interface/enum/exported record-alias members; broader nested and inferred declaration forms remain unmeasured. The 48 callable/indexed/empty alias controls pass focused correction verification; the complete corrected K.0 gate passes all 1,305 tests. |
+| ID | Status | Gap / measured scope | Evidence |
+| --- | --- | --- | --- |
+| G-D1 | open | K.1.3/K.1.5/K.8.1 retain their imported/inferred declarations and 84-configuration baseline. The finite [Phase L G-D1 matrix](PLAN.md#phase-l--g-d1-implementation) adds 28 forms / 416 observations: anonymous/nested unions, literal and enum freshness, const record/rest and contextual inference, overload aliases, merged surfaces and public/private external naming under CommonJS/ESNext, both field modes and exact-optional settings. It compares full diagnostics and UTF-16 locations, 248 exact declaration files, imports, 384 consumer observations and 192 actual executions; five owner controls remain separate. Remaining: unmeasured anonymous, contextual, const-generic, overload, merging and external-name compositions beyond this frozen matrix. This broader row stays open; full parity is OFF. | [evidence](COMPATIBILITY_CASES.json#/suites/54) |
+| G-D2 | open | K.8.2 retains its 48-configuration scalar-map/declaration-option baseline. The finite [Phase L G-D2 matrix](PLAN.md#phase-l--g-d2-implementation) adds 31 forms / 392 observations for class, generic, namespace, inferred, merged and imported declarations and 13 isolated-inference boundaries under CommonJS/ESNext, declaration-only/runtime output and isolated on/off. Its comparator covers full primary/related diagnostics and UTF-16 positions, 204 byte-exact declarations, 204 complete decoded declaration maps with all metadata and 4,824 segments, artifact inventories, 392 independent consumer observations and 98 actual executions. Six owner controls remain separate. Remaining: declaration-map and isolated-declaration compositions beyond this frozen matrix, broader nested/inferred `stripInternal` combinations, and JavaScript mapping precision (G-E5). This broader row stays open; full parity is OFF. | [evidence](COMPATIBILITY_CASES.json#/suites/55) |
 
 ### 3.4 Modules, packages, projects
 
-| ID | Gap |
-| --- | --- |
-| G-M1 | K.6.2 supports owner-enabled explicit relative JSON data with canonical-root bounds, static types, content/observation identity and raw asset publication; strict-runtime/direct execution still requires a supported data runtime profile. Its per-edge type-only import/require conditions select independently. K.7.2 adds owner-selected Node16/NodeNext per-file formats, `.mts`/`.cts` sources, `.d.mts`/`.d.cts` output suffixes and canonical nearest-package observations. K.9.1's 54 Native controls cover ordered `typesVersions` ranges, exact/wildcard/array-fallback targets, exports precedence, `.d.mts`/`.d.cts`/`.mts`/`.cts` package entries, modern package self-name imports and `moduleResolution: classic` file lookup. Package manifests are confined before body reads and retain canonical/hash cache observations. Unmeasured range/composition cases and broader declaration-input contexts remain open. K.9.2's 46 Native controls cover exact/wildcard/longest-prefix paths, ordered target fallback, baseUrl precedence, rootDirs relative lookup, automatic/scoped @types, explicit/empty types and custom/empty typeRoots. Mapped paths and type libraries remain confined to canonical owner roots; inherited path origins and explicitly authorized external declaration identities are tested. Broader mapping/library compositions and missing-type-library diagnostics remain unmeasured. K.9.3's 28 Native controls cover typed relative JSON assets, owner-enabled relative/root `.js` sources and `allowJs`/`checkJs`, checked inferred assignments, implicit-any diagnostics, unchecked declaration inference and physical emitted execution. Six CLI controls preserve canonical symlink confinement, TypeScript importer checking and sibling precedence, source-option identity and changed-checking behavior. Package/path-mapped JavaScript, JSDoc types and broader source compositions remain unmeasured. K.9.3's complete 1,358-test K.0 gate and final 36-test path-normalization replay pass; all compiler/runtime hashes and Native goldens remain verified. Final-source hosted confirmation passes in the 29-job K.10.3 source run 38106557070. |
-| G-M2 | K.2.1 reads canonical JSONC projects, relative/package inheritance and file selectors with owner overlays. Sibling precedence preserves native Windows parent/prefix paths. K.2.3 provides native project/default discovery, `--project`, `--showConfig`, `--noEmit`, project source/emitted lists, pretty selection and exit codes; 30 pinned observations agree; K.2.4 verifies the supported options together in 768 Cartesian configurations. Remaining: project references, `--build`, `--watch`, `--incremental`/`.tsbuildinfo`, `composite`, bare-source native CLI invocations, the full installed standard-library file catalog and options beyond the documented compiler/resolver subset. |
-| G-M3 | Windows: all five workspace build/test/lint jobs pass, including replay of the pinned project and CLI matrices and native sibling precedence. Live TypeScript oracle suites run on Linux and macOS; the harness does not launch `tsc.cmd`, and symlink tests remain Unix-only. |
+| ID | Status | Gap / measured scope | Evidence |
+| --- | --- | --- | --- |
+| G-M1 | open | Earlier JSON, Node formats, package, mappings and JavaScript controls remain regressions. The finite [Phase L G-M1 matrix](PLAN.md#phase-l--g-m1-implementation) adds 37 forms / 134 native observations for package/mapped JS, CommonJS, `.mjs/.cjs`, JSDoc metadata and directives, declaration/sibling precedence, JS depth, exports/typesVersions/custom conditions, rootDirs/typeRoots and missing-library diagnostics. It verifies 67 byte-exact declaration graphs / 118 files, 134 downstream observations, complete diagnostics/related UTF-16 positions, selected inputs, retained imports and 67 Node executions. Five owner controls cover canonical confinement, terminal authority failures, sibling priority, changed/missing/restored inputs and shared work/runtime bounds; they are separate from native agreement. Paths/rootDirs runtime mappings are frozen owner policy shared by both compilers, without compiler specifier rewrites. Nested runtime-body JSDoc remains explicitly unsupported. Unmeasured declaration, library, target/flag and resolver/source compositions remain open; full parity stays OFF. The [defu state evaluation](DEFU_INTERCHANGE_ACCEPTANCE.md) additionally measures the complete unchanged three-file import graph under selected-root and transitive-import discovery, including implementation/type changes and dependency addition/missing/restoration in both compiler directions. It does not extend resolver or declaration authority. | [evidence](COMPATIBILITY_CASES.json#/suites/115) |
+| G-M2 | open | K.2/K.12 retain canonical configuration/discovery, reference graphs, ordered builds, declaration authority, incremental/private-state recovery and bounded watch evidence. The finite [Phase L G-M2 matrix](PLAN.md#phase-l--g-m2-implementation) adds 296 observations: 96 cold/retry/recovery/warm continuation and stop-on-error rows; 160 bidirectional native state rows across four forms, CommonJS/ESNext, runtime/declaration-only output and default/custom state paths; 20 bare-source CLI controls; and 20 actual imported/package polling-watch cycles with explicit declaration input selection and add/delete configuration updates. Full ordered build/current/signature-current/timestamp/blocked/skip events, diagnostics, selected inputs, 506 exact declarations, 556 consumer observations and 408 executions are compared. Native readBuilderProgram and real native no-op/edit consumers verify BlueTS-produced versions/signatures; unverifiable, failed or pending states rebuild without gaining authority. Six owner controls stay separate, and the three recorded owner-current rebuild differences plus owner escape remain intentional. Remaining: unmeasured multi-project build combinations, state/target/option compositions beyond the frozen profile, unlisted-input/package watch combinations, broader CLI options and the full installed library catalog. This broader row stays open; full parity is OFF. The [completed project follow-up](PROJECT_FOLLOWUP_ACCEPTANCE.md) adds explicit incremental configuration at both build entries: 18 frozen configurations and twelve owner families cover state paths, recovery, collisions, publication handoff and warm/edit/clean behavior. Those earlier measurements cover the single-source strict ES2022 profiles. The [defu evaluation](DEFU_INTERCHANGE_ACCEPTANCE.md) separately measures both directions with three admitted source roots and with one root plus transitive imports: 92 required checks and three owner-path controls pass. All admitted roots can retain verified Native artifacts; transitive sources outside the selected roots trigger an owner-current rebuild. Reverse Native consumption rebuilds in both measured profiles. This finite result required no compiler authority extension; Native warm no-op and broader unmeasured profiles remain open. | [evidence](COMPATIBILITY_CASES.json#/suites/116) |
+| G-M3 | open | Historical K.13 build/oracle and four-platform hosted records retain their dated source/platform scopes. The activated finite Windows x86_64 G-M3 matrix now passes all 24 original symlink test functions plus the unchanged repointed-symlink oracle row, and all 82 pinned core oracles on the existing pb60g VM; all 14,598 extracted source files match their expected hashes. The test-only `windows-symlink-tests` feature selects these cases using existing file/directory symlink capability. Default Windows binaries omit the frozen 25 cases. The current source report lists those same 25 plus one added Unix-only incremental-state symlink control; that control is measured on darwin-arm64 and adds no Windows pass. The source inventory is separate from execution. [Current evidence](GM3_CURRENT_INTEGRATION_MEASUREMENT.json) retains two initial fixture portability failures, corrected Windows path handling and both raw replay logs. Complete local G-M3 gates and the finite G-M3 acceptance now pass; original failures and exact source/platform limits remain in the accepted record. The [earlier project follow-up](PROJECT_FOLLOWUP_ACCEPTANCE.md) separately revalidates all 25 frozen Windows cases, 82 core oracles and three regression cohorts against its recorded 14,631-file source manifest. This finite Windows profile does not close unmeasured platform/toolchain/option combinations or turn full parity on. The [defu repair](DEFU_REPAIR_ACCEPTANCE.md) revalidates the same 25 Windows cases, all 82 core oracles and four regression cohorts against its 14,647-file manifest with complete canonical backend path selection; both the initial console-CRLF failure and corrected replay remain available. The [callable utility follow-up](CALLABLE_UTILITY_ACCEPTANCE.md) repeats all 25 Windows paths, 82 core oracles and five regression cohorts against its 14,657-file manifest, including all 13,992 canonical backend files. The [receiver follow-up](RECEIVER_UTILITY_ACCEPTANCE.md) repeats all 25 Windows paths, 82 core oracles and six complete regression cohorts against 14,665 verified files, including all 13,998 canonical backend files. | [evidence](COMPATIBILITY_CASES.json#/suites/191) |
 
 ### 3.5 Diagnostics and CLI
 
-| ID | Gap |
-| --- | --- |
-| G-C1 | K.3.1 provides pinned TypeScript codes and message templates through `--diagnostics-json` and the public diagnostic API, preserving BTS aliases and enumerated owner/subset reasons. All 1,398 existing checker entries agree on primary code/template; 97 additional source witnesses cover further diagnostic families. K.3.2 matches primary UTF-16 positions and source module identity across 1,398 language/strictness and 867 project/CLI/option cases. K.3.3 adds related codes/messages/module identity/UTF-16 coordinates, contextual rendered wording, plain/pretty formatting, source and related context, per-file error tables, diagnostics summary fields and measured native exit/emission semantics. K.4.1 resolves the three measured G-T1 wording gaps; `--explainFiles` and the full `tsc` command line remain outside this measured subset. |
-| G-C2 | Closed for the compared subset by K.2.2: parent `strict`, its nine family flags, unused locals/parameters, implicit returns, switch fallthrough, exact optional properties and unchecked indexed reads are independently selectable through projects and `CheckingOptions`. Thirty-two on/off configurations and 39 boundary controls agree with pinned TypeScript; valid JavaScript stays identical and legacy API defaults remain unchanged. Broader type-system behavior remains in G-T1/G-T2 and the other open rows; full `tsc` parity is not claimed. |
-| G-C3 | K.10.1 measures sixty factory-owned JSX configurations: explicit/inferred/defaulted generic function and class tags, ElementType eligibility, LibraryManagedAttributes, function/class defaultProps, IntrinsicClassAttributes, duplicate attributes, children collisions and namespaced attributes. All 26 accepted programs execute and retain exact declarations/inputs/inventory; primary and sixteen related records agree, and nine direct Native/Node programs pass. Its complete 1,363-test K.0 gate passes with unchanged Native goldens. K.10.2 adds 28 package-owned automatic-runtime namespace configurations (16 accept, 12 reject), production/development provider selection, pragma priority, global fallback and per-file identity. Exact declarations/inputs/inventory, all primary and eight related records and all sixteen physical executions agree. Six owner/cache/resource/symlink controls pass, and its complete 1,373-test K.0 gate preserves all 509 Native files. K.10.3 adds sixty standard/legacy replacement/context configurations (32 accept, 28 reject), exact declarations/inputs/inventory, all primary and four related records and 32 actual physical executions. Its complete 1,377-test K.0 gate preserves all 243 Native files. Remaining: broader decorator overload/inference, imported/aliased replacement/context compositions, abstract/generic constructor constraints, customized Symbol.metadata types, unmeasured accessor/receiver compositions, broader JSX overload/union/recursive combinations, conditional/re-exported provider compositions, missing-provider diagnostics, value-bearing/imported global declaration contexts and preserve/native JSX typing. Full parity is not claimed. |
+| ID | Status | Gap / measured scope | Evidence |
+| --- | --- | --- | --- |
+| G-C1 | open | K.3.1–K.3.3 deliver codes/messages, UTF-16 module positions, related information, contextual plain/pretty rendering and measured exit/emission semantics. Phase L G-C1 repairs all nine formerly divergent source witnesses and adds 18 strict ES2020 controls plus four complete owner-local `--explainFiles` reason/exit fixtures (explicit files, imports, path references and an owned type library), with actual Node execution, Acorn syntax checks and an outside-path non-disclosure control. The finite TODO scope is measured; broader CLI coverage, physical default-library/package tracing and unmeasured diagnostic-recovery compositions remain open. This row does not claim full diagnostics/CLI parity. The [completed project follow-up](PROJECT_FOLLOWUP_ACCEPTANCE.md) fixes the generic-object parse-diagnostic and explicit incremental-option examples, including complete related origins and the unchanged mitt project. These repaired observations remain associated with G-T2/G-M2; unmeasured CLI/recovery compositions keep this broader row open. The [defu repair](DEFU_REPAIR_ACCEPTANCE.md) measures the additional contextual-name/rest-infer parser and CommonJS/default-output boundaries. Its rejected prerequisite controls compare Native verdicts and preserve raw diagnostics without claiming full diagnostic parity. The [callable utility follow-up](CALLABLE_UTILITY_ACCEPTANCE.md) additionally measures complete constraint-signature causes, fixed-tuple versus variadic argument locations and contextual property origins across all 156 frozen observations, including CRLF/non-BMP coordinates. This does not close unmeasured CLI/recovery behavior. The [receiver follow-up](RECEIVER_UTILITY_ACCEPTANCE.md) additionally measures primary/related generic signature causes, callable-union reasons, function-expression locations and boolean/null presentation across its 210 frozen observations. Unmeasured CLI/recovery forms remain open. | [evidence](COMPATIBILITY_CASES.json#/suites/41) |
+| G-C2 | closed | Closed for the compared subset by K.2.2: parent `strict`, its nine family flags, unused locals/parameters, implicit returns, switch fallthrough, exact optional properties and unchecked indexed reads are independently selectable through projects and `CheckingOptions`. Thirty-two on/off configurations and 39 boundary controls agree with pinned TypeScript; valid JavaScript stays identical and legacy API defaults remain unchanged. Broader type-system behavior remains in G-T1/G-T2 and the other open rows; full `tsc` parity is not claimed. | [evidence](COMPATIBILITY_CASES.json#/suites/184) |
+| G-C3 | open | The finite [G-C3 matrix](GC3_FROZEN_MATRIX.json) retains all 148 original K.10 configurations / 995 unchanged fixture files and adds 296 configurations across 86 forms. All 220 direct comparisons pass complete primary/recursive-related diagnostics and UTF-16 spans, selected inputs, raw declarations, artifact inventories, emitted syntax and actual execution/preserved-JSX outcomes. All 76 host-library/declaration-runtime owner controls remain separate; 64 same-source ES2022 siblings and 20 authored-runtime siblings expose the named language semantics without added runtime authority. All 12 actual Native runtime failures retain their outcomes. JSX overload/union/recursive props, conditional/re-exported/missing providers, imported/global declarations and preserve/native JSX are measured alongside decorator overload/context inference, imported replacements, abstract/generic constraints, customized Symbol.metadata and accessor receivers. Independent pinned consumers match all 118 emitted declaration graphs / 208 declarations per implementation: 108 accept and 10 retain the same Native TS7016 owner-publication diagnostics; 236 physical consumer programs are separately recorded. Twelve parameter-property execution controls are also separate from Native agreement. The complete 179-suite Native replay passes 1,024 functions; the final unfiltered workspace passes 7,824 tests, with current source/case/status and durable artifact audits complete. Remaining: unmeasured source, library, target and option compositions beyond this frozen scope. This broader row stays open; full parity is OFF. | [evidence](COMPATIBILITY_CASES.json#/suites/52) |
+
+G-C1's finite Phase L comparisons now have a complete source-bound measurement.
+The [implementation journal](PLAN.md#phase-l--g-c1-implementation) records the
+31 comparisons, separate owner control and full regression evidence. The
+broader row remains open for the unmeasured CLI/recovery scope above; a scoped
+TODO completion is not a full-parity claim.
 
 ### 3.6 Direct runtime (BlueJS) profile
+
+**Row status: open.** [evidence](COMPATIBILITY_CASES.json#/suites/3)
 
 The direct profile (`compile_direct_*`) is a deliberately narrower route than emit and is not part of the
 `tsc` parity claim, but each prerequisite of what it advertises is recorded: its expression subset
@@ -241,247 +634,269 @@ legacy decorators, preserved and automatic JSX are refused with a diagnostic nam
 ## 4. Refusals: what BlueTS knows it does not do
 
 Generated by `tools/inventory_refusals.py` from current production source.
+Each refused label applies to the condition in its diagnostic, not the entire feature.
 
-213 refusal sites in 11 areas
+230 refusal sites in 11 areas
 
 ### bin (1)
 
-- `backend/bluets/src/bin/bluetsc/native_cli/mod.rs:200` — BlueTSC configuration or an explicit owner policy refused this input.
+- **refused** `backend/bluets/src/bin/bluetsc/native_cli/mod.rs:378` — BlueTSC configuration or an explicit owner policy refused this input.
 
 ### checker (24)
 
-- `backend/bluets/src/checker/module/binding/classes/super_calls.rs:96` — Only public and protected methods of the base class are accessible via the 'super' keyword.
-- `backend/bluets/src/checker/module/binding/classes.rs:231` — Private identifiers are only available when targeting ECMAScript 2015 and higher.
-- `backend/bluets/src/checker/module/binding/classes.rs:246` — Properties with the 'accessor' modifier are only available when targeting ECMAScript 2015 and higher.
-- `backend/bluets/src/checker/module/binding/modules.rs:248` — `export =` cannot be used when the module system is ECMAScript; use `--module commonjs`
-- `backend/bluets/src/checker/module/binding/modules.rs:238` — `import x = require()` cannot be used when the module system is ECMAScript; use `--module commonjs`
-- `backend/bluets/src/checker/module/binding/classes/expressions.rs:198` — a class expression member has no structured runtime representation
-- `backend/bluets/src/checker/module/binding/enums.rs:216` — a computed initializer that refers to the member `{}` must write it \ as `{}.{}`
-- `backend/bluets/src/checker/module/decorators.rs:149` — a decorator can only decorate a method implementation, not an overload
-- `backend/bluets/src/checker/module/binding/classes/fields.rs:332` — a field initializer that refers to a later field inside a nested \ function is not supported yet
-- `backend/bluets/src/checker/module/binding/classes/fields.rs:263` — a static block that refers to a later static field inside a nested \ function is not supported yet
-- `backend/bluets/src/checker/module/binding/classes.rs:266` — an anonymous default class with private names on ES2020 is not supported: the pinned TypeScript 5.9.3 output fails at runtime; use a named default class or ES2022
-- `backend/bluets/src/checker/module/binding.rs:282` — an unstructured class member (a generator or auto-accessor) is not supported yet
-- `backend/bluets/src/checker/module/binding/classes/accessors.rs:144` — cannot infer getter `{}` within the supported body boundary
-- `backend/bluets/src/checker/module/binding/classes/visibility.rs:478` — cannot prove that access to `{}` is permitted for this receiver
-- `backend/bluets/src/checker/module/binding/classes/visibility.rs:559` — cannot prove that access to `{}` is permitted for this receiver
-- `backend/bluets/src/checker/module/binding/classes/fields.rs:119` — class field `{}` needs a type annotation unless its initializer \ or default is a number, string or boolean literal
-- `backend/bluets/src/checker/module/binding/classes.rs:559` — class tuple rest annotation cannot be specialized within the type budget
-- `backend/bluets/src/checker/module/binding/names.rs:212` — cyclic tuple spread cannot be resolved
-- `backend/bluets/src/checker/module/decorators.rs:128` — decorators are not valid here: they decorate a class or a class member
-- `backend/bluets/src/checker/module/binding.rs:654` — interface heritage {name} must name an interface declaration
-- `backend/bluets/src/checker/module/binding/classes/expressions.rs:54` — merged interface heritage must resolve to a bounded record of instance members
-- `backend/bluets/src/checker/module/binding/namespaces.rs:1051` — namespace `{source}` has no run-time members; import it with `import type`
-- `backend/bluets/src/checker/module/binding/names.rs:216` — tuple spread names an unresolved type
-- `backend/bluets/src/checker/module/binding/names.rs:220` — tuple spread requires one concrete tuple or array type
+- **refused** `backend/bluets/src/checker/module/binding/classes/super_calls.rs:98` — Only public and protected methods of the base class are accessible via the 'super' keyword.
+- **refused** `backend/bluets/src/checker/module/binding/classes.rs:232` — Private identifiers are only available when targeting ECMAScript 2015 and higher.
+- **refused** `backend/bluets/src/checker/module/binding/classes.rs:247` — Properties with the 'accessor' modifier are only available when targeting ECMAScript 2015 and higher.
+- **refused** `backend/bluets/src/checker/module/binding/modules.rs:249` — `export =` cannot be used when the module system is ECMAScript; use `--module commonjs`
+- **refused** `backend/bluets/src/checker/module/binding/modules.rs:239` — `import x = require()` cannot be used when the module system is ECMAScript; use `--module commonjs`
+- **refused** `backend/bluets/src/checker/module/binding/classes/expressions.rs:198` — a class expression member has no structured runtime representation
+- **refused** `backend/bluets/src/checker/module/binding/enums.rs:216` — a computed initializer that refers to the member `{}` must write it \ as `{}.{}`
+- **refused** `backend/bluets/src/checker/module/decorators.rs:169` — a decorator can only decorate a method implementation, not an overload
+- **refused** `backend/bluets/src/checker/module/binding/classes/fields.rs:335` — a field initializer that refers to a later field inside a nested \ function is not supported yet
+- **refused** `backend/bluets/src/checker/module/binding/classes/fields.rs:266` — a static block that refers to a later static field inside a nested \ function is not supported yet
+- **refused** `backend/bluets/src/checker/module/binding/classes.rs:267` — an anonymous default class with private names on ES2020 is not supported: the pinned TypeScript 5.9.3 output fails at runtime; use a named default class or ES2022
+- **refused** `backend/bluets/src/checker/module/binding.rs:301` — an unstructured class member (a generator or auto-accessor) is not supported yet
+- **refused** `backend/bluets/src/checker/module/binding/classes/accessors.rs:158` — cannot infer getter `{}` within the supported body boundary
+- **refused** `backend/bluets/src/checker/module/binding/classes/visibility.rs:478` — cannot prove that access to `{}` is permitted for this receiver
+- **refused** `backend/bluets/src/checker/module/binding/classes/visibility.rs:559` — cannot prove that access to `{}` is permitted for this receiver
+- **refused** `backend/bluets/src/checker/module/binding/classes/fields.rs:119` — class field `{}` needs a type annotation unless its initializer \ or default is a number, string or boolean literal
+- **refused** `backend/bluets/src/checker/module/binding/classes.rs:563` — class tuple rest annotation cannot be specialized within the type budget
+- **refused** `backend/bluets/src/checker/module/binding/names.rs:264` — cyclic tuple spread cannot be resolved
+- **refused** `backend/bluets/src/checker/module/binding/classes/accessors/legacy_decorators.rs:42` — decorators cannot be applied to both the getter and the setter of the same name
+- **refused** `backend/bluets/src/checker/module/binding.rs:738` — interface heritage {name} must name an interface declaration
+- **refused** `backend/bluets/src/checker/module/binding/classes/expressions.rs:54` — merged interface heritage must resolve to a bounded record of instance members
+- **refused** `backend/bluets/src/checker/module/binding/namespaces.rs:845` — namespace `{source}` has no run-time members; import it with `import type`
+- **refused** `backend/bluets/src/checker/module/binding/names.rs:268` — tuple spread names an unresolved type
+- **refused** `backend/bluets/src/checker/module/binding/names.rs:272` — tuple spread requires one concrete tuple or array type
 
 ### compiler (5)
 
-- `backend/bluets/src/compiler/project_builder/references.rs:71` — library reference `{name}` is not supported by the owned declaration profiles
-- `backend/bluets/src/compiler/node_modules.rs:32` — module declaration is incompatible with the selected Node file format
-- `backend/bluets/src/compiler/project_builder.rs:219` — owner must select ESM or CommonJS for a Node file
-- `backend/bluets/src/compiler/project_builder/helper_providers.rs:97` — owner-resolved helper provider does not declare the supported __extends ABI
-- `backend/bluets/src/compiler.rs:737` — strict-runtime JSON assets require a supported runtime profile
+- **refused** `backend/bluets/src/compiler/node_modules.rs:31` — Node16 import assignment cannot require an ECMAScript module
+- **refused** `backend/bluets/src/compiler/project_builder/references.rs:71` — library reference `{name}` is not supported by the owned declaration profiles
+- **refused** `backend/bluets/src/compiler/node_modules.rs:56` — module declaration is incompatible with the selected Node file format
+- **refused** `backend/bluets/src/compiler/project_builder.rs:229` — owner must select ESM or CommonJS for a Node file
+- **refused** `backend/bluets/src/compiler.rs:851` — strict-runtime JSON assets require a supported runtime profile
 
 ### diagnostic (1)
 
-- `backend/bluets/src/diagnostic/mapping.rs:123` — BlueTSC deliberately refuses a documented subset boundary.
+- **refused** `backend/bluets/src/diagnostic/mapping.rs:123` — BlueTSC deliberately refuses a documented subset boundary.
 
-### emitter (80)
+### emitter (99)
 
-- `backend/bluets/src/emitter/targets/es5.rs:210` — ES5 lowering: {message}
-- `backend/bluets/src/emitter/targets/es5.rs:212` — ES5 lowering: {message}
-- `backend/bluets/src/emitter/targets/es5/templates.rs:57` — ES5 template expressions exceed the token budget
-- `backend/bluets/src/emitter/system.rs:21` — System does not support export assignment
-- `backend/bluets/src/emitter/system.rs:144` — System function body is missing
-- `backend/bluets/src/emitter/system.rs:146` — System function body is unbalanced
-- `backend/bluets/src/emitter/system.rs:159` — System variable binding requires retained names
-- `backend/bluets/src/emitter/decorators.rs:751` — a constructor of a decorated class needs its `super(...)` call as a top-level statement
-- `backend/bluets/src/emitter/decorators.rs:346` — a decorator can only decorate a method implementation, not an overload
-- `backend/bluets/src/emitter/decorators.rs:312` — a decorator expression with a line comment is not lowered
-- `backend/bluets/src/emitter/legacy_decorators.rs:152` — a decorator expression with a line comment is not lowered
-- `backend/bluets/src/emitter/class_lowering.rs:478` — a derived constructor whose class needs statements at its start must have a top-level \ `super(...)` statement to place them after
-- `backend/bluets/src/emitter/class_lowering.rs:134` — a private name in a class inside a namespace is not lowered for this target yet
-- `backend/bluets/src/emitter/class_lowering.rs:487` — a static initializer or block that uses `super` cannot be lowered for this target
-- `backend/bluets/src/emitter/decorators/super_members.rs:51` — a static super property has no key
-- `backend/bluets/src/emitter/class_lowering/expressions.rs:46` — an ES2020 class expression with state and an await/yield key needs lexical suspension lowering
-- `backend/bluets/src/emitter/namespaces.rs:352` — an exported namespace variable with several declarators is not supported yet
-- `backend/bluets/src/emitter/namespaces.rs:367` — an exported namespace variable's name could not be located
-- `backend/bluets/src/emitter/commonjs.rs:313` — an exported variable with several declarators is not supported in CommonJS output yet
-- `backend/bluets/src/emitter/commonjs.rs:332` — an exported variable's name could not be located
-- `backend/bluets/src/emitter/targets/es5.rs:67` — arrow body was not retained
-- `backend/bluets/src/emitter/targets/es5.rs:64` — arrow head was not retained
-- `backend/bluets/src/emitter/legacy_decorators.rs:211` — auto-accessors are not combined with experimentalDecorators
-- `backend/bluets/src/emitter/targets/es5/patterns.rs:49` — binding pattern initializer was not retained
-- `backend/bluets/src/emitter/targets/es5/loops.rs:64` — captured loop completion requires a retained completion record
-- `backend/bluets/src/emitter/targets/es5/classes.rs:64` — class body was not retained
-- `backend/bluets/src/emitter/targets/es5/classes.rs:57` — class heritage requires one retained base binding
-- `backend/bluets/src/emitter/targets/es5/classes.rs:109` — class member requires a retained named method
-- `backend/bluets/src/emitter/targets/es5/classes.rs:118` — class method body was not retained
-- `backend/bluets/src/emitter/targets/es5/objects.rs:52` — computed literal prototype/super semantics require retained home objects
-- `backend/bluets/src/emitter/targets/es5/classes.rs:98` — computed member key was not retained
-- `backend/bluets/src/emitter/decorators.rs:328` — computed or literal member names in decorator lowering are not supported yet
-- `backend/bluets/src/emitter/targets/es5/objects.rs:37` — computed property value was not retained
-- `backend/bluets/src/emitter/targets/es5/spreads.rs:61` — constructor spread requires retained construction semantics
-- `backend/bluets/src/emitter/declaration_maps.rs:259` — declaration maps currently require annotated top-level scalar variables and functions
-- `backend/bluets/src/emitter/declaration_maps.rs:261` — declaration maps currently require annotated top-level scalar variables and functions
-- `backend/bluets/src/emitter/classes.rs:111` — declaration output for this string literal field needs an annotation
-- `backend/bluets/src/emitter/classes.rs:403` — declaration output requires a class field type
-- `backend/bluets/src/emitter/classes.rs:286` — declaration output requires a parameter property type
-- `backend/bluets/src/emitter/classes.rs:546` — declaration output requires an explicit class method return type
-- `backend/bluets/src/emitter/classes.rs:487` — declaration output requires an explicit getter return type
-- `backend/bluets/src/emitter/legacy_decorators.rs:582` — decorator metadata cannot serialize `{name}`: only types declared in this module are supported
-- `backend/bluets/src/emitter/legacy_decorators.rs:431` — decorator metadata needs this accessor's type annotation
-- `backend/bluets/src/emitter/legacy_decorators.rs:379` — decorator metadata needs this field's type
-- `backend/bluets/src/emitter/legacy_decorators.rs:392` — decorator metadata needs this method's return type annotation
-- `backend/bluets/src/emitter/decorators.rs:387` — decorators are not valid here
-- `backend/bluets/src/emitter/legacy_decorators.rs:259` — decorators cannot be applied to both the getter and the setter of the same name
-- `backend/bluets/src/emitter/legacy_decorators.rs:242` — decorators on private names are not valid with experimentalDecorators
-- `backend/bluets/src/emitter/commonjs.rs:263` — default export expression has no initializer
-- `backend/bluets/src/emitter/targets/es5/parameters.rs:33` — default parameter head was not retained
-- `backend/bluets/src/emitter/targets/es5/classes.rs:329` — derived constructor returns require a retained constructor completion
-- `backend/bluets/src/emitter/targets/es5/classes.rs:296` — derived constructor super properties require a retained receiver
-- `backend/bluets/src/emitter/targets/es5/suspension.rs:68` — generator declaration was not retained
-- `backend/bluets/src/emitter/helper_selection.rs:57` — helper selection does not support generated ABI `{name}`
-- `backend/bluets/src/emitter/targets.rs:91` — logical assignment has no right operand
-- `backend/bluets/src/emitter/targets/es5/patterns.rs:78` — object rest was not lowered before ES5 binding projection
-- `backend/bluets/src/emitter/targets/optional.rs:44` — optional receiver is outside the target lowering subset
-- `backend/bluets/src/emitter/targets/es5/spreads.rs:54` — spread callee was not retained
-- `backend/bluets/src/emitter/decorators/super_members.rs:79` — static super property writes need receiver-aware assignment lowering
-- `backend/bluets/src/emitter/decorators/private_members.rs:39` — super in a decorated private callable needs lexical heritage lowering
-- `backend/bluets/src/emitter/targets/es5/classes/super_members.rs:40` — super key was not retained
-- `backend/bluets/src/emitter/targets/es5/classes/super_members.rs:60` — super property writes need receiver-aware assignment lowering
-- `backend/bluets/src/emitter/targets/exponentiation.rs:36` — target exponentiation lowering requires an update or unary operand
-- `backend/bluets/src/emitter/targets/optional.rs:90` — target nullish lowering requires both operands
-- `backend/bluets/src/emitter/targets/object_spread.rs:46` — target object spread does not yet lower prototype setters or super properties
-- `backend/bluets/src/emitter/targets/object_spread.rs:40` — target object spread requires an operand
-- `backend/bluets/src/emitter/targets/object_rest.rs:36` — target object-rest lowering requires an initializer
-- `backend/bluets/src/emitter/targets/optional.rs:53` — target optional lowering requires a named property
-- `backend/bluets/src/emitter/targets/optional.rs:65` — target optional property lowering requires a terminal value read
-- `backend/bluets/src/emitter/private_lowering.rs:657` — the identifier `{helper}` is reserved for the private-name helpers
-- `backend/bluets/src/emitter/private_lowering.rs:167` — the identifier `{variable}` is needed to lower this class's private names but is already used
-- `backend/bluets/src/emitter/decorators.rs:396` — this decorated member shape (computed or literal name, or a form the class parser does not structure) is not lowered
-- `backend/bluets/src/emitter/legacy_decorators.rs:222` — this decorated member shape is not lowered
-- `backend/bluets/src/emitter/decorators.rs:339` — this decorated method shape is not lowered
-- `backend/bluets/src/emitter/private_lowering.rs:326` — this private member could not be located in its own text
-- `backend/bluets/src/emitter/private_lowering.rs:318` — this private member has no lowering
-- `backend/bluets/src/emitter/decorators/super_members.rs:45` — this static super reference needs a retained named property
-- `backend/bluets/src/emitter/targets/es5/classes/super_members.rs:50` — this super reference needs a retained property
-- `backend/bluets/src/emitter/targets/es5/suspension.rs:87` — this suspension control-flow shape cannot be lowered to ES5
-- `backend/bluets/src/emitter/private_lowering.rs:564` — {what} cannot be lowered for a target below ES2022
+- **refused** `backend/bluets/src/emitter/targets/es5.rs:476` — ES5 lowering: {message}
+- **refused** `backend/bluets/src/emitter/targets/es5.rs:478` — ES5 lowering: {message}
+- **refused** `backend/bluets/src/emitter/targets/es5/templates.rs:69` — ES5 template expressions exceed the token budget
+- **refused** `backend/bluets/src/emitter/system.rs:296` — System class body was not retained
+- **refused** `backend/bluets/src/emitter/system.rs:52` — System does not support export assignment
+- **refused** `backend/bluets/src/emitter/system.rs:186` — System function body is missing
+- **refused** `backend/bluets/src/emitter/system.rs:188` — System function body is unbalanced
+- **refused** `backend/bluets/src/emitter/system.rs:75` — System top-level await requires an ES2017 or newer target
+- **refused** `backend/bluets/src/emitter/system.rs:204` — System variable binding requires retained names
+- **refused** `backend/bluets/src/emitter/system.rs:210` — System variable declarations require retained names
+- **refused** `backend/bluets/src/emitter/decorators/class.rs:409` — a constructor of a decorated class needs its `super(...)` call as a top-level statement
+- **refused** `backend/bluets/src/emitter/decorators/members.rs:123` — a decorator can only decorate a method implementation, not an overload
+- **refused** `backend/bluets/src/emitter/decorators.rs:320` — a decorator expression with a line comment is not lowered
+- **refused** `backend/bluets/src/emitter/legacy_decorators.rs:273` — a decorator expression with a line comment is not lowered
+- **refused** `backend/bluets/src/emitter/class_lowering.rs:965` — a derived constructor whose class needs statements at its start must have a top-level \ `super(...)` statement to place them after
+- **refused** `backend/bluets/src/emitter/class_lowering.rs:244` — a private name in a class inside a namespace is not lowered for this target yet
+- **refused** `backend/bluets/src/emitter/class_lowering.rs:974` — a static initializer or block that uses `super` cannot be lowered for this target
+- **refused** `backend/bluets/src/emitter/decorators/super_members.rs:298` — a super assignment has no right operand
+- **refused** `backend/bluets/src/emitter/decorators/super_members.rs:186` — a super computed key was not retained
+- **refused** `backend/bluets/src/emitter/decorators/super_members.rs:166` — a super property has no key
+- **refused** `backend/bluets/src/emitter/decorators/super_members.rs:310` — a suspending logical super assignment needs its original evaluation scope
+- **refused** `backend/bluets/src/emitter/namespaces.rs:404` — an exported namespace variable with several declarators is not supported yet
+- **refused** `backend/bluets/src/emitter/namespaces.rs:419` — an exported namespace variable's name could not be located
+- **refused** `backend/bluets/src/emitter/commonjs.rs:425` — an exported variable with several declarators is not supported in CommonJS output yet
+- **refused** `backend/bluets/src/emitter/commonjs.rs:443` — an exported variable's name could not be located
+- **refused** `backend/bluets/src/emitter/targets/es5/classes/legacy.rs:517` — an owned legacy class lost its final publication
+- **refused** `backend/bluets/src/emitter/targets/es5/classes/legacy.rs:502` — an owned legacy initialization phase did not match its original class inventory
+- **refused** `backend/bluets/src/emitter/targets/es5/classes/legacy.rs:495` — an owned legacy initialization statement lost its balanced boundary
+- **refused** `backend/bluets/src/emitter/targets/es5.rs:120` — arrow body was not retained
+- **refused** `backend/bluets/src/emitter/targets/es5.rs:117` — arrow head was not retained
+- **refused** `backend/bluets/src/emitter/targets/es5.rs:184` — arrow parameter close was not retained
+- **refused** `backend/bluets/src/emitter/targets/es5.rs:168` — arrow parameter list was not retained
+- **refused** `backend/bluets/src/emitter/targets/async_generators.rs:68` — async generator suspension scope was not retained
+- **refused** `backend/bluets/src/emitter/targets/async_forms/methods.rs:187` — async super invocation closing was not retained
+- **refused** `backend/bluets/src/emitter/targets/async_forms/methods.rs:139` — async super key was not retained
+- **refused** `backend/bluets/src/emitter/targets/async_forms/methods.rs:160` — async super writes require a retained setter completion
+- **refused** `backend/bluets/src/emitter/targets/async_functions.rs:446` — await operand was not retained
+- **refused** `backend/bluets/src/emitter/targets/es5/patterns.rs:80` — binding initializer was not retained
+- **refused** `backend/bluets/src/emitter/targets/es5/loops.rs:64` — captured loop completion requires a retained completion record
+- **refused** `backend/bluets/src/emitter/targets/es5/classes.rs:85` — class body was not retained
+- **refused** `backend/bluets/src/emitter/targets/es5/classes.rs:78` — class heritage requires one retained base binding
+- **refused** `backend/bluets/src/emitter/targets/es5/classes.rs:165` — class member requires a retained named method
+- **refused** `backend/bluets/src/emitter/targets/es5/classes.rs:174` — class method body was not retained
+- **refused** `backend/bluets/src/emitter/targets/es5/objects.rs:52` — computed literal prototype/super semantics require retained home objects
+- **refused** `backend/bluets/src/emitter/targets/es5/classes.rs:154` — computed member key was not retained
+- **refused** `backend/bluets/src/emitter/targets/es5/objects.rs:37` — computed property value was not retained
+- **refused** `backend/bluets/src/emitter/targets/es5/spreads.rs:107` — constructor spread requires retained construction semantics
+- **refused** `backend/bluets/src/emitter/classes.rs:111` — declaration output for this string literal field needs an annotation
+- **refused** `backend/bluets/src/emitter/classes.rs:445` — declaration output requires a class field type
+- **refused** `backend/bluets/src/emitter/classes.rs:304` — declaration output requires a parameter property type
+- **refused** `backend/bluets/src/emitter/classes.rs:569` — declaration output requires an explicit class method return type
+- **refused** `backend/bluets/src/emitter/classes.rs:510` — declaration output requires an explicit getter return type
+- **refused** `backend/bluets/src/emitter/declaration_maps.rs:221` — declaration-map provenance for this declaration shape is not implemented
+- **refused** `backend/bluets/src/emitter/declaration_maps.rs:223` — declaration-map provenance for this declaration shape is not implemented
+- **refused** `backend/bluets/src/emitter/legacy_decorators/metadata.rs:134` — decorator metadata cannot resolve the authorized type `{name}`
+- **refused** `backend/bluets/src/emitter/legacy_decorators/metadata.rs:158` — decorator metadata cannot serialize the authorized type `{name}`
+- **refused** `backend/bluets/src/emitter/legacy_decorators.rs:689` — decorator metadata needs this accessor's type annotation
+- **refused** `backend/bluets/src/emitter/legacy_decorators.rs:618` — decorator metadata needs this field's type
+- **refused** `backend/bluets/src/emitter/legacy_decorators.rs:639` — decorator metadata needs this method's return type annotation
+- **refused** `backend/bluets/src/emitter/decorators/members.rs:164` — decorators are not valid here
+- **refused** `backend/bluets/src/emitter/legacy_decorators.rs:383` — decorators cannot be applied to both the getter and the setter of the same name
+- **refused** `backend/bluets/src/emitter/legacy_decorators.rs:366` — decorators on private names are not valid with experimentalDecorators
+- **refused** `backend/bluets/src/emitter/commonjs.rs:361` — default export expression has no initializer
+- **refused** `backend/bluets/src/emitter/targets/es5/parameters.rs:36` — default parameter head was not retained
+- **refused** `backend/bluets/src/emitter/targets/es5/classes.rs:749` — derived constructor returns require a retained constructor completion
+- **refused** `backend/bluets/src/emitter/targets/es5/classes.rs:665` — derived constructor super properties require a retained receiver
+- **refused** `backend/bluets/src/emitter/targets/es5/suspension.rs:78` — generator declaration was not retained
+- **refused** `backend/bluets/src/emitter/helper_selection.rs:122` — helper provider does not export {helper}
+- **refused** `backend/bluets/src/emitter/helper_selection.rs:273` — helper selection does not support generated ABI `{name}`
+- **refused** `backend/bluets/src/emitter/legacy_decorators/auto_accessors.rs:49` — legacy computed auto-accessor keys need a once-only key binding
+- **refused** `backend/bluets/src/emitter/targets.rs:104` — logical assignment has no right operand
+- **refused** `backend/bluets/src/emitter/targets/optional.rs:46` — optional receiver is outside the target lowering subset
+- **refused** `backend/bluets/src/emitter/system.rs:37` — pinned TypeScript System binding helper emission is incomplete
+- **refused** `backend/bluets/src/emitter/targets/es5/spreads.rs:100` — spread callee was not retained
+- **refused** `backend/bluets/src/emitter/decorators/private_members.rs:71` — super in a private callable parameter initializer needs its retained home scope
+- **refused** `backend/bluets/src/emitter/targets/es5/classes/super_members.rs:47` — super key was not retained
+- **refused** `backend/bluets/src/emitter/targets/es5/classes/super_members.rs:67` — super property writes need receiver-aware assignment lowering
+- **refused** `backend/bluets/src/emitter/targets/es5/templates/tagged.rs:48` — tagged template expressions exceed the token budget
+- **refused** `backend/bluets/src/emitter/targets/exponentiation.rs:36` — target exponentiation lowering requires an update or unary operand
+- **refused** `backend/bluets/src/emitter/targets/optional.rs:111` — target nullish lowering requires both operands
+- **refused** `backend/bluets/src/emitter/targets/object_spread.rs:69` — target object spread does not yet lower prototype setters or super properties
+- **refused** `backend/bluets/src/emitter/targets/object_spread.rs:63` — target object spread requires an operand
+- **refused** `backend/bluets/src/emitter/targets/object_rest.rs:36` — target object-rest lowering requires an initializer
+- **refused** `backend/bluets/src/emitter/targets/optional.rs:55` — target optional lowering requires a named property
+- **refused** `backend/bluets/src/emitter/targets/optional.rs:67` — target optional property lowering requires a terminal value read
+- **refused** `backend/bluets/src/emitter/targets/string_literals.rs:75` — target string interpolation exceeds the token budget
+- **refused** `backend/bluets/src/emitter/targets/string_literals.rs:96` — target string lowering found an unterminated template
+- **refused** `backend/bluets/src/emitter/targets/async_generators.rs:167` — template generator suspension was not retained
+- **refused** `backend/bluets/src/emitter/private_lowering.rs:762` — the identifier `{helper}` is reserved for the private-name helpers
+- **refused** `backend/bluets/src/emitter/private_lowering.rs:184` — the identifier `{variable}` is needed to lower this class's private names but is already used
+- **refused** `backend/bluets/src/emitter/decorators/members.rs:173` — this decorated member shape (computed or literal name, or a form the class parser does not structure) is not lowered
+- **refused** `backend/bluets/src/emitter/legacy_decorators.rs:346` — this decorated member shape is not lowered
+- **refused** `backend/bluets/src/emitter/decorators/members.rs:116` — this decorated method shape is not lowered
+- **refused** `backend/bluets/src/emitter/private_lowering.rs:384` — this private member could not be located in its own text
+- **refused** `backend/bluets/src/emitter/private_lowering.rs:376` — this private member has no lowering
+- **refused** `backend/bluets/src/emitter/decorators/super_members.rs:205` — this super reference needs a retained property
+- **refused** `backend/bluets/src/emitter/targets/es5/classes/super_members.rs:57` — this super reference needs a retained property
+- **refused** `backend/bluets/src/emitter/targets/es5/suspension.rs:103` — this suspension control-flow shape cannot be lowered to ES5
+- **refused** `backend/bluets/src/emitter/private_lowering.rs:664` — {what} cannot be lowered for a target below ES2022
 
-### expression (23)
+### expression (22)
 
-- `backend/bluets-bluejs/src/expression.rs:377` — a unary expression cannot be the unparenthesized base of exponentiation
-- `backend/bluets-bluejs/src/expression.rs:551` — array literals cannot combine holes and spread elements in the v1 direct bridge subset
-- `backend/bluets-bluejs/src/expression.rs:562` — array literals cannot combine holes and spread elements in the v1 direct bridge subset
-- `backend/bluets-bluejs/src/expression/calls.rs:127` — only a direct identifier receiver may use optional dot access
-- `backend/bluets-bluejs/src/expression/calls.rs:140` — only an identifier property is in the first optional dot subset
-- `backend/bluets-bluejs/src/expression/calls.rs:53` — only constructor calls with parentheses are in the v1 direct bridge subset
-- `backend/bluets-bluejs/src/expression/calls.rs:206` — only direct identifier and property calls are in the v1 direct bridge subset
-- `backend/bluets-bluejs/src/expression/writes.rs:71` — only identifier and property assignment targets are in the v1 direct bridge subset
-- `backend/bluets-bluejs/src/expression/writes.rs:128` — only identifier and property update targets are in the v1 direct bridge subset
-- `backend/bluets-bluejs/src/expression/calls.rs:21` — only identifier constructors are in the v1 direct bridge subset
-- `backend/bluets-bluejs/src/expression.rs:674` — only identifier object keys may use shorthand; methods are not in the v1 direct bridge subset
-- `backend/bluets-bluejs/src/expression.rs:656` — only identifier, string, numeric, and computed object property keys are in the v1 direct bridge subset
-- `backend/bluets-bluejs/src/expression.rs:432` — only property delete targets are in the v1 direct bridge subset
-- `backend/bluets-bluejs/src/expression.rs:131` — parentheses are required when mixing `??` with `&&` or `||`
-- `backend/bluets-bluejs/src/expression.rs:139` — parentheses are required when mixing `??` with `&&` or `||`
-- `backend/bluets-bluejs/src/expression.rs:904` — unsupported expression token `?.` in a template substitution
-- `backend/bluets-bluejs/src/expression.rs:58` — unsupported expression token `{}`
-- `backend/bluets-bluejs/src/expression.rs:498` — unsupported keyword `{}` in a runtime expression
-- `backend/bluets-bluejs/src/expression.rs:483` — unsupported numeric literal
-- `backend/bluets-bluejs/src/expression.rs:647` — unsupported numeric object key
-- `backend/bluets-bluejs/src/expression.rs:525` — unsupported runtime expression token `{}`
-- `backend/bluets-bluejs/src/expression.rs:777` — unsupported string escape in the v1 direct bridge subset
+- **refused** `backend/bluets-bluejs/src/expression.rs:523` — a unary expression cannot be the unparenthesized base of exponentiation
+- **refused** `backend/bluets-bluejs/src/expression.rs:718` — array literals cannot combine holes and spread elements in the v1 direct bridge subset
+- **refused** `backend/bluets-bluejs/src/expression.rs:729` — array literals cannot combine holes and spread elements in the v1 direct bridge subset
+- **refused** `backend/bluets-bluejs/src/expression/calls.rs:131` — only a direct identifier receiver may use optional dot access
+- **refused** `backend/bluets-bluejs/src/expression/calls.rs:144` — only an identifier property is in the first optional dot subset
+- **refused** `backend/bluets-bluejs/src/expression/calls.rs:56` — only constructor calls with parentheses are in the v1 direct bridge subset
+- **refused** `backend/bluets-bluejs/src/expression/calls.rs:213` — only direct identifier and property calls are in the v1 direct bridge subset
+- **refused** `backend/bluets-bluejs/src/expression/writes.rs:78` — only identifier and property assignment targets are in the v1 direct bridge subset
+- **refused** `backend/bluets-bluejs/src/expression/writes.rs:142` — only identifier and property update targets are in the v1 direct bridge subset
+- **refused** `backend/bluets-bluejs/src/expression/calls.rs:21` — only identifier constructors are in the v1 direct bridge subset
+- **refused** `backend/bluets-bluejs/src/expression.rs:847` — only identifier object keys may use shorthand; methods are not in the v1 direct bridge subset
+- **refused** `backend/bluets-bluejs/src/expression.rs:823` — only identifier, string, numeric, and computed object property keys are in the v1 direct bridge subset
+- **refused** `backend/bluets-bluejs/src/expression.rs:585` — only property delete targets are in the v1 direct bridge subset
+- **refused** `backend/bluets-bluejs/src/expression.rs:178` — parentheses are required when mixing `??` with `&&` or `||`
+- **refused** `backend/bluets-bluejs/src/expression.rs:186` — parentheses are required when mixing `??` with `&&` or `||`
+- **refused** `backend/bluets-bluejs/src/expression/templates.rs:80` — unsupported expression token `?.` in a template substitution
+- **refused** `backend/bluets-bluejs/src/expression.rs:72` — unsupported expression token `{}`
+- **refused** `backend/bluets-bluejs/src/expression.rs:665` — unsupported keyword `{}` in a runtime expression
+- **refused** `backend/bluets-bluejs/src/expression.rs:650` — unsupported numeric literal
+- **refused** `backend/bluets-bluejs/src/expression.rs:814` — unsupported numeric object key
+- **refused** `backend/bluets-bluejs/src/expression.rs:692` — unsupported runtime expression token `{}`
+- **refused** `backend/bluets-bluejs/src/expression.rs:950` — unsupported string escape in the v1 direct bridge subset
 
 ### jsx_direct (8)
 
-- `backend/bluets-bluejs/src/jsx_direct.rs:116` — JSX needs the `jsx` option
-- `backend/bluets-bluejs/src/jsx_direct.rs:281` — a JSX element has fewer embedded expressions than its syntax
-- `backend/bluets-bluejs/src/jsx_direct.rs:138` — a JSX element is missing its expression group
-- `backend/bluets-bluejs/src/jsx_direct.rs:146` — a JSX element is missing its expression group
-- `backend/bluets-bluejs/src/jsx_direct.rs:156` — a JSX element's expression group is unterminated
-- `backend/bluets-bluejs/src/jsx_direct.rs:119` — cannot use JSX unless the `jsx` option is provided
-- `backend/bluets-bluejs/src/jsx_direct.rs:121` — preserved JSX is not executable; choose `jsx: react` for direct execution
-- `backend/bluets-bluejs/src/jsx_direct.rs:127` — the automatic JSX runtime imports a runtime module, which the direct bridge does not link; use the classic mode with an in-program factory
+- **refused** `backend/bluets-bluejs/src/jsx_direct.rs:116` — JSX needs the `jsx` option
+- **refused** `backend/bluets-bluejs/src/jsx_direct.rs:329` — a JSX element has fewer embedded expressions than its syntax
+- **refused** `backend/bluets-bluejs/src/jsx_direct.rs:138` — a JSX element is missing its expression group
+- **refused** `backend/bluets-bluejs/src/jsx_direct.rs:152` — a JSX element is missing its expression group
+- **refused** `backend/bluets-bluejs/src/jsx_direct.rs:162` — a JSX element's expression group is unterminated
+- **refused** `backend/bluets-bluejs/src/jsx_direct.rs:119` — cannot use JSX unless the `jsx` option is provided
+- **refused** `backend/bluets-bluejs/src/jsx_direct.rs:121` — preserved JSX is not executable; choose `jsx: react` for direct execution
+- **refused** `backend/bluets-bluejs/src/jsx_direct.rs:127` — the automatic JSX runtime imports a runtime module, which the direct bridge does not link; use the classic mode with an in-program factory
 
 ### lib (14)
 
-- `backend/bluets-bluejs/src/lib.rs:756` — BlueTS did not retain a canonical target for this runtime import
-- `backend/bluets-bluejs/src/lib.rs:346` — BlueTS rejected the direct script with {} diagnostic(s)
-- `backend/bluets-bluejs/src/lib.rs:727` — JSON data cannot be a direct executable module-graph entry
-- `backend/bluets-bluejs/src/lib.rs:849` — a declaration module cannot be executed directly
-- `backend/bluets-bluejs/src/lib.rs:696` — a declaration module cannot be the direct module-graph entry
-- `backend/bluets-bluejs/src/lib.rs:733` — a declaration module cannot be the direct module-graph entry
-- `backend/bluets-bluejs/src/lib.rs:806` — the direct bridge executes ECMAScript modules only; a CommonJS project is run as \ `--module commonjs` emitted output in a realm with a host-provided CommonJS loader
-- `backend/bluets-bluejs/src/lib.rs:797` — the direct bridge executes ECMAScript modules only; a {} project requires emitted output and a host-provided {} loader
-- `backend/bluets-bluejs/src/lib.rs:769` — the direct bridge has no JSON data module runtime profile
-- `backend/bluets-bluejs/src/lib.rs:762` — the direct bridge links no installed packages: a runtime import of a package \ needs the host-provided module loader of the `bluetsc build` route
-- `backend/bluets-bluejs/src/lib.rs:843` — the requested entry was not retained in the checked source graph
-- `backend/bluets-bluejs/src/lib.rs:721` — the requested module-graph entry was not retained in the checked source graph
-- `backend/bluets-bluejs/src/lib.rs:832` — the v1 direct bridge supports exactly one executable source module
-- `backend/bluets-bluejs/src/lib.rs:363` — {}:{}:{} cannot lower to the current BlueJS bridge: {message}
+- **refused** `backend/bluets-bluejs/src/lib.rs:783` — BlueTS did not retain a canonical target for this runtime import
+- **refused** `backend/bluets-bluejs/src/lib.rs:349` — BlueTS rejected the direct script with {} diagnostic(s)
+- **refused** `backend/bluets-bluejs/src/lib.rs:754` — JSON data cannot be a direct executable module-graph entry
+- **refused** `backend/bluets-bluejs/src/lib.rs:876` — a declaration module cannot be executed directly
+- **refused** `backend/bluets-bluejs/src/lib.rs:723` — a declaration module cannot be the direct module-graph entry
+- **refused** `backend/bluets-bluejs/src/lib.rs:760` — a declaration module cannot be the direct module-graph entry
+- **refused** `backend/bluets-bluejs/src/lib.rs:833` — the direct bridge executes ECMAScript modules only; a CommonJS project is run as \ `--module commonjs` emitted output in a realm with a host-provided CommonJS loader
+- **refused** `backend/bluets-bluejs/src/lib.rs:824` — the direct bridge executes ECMAScript modules only; a {} project requires emitted output and a host-provided {} loader
+- **refused** `backend/bluets-bluejs/src/lib.rs:796` — the direct bridge has no JSON data module runtime profile
+- **refused** `backend/bluets-bluejs/src/lib.rs:789` — the direct bridge links no installed packages: a runtime import of a package \ needs the host-provided module loader of the `bluetsc build` route
+- **refused** `backend/bluets-bluejs/src/lib.rs:870` — the requested entry was not retained in the checked source graph
+- **refused** `backend/bluets-bluejs/src/lib.rs:748` — the requested module-graph entry was not retained in the checked source graph
+- **refused** `backend/bluets-bluejs/src/lib.rs:859` — the v1 direct bridge supports exactly one executable source module
+- **refused** `backend/bluets-bluejs/src/lib.rs:366` — {}:{}:{} cannot lower to the current BlueJS bridge: {message}
 
-### lowering (33)
+### lowering (30)
 
-- `backend/bluets-bluejs/src/lowering/classes.rs:50` — BlueJS implements the standard decorators; `experimentalDecorators` programs run as `bluetsc build --experimental-decorators` output
-- `backend/bluets-bluejs/src/lowering.rs:302` — BlueTS did not retain a canonical target for this runtime import
-- `backend/bluets-bluejs/src/lowering.rs:59` — ESM default exports require the module bridge
-- `backend/bluets-bluejs/src/lowering.rs:66` — ESM named exports require the module bridge
-- `backend/bluets-bluejs/src/lowering/classes.rs:334` — a derived constructor needs a top-level super call for the statements that must follow it
-- `backend/bluets-bluejs/src/lowering.rs:501` — a rest parameter must be the final direct function parameter
-- `backend/bluets-bluejs/src/lowering/namespaces.rs:46` — an ambient const enum needs its uses inlined, which the direct bridge does not do
-- `backend/bluets-bluejs/src/lowering.rs:105` — an exported class requires the module bridge
-- `backend/bluets-bluejs/src/lowering.rs:133` — an exported enum requires the module bridge
-- `backend/bluets-bluejs/src/lowering.rs:111` — an exported namespace requires the module bridge
-- `backend/bluets-bluejs/src/lowering.rs:655` — block-local declarations are outside the direct try subset
-- `backend/bluets-bluejs/src/lowering.rs:680` — body syntax is outside the direct try subset
-- `backend/bluets-bluejs/src/lowering.rs:78` — declared or exported variables require a non-script bridge mode
-- `backend/bluets-bluejs/src/lowering.rs:343` — declared or overloaded functions cannot be lowered to a direct module
-- `backend/bluets-bluejs/src/lowering.rs:337` — declared variables cannot be lowered to a direct module
-- `backend/bluets-bluejs/src/lowering.rs:94` — declared, overloaded, or exported functions require a non-script bridge mode
-- `backend/bluets-bluejs/src/lowering/classes.rs:167` — decorators and auto-accessors need class fields to be defined (the default for ES2022)
-- `backend/bluets-bluejs/src/lowering.rs:495` — destructured parameters are not yet in the v1 direct bridge subset
-- `backend/bluets-bluejs/src/lowering.rs:568` — function body syntax is not yet in the v1 direct bridge subset
-- `backend/bluets-bluejs/src/lowering.rs:733` — loop body syntax is outside the direct while subset
-- `backend/bluets-bluejs/src/lowering.rs:706` — loop-local declarations are outside the direct while subset
-- `backend/bluets-bluejs/src/lowering.rs:661` — loops are outside the direct try subset
-- `backend/bluets-bluejs/src/lowering.rs:712` — nested loops are outside the direct while subset
-- `backend/bluets-bluejs/src/lowering.rs:667` — nested try statements are outside the direct try subset
-- `backend/bluets-bluejs/src/lowering.rs:243` — re-exports require a retained module-graph edge
-- `backend/bluets-bluejs/src/lowering.rs:293` — runtime imports require the direct module-graph bridge
-- `backend/bluets-bluejs/src/lowering.rs:72` — runtime imports require the module bridge
-- `backend/bluets-bluejs/src/lowering/classes.rs:199` — this class member has no direct lowering
-- `backend/bluets-bluejs/src/lowering/namespaces.rs:377` — this declaration cannot appear in a namespace body lowered directly
-- `backend/bluets-bluejs/src/lowering.rs:718` — try statements are outside the direct while body subset
+- **refused** `backend/bluets-bluejs/src/lowering/classes.rs:131` — BlueJS implements the standard decorators; `experimentalDecorators` programs run as `bluetsc build --experimental-decorators` output
+- **refused** `backend/bluets-bluejs/src/lowering.rs:303` — BlueTS did not retain a canonical target for this runtime import
+- **refused** `backend/bluets-bluejs/src/lowering.rs:59` — ESM default exports require the module bridge
+- **refused** `backend/bluets-bluejs/src/lowering.rs:66` — ESM named exports require the module bridge
+- **refused** `backend/bluets-bluejs/src/lowering/classes.rs:490` — a derived constructor needs a top-level super call for the statements that must follow it
+- **refused** `backend/bluets-bluejs/src/lowering.rs:502` — a rest parameter must be the final direct function parameter
+- **refused** `backend/bluets-bluejs/src/lowering/namespaces.rs:104` — an ambient const enum needs its uses inlined, which the direct bridge does not do
+- **refused** `backend/bluets-bluejs/src/lowering.rs:105` — an exported class requires the module bridge
+- **refused** `backend/bluets-bluejs/src/lowering.rs:133` — an exported enum requires the module bridge
+- **refused** `backend/bluets-bluejs/src/lowering.rs:111` — an exported namespace requires the module bridge
+- **refused** `backend/bluets-bluejs/src/lowering.rs:652` — block-local declarations are outside the direct try subset
+- **refused** `backend/bluets-bluejs/src/lowering.rs:672` — body syntax is outside the direct try subset
+- **refused** `backend/bluets-bluejs/src/lowering.rs:78` — declared or exported variables require a non-script bridge mode
+- **refused** `backend/bluets-bluejs/src/lowering.rs:344` — declared or overloaded functions cannot be lowered to a direct module
+- **refused** `backend/bluets-bluejs/src/lowering.rs:338` — declared variables cannot be lowered to a direct module
+- **refused** `backend/bluets-bluejs/src/lowering.rs:94` — declared, overloaded, or exported functions require a non-script bridge mode
+- **refused** `backend/bluets-bluejs/src/lowering/classes.rs:287` — decorators and auto-accessors need class fields to be defined (the default for ES2022)
+- **refused** `backend/bluets-bluejs/src/lowering.rs:496` — destructured parameters are not yet in the v1 direct bridge subset
+- **refused** `backend/bluets-bluejs/src/lowering.rs:565` — function body syntax is not yet in the v1 direct bridge subset
+- **refused** `backend/bluets-bluejs/src/lowering.rs:721` — loop body syntax is outside the direct while subset
+- **refused** `backend/bluets-bluejs/src/lowering.rs:699` — loop-local declarations are outside the direct while subset
+- **refused** `backend/bluets-bluejs/src/lowering.rs:658` — loops are outside the direct try subset
+- **refused** `backend/bluets-bluejs/src/lowering.rs:705` — nested loops are outside the direct while subset
+- **refused** `backend/bluets-bluejs/src/lowering.rs:664` — nested try statements are outside the direct try subset
+- **refused** `backend/bluets-bluejs/src/lowering.rs:244` — re-exports require a retained module-graph edge
+- **refused** `backend/bluets-bluejs/src/lowering.rs:294` — runtime imports require the direct module-graph bridge
+- **refused** `backend/bluets-bluejs/src/lowering.rs:72` — runtime imports require the module bridge
+- **refused** `backend/bluets-bluejs/src/lowering/classes.rs:321` — this class member has no direct lowering
+- **refused** `backend/bluets-bluejs/src/lowering/namespaces.rs:559` — this declaration cannot appear in a namespace body lowered directly
+- **refused** `backend/bluets-bluejs/src/lowering.rs:711` — try statements are outside the direct while body subset
 
 ### namespace_analysis (1)
 
-- `backend/bluets/src/namespace_analysis.rs:542` — a template literal that reads an exported namespace variable is not lowered directly yet
+- **refused** `backend/bluets/src/namespace_analysis.rs:591` — a template literal that reads an exported namespace variable is not lowered directly yet
 
-### parser (23)
+### parser (25)
 
-- `backend/bluets/src/parser/declarations/erasure_audit.rs:83` — TypeScript annotations on functions nested in expressions are not supported yet
-- `backend/bluets/src/parser/declarations.rs:419` — TypeScript assertions outside a supported declaration are not in the initial BlueTS matrix
-- `backend/bluets/src/parser/declarations.rs:313` — `{}` is not in the initial BlueTS matrix
-- `backend/bluets/src/parser/declarations/class.rs:111` — a computed class heritage expression is not supported yet
-- `backend/bluets/src/parser/declarations.rs:260` — an async enum is not valid
-- `backend/bluets/src/parser/declarations.rs:272` — an async enum is not valid
-- `backend/bluets/src/parser/declarations/typed_declarations.rs:258` — an async generator with a synchronous iterator annotation is not supported yet
-- `backend/bluets/src/parser/declarations/typed_declarations.rs:249` — an async generator without an explicit return annotation is not supported yet
-- `backend/bluets/src/parser/declarations.rs:297` — an async namespace is not valid
-- `backend/bluets/src/parser/declarations/enums.rs:53` — an enum member name with an escape sequence is not supported yet
-- `backend/bluets/src/parser/declarations.rs:167` — an import, `export default`, `export =`, `export *` or export list inside a namespace body is not supported
-- `backend/bluets/src/parser/declarations.rs:245` — declared and async classes are not in the first class form
-- `backend/bluets/src/parser/declarations.rs:328` — decorators and TSX/JSX are not in the initial BlueTS matrix
-- `backend/bluets/src/parser/declarations/typed_declarations.rs:123` — exported or ambient variable binding patterns are not supported yet
-- `backend/bluets/src/parser/declarations/typed_declarations.rs:55` — interface heritage supports only named interface types
-- `backend/bluets/src/parser/declarations/imports_exports.rs:295` — only `export = name;` of a local declaration is supported
-- `backend/bluets/src/parser/declarations/imports_exports.rs:98` — only `import name = require("module")` is supported as an `import =` form
-- `backend/bluets/src/parser/declarations/typed_declarations.rs:146` — optional variables are not valid TypeScript declarations
-- `backend/bluets/src/parser/declarations/typed_declarations.rs:479` — optional, defaulted and rest this parameters are not supported
-- `backend/bluets/src/parser/declarations/typed_declarations.rs:414` — this destructuring pattern is not supported yet
-- `backend/bluets/src/parser/declarations/typed_declarations.rs:135` — this variable binding pattern is not supported yet
-- `backend/bluets/src/parser/type_syntax.rs:362` — tuple rest element must have an array or named tuple annotation
-- `backend/bluets/src/parser/declarations/source_edits.rs:100` — typed arrow parameters are not in the initial BlueTS matrix
+- **refused** `backend/bluets/src/parser/jsdoc.rs:98` — JSDoc annotations inside runtime bodies require a supported nested declaration context
+- **refused** `backend/bluets/src/parser/declarations/typed_declarations.rs:41` — The 'intrinsic' keyword can only be used to declare compiler provided intrinsic types.
+- **refused** `backend/bluets/src/parser/declarations/erasure_audit.rs:83` — TypeScript annotations on functions nested in expressions are not supported yet
+- **refused** `backend/bluets/src/parser/declarations.rs:463` — TypeScript assertions outside a supported declaration are not in the initial BlueTS matrix
+- **refused** `backend/bluets/src/parser/declarations.rs:365` — `{}` is not in the initial BlueTS matrix
+- **refused** `backend/bluets/src/parser/declarations/class.rs:119` — a computed class heritage expression is not supported yet
+- **refused** `backend/bluets/src/parser/declarations.rs:304` — an async enum is not valid
+- **refused** `backend/bluets/src/parser/declarations.rs:316` — an async enum is not valid
+- **refused** `backend/bluets/src/parser/declarations/typed_declarations.rs:292` — an async generator with a synchronous iterator annotation is not supported yet
+- **refused** `backend/bluets/src/parser/declarations.rs:341` — an async namespace is not valid
+- **refused** `backend/bluets/src/parser/declarations/enums.rs:53` — an enum member name with an escape sequence is not supported yet
+- **refused** `backend/bluets/src/parser/declarations.rs:198` — an import, `export default`, `export =`, `export *` or export list inside a namespace body is not supported
+- **refused** `backend/bluets/src/parser/declarations.rs:289` — declared and async classes are not in the first class form
+- **refused** `backend/bluets/src/parser/declarations.rs:380` — decorators and TSX/JSX are not in the initial BlueTS matrix
+- **refused** `backend/bluets/src/parser/declarations/typed_declarations.rs:157` — exported or ambient variable binding patterns are not supported yet
+- **refused** `backend/bluets/src/parser/declarations/typed_declarations.rs:81` — interface heritage supports only named interface types
+- **refused** `backend/bluets/src/parser/declarations/imports_exports.rs:297` — only `export = name;` of a local declaration is supported
+- **refused** `backend/bluets/src/parser/declarations/imports_exports.rs:98` — only `import name = require("module")` is supported as an `import =` form
+- **refused** `backend/bluets/src/parser/declarations/typed_declarations.rs:180` — optional variables are not valid TypeScript declarations
+- **refused** `backend/bluets/src/parser/declarations/typed_declarations.rs:518` — optional, defaulted and rest this parameters are not supported
+- **refused** `backend/bluets/src/parser/declarations/typed_declarations.rs:453` — this destructuring pattern is not supported yet
+- **refused** `backend/bluets/src/parser/declarations/typed_declarations.rs:169` — this variable binding pattern is not supported yet
+- **refused** `backend/bluets/src/parser/type_syntax.rs:418` — tuple rest element must have an array or named tuple annotation
+- **refused** `backend/bluets/src/parser/declarations/source_edits.rs:126` — typed arrow parameters are not in the initial BlueTS matrix
+- **refused** `backend/bluets/src/parser/implementation.rs:69` — unsupported JSDoc type syntax

@@ -10,32 +10,53 @@ use serde_json::{json, Map, Value};
 
 pub(super) mod diagnostics;
 mod discovery;
-mod inheritance;
+pub(crate) mod inheritance;
 mod jsonc;
 mod options;
 mod output_layout;
 mod output_options;
 mod resolution_options;
+mod source_files;
 mod type_inclusion;
 pub(super) use output_options::apply_output_flags;
+pub(super) use source_files::resolve as resolve_source_files;
 
 #[derive(Debug)]
 pub(super) struct ProjectConfig {
     pub(super) options: Map<String, Value>,
     pub(super) mappings: Option<file_loader::PathMappings>,
     pub(super) files: Vec<PathBuf>,
+    pub(super) file_order: Vec<PathBuf>,
+    pub(super) explicit_files: BTreeSet<PathBuf>,
+    pub(super) type_libraries: BTreeMap<PathBuf, String>,
+    pub(super) config_path: PathBuf,
     pub(super) directory: PathBuf,
     pub(super) emit_root: PathBuf,
     pub(super) fingerprint: String,
     pub(super) selectors: Map<String, Value>,
     pub(super) config_inputs: Vec<PathBuf>,
+    pub(super) config_sources: BTreeMap<PathBuf, String>,
 }
 
 impl ProjectConfig {
+    pub(super) fn inclusion_pattern(&self, file: &Path) -> Option<&str> {
+        self.selectors
+            .get("include")
+            .and_then(Value::as_array)
+            .and_then(|patterns| {
+                patterns
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .find(|pattern| discovery::matches(&self.directory.join(pattern), file, false))
+            })
+            .or_else(|| (!self.selectors.contains_key("include")).then_some("**/*"))
+    }
+
     pub(super) fn show(&self) -> Value {
         let files = self
-            .files
+            .file_order
             .iter()
+            .filter(|file| self.show_file(file))
             .map(|file| format!("./{}", relative_text(&self.directory, file)))
             .collect::<Vec<_>>();
         let mut shown = json!({"compilerOptions": options::effective(&self.options, &self.directory), "files": files});
@@ -45,6 +66,29 @@ impl ProjectConfig {
             .extend(self.selectors.clone());
         shown
     }
+
+    // Native's configuration projection omits roots represented by its include
+    // patterns. This display choice must never change the compilation roots.
+    fn show_file(&self, file: &Path) -> bool {
+        let Some(include) = self.selectors.get("include").and_then(Value::as_array) else {
+            return true;
+        };
+        let matches = |pattern: &Value| {
+            pattern.as_str().is_some_and(|pattern| {
+                discovery::matches(&self.config_path.join(pattern), file, false)
+            })
+        };
+        let excluded = self
+            .selectors
+            .get("exclude")
+            .and_then(Value::as_array)
+            .is_some_and(|patterns| patterns.iter().any(matches));
+        if include.is_empty() && self.selectors.contains_key("exclude") {
+            excluded
+        } else {
+            !include.iter().any(matches) || excluded
+        }
+    }
 }
 
 pub(super) fn resolve(
@@ -52,6 +96,7 @@ pub(super) fn resolve(
     owner_path: Option<&Path>,
     report: &mut Option<blueice_bluets::Diagnostic>,
     sources: &mut BTreeMap<String, String>,
+    allow_references: bool,
 ) -> Result<Invocation, String> {
     let directory = path
         .parent()
@@ -109,6 +154,9 @@ pub(super) fn resolve(
         }
     }
     let mut reader = Reader::new(root.clone(), extra_roots);
+    if allow_references {
+        reader = reader.with_references();
+    }
     let mut document = match reader.load(path) {
         Ok(document) => document,
         Err(error) => {
@@ -278,7 +326,25 @@ pub(super) fn resolve(
     if let Some(path) = owner_path {
         config_inputs.push(path.to_path_buf());
     }
+    // Explicit roots retain their first occurrence; discovered roots follow in
+    // stable order. Declaration merging depends on this program order.
+    let mut file_order = Vec::with_capacity(files.len());
+    let mut remaining = files.iter().cloned().collect::<BTreeSet<_>>();
+    for file in document.files.iter().flatten().chain(&files) {
+        if remaining.remove(file) {
+            file_order.push(file.clone());
+        }
+    }
     let project = ProjectConfig {
+        file_order,
+        explicit_files: document
+            .files
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .collect(),
+        type_libraries: BTreeMap::new(),
+        config_path: path.to_path_buf(),
         mappings: file_loader::PathMappings::from_options(
             &document.options,
             document.paths_origin.as_deref().unwrap_or(&directory),
@@ -286,6 +352,15 @@ pub(super) fn resolve(
         )?,
         selectors,
         config_inputs,
+        config_sources: reader
+            .inputs
+            .iter()
+            .filter_map(|(path, bytes)| {
+                std::str::from_utf8(bytes)
+                    .ok()
+                    .map(|source| (path.clone(), source.to_owned()))
+            })
+            .collect(),
         options: document.options.clone(),
         files: files.clone(),
         directory: directory.clone(),
@@ -300,7 +375,8 @@ pub(super) fn resolve(
             merged.insert(name.clone(), value.clone());
         }
     }
-    let entries = files
+    let entries = project
+        .file_order
         .iter()
         .map(|file| json!(relative_text(&root, file)))
         .collect::<Vec<_>>();
@@ -330,15 +406,6 @@ pub(super) fn prepare(invocation: &mut Invocation) -> Result<(), String> {
             format!("cannot read configured entry {}: {error}", entry.display())
         })?;
         ensure_within(&canonical, &invocation.root, "configured entry")?;
-        if project
-            .options
-            .get("rootDir")
-            .and_then(Value::as_str)
-            .is_some()
-            && !is_declaration_path(&canonical)
-        {
-            ensure_within(&canonical, &project.emit_root, "source outside rootDir")?;
-        }
         *entry = canonical;
     }
     let mut declarations = project.files.clone();
@@ -373,10 +440,7 @@ pub(super) fn prepare(invocation: &mut Invocation) -> Result<(), String> {
                 sha256_label(source.as_bytes())
             ));
             if global_declaration(&identity, &source)? {
-                invocation
-                    .options
-                    .ambient_declaration_modules
-                    .push(ModuleSource::new(identity, source));
+                invocation.options.declaration_roots.push(identity);
             }
         }
     }
@@ -396,9 +460,14 @@ fn global_declaration(module: &str, source: &str) -> Result<bool, String> {
             .unwrap_or_else(|| "invalid configured declaration".to_string())
     })?;
     let mut depth: usize = 0;
-    for token in tokens {
-        if depth == 0 && matches!(token.text.as_str(), "import" | "export") {
-            return Ok(false);
+    let mut external = false;
+    let mut augments_global = false;
+    for (index, token) in tokens.iter().enumerate() {
+        if depth == 0 {
+            external |= matches!(token.text.as_str(), "import" | "export");
+            augments_global |= token.is("declare")
+                && tokens.get(index + 1).is_some_and(|next| next.is("global"))
+                && tokens.get(index + 2).is_some_and(|next| next.is("{"));
         }
         match token.text.as_str() {
             "{" | "(" | "[" => depth += 1,
@@ -406,7 +475,7 @@ fn global_declaration(module: &str, source: &str) -> Result<bool, String> {
             _ => {}
         }
     }
-    Ok(true)
+    Ok(!external || augments_global)
 }
 
 fn common_source_root(files: &[PathBuf], fallback: &Path) -> PathBuf {

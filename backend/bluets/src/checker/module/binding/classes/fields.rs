@@ -135,6 +135,9 @@ impl ModuleChecker<'_> {
                     initializer,
                 );
                 let mut scope = self.values.clone();
+                if let Some(base) = self.super_scope_type(class, field.is_static) {
+                    scope.insert("super".to_string(), base);
+                }
                 scope.insert(
                     "this".to_string(),
                     if field.is_static {
@@ -349,7 +352,9 @@ impl ModuleChecker<'_> {
     /// on every path that completes or returns normally from the constructor.
     /// Throwing paths need no initialization; nested functions do not assign it.
     fn check_definite_assignment(&mut self, class: &ClassDeclaration, fields: &[&ClassField]) {
-        if !self.checking.strict_property_initialization {
+        if !self.checking.strict_property_initialization
+            || crate::compiler::is_declaration_module(&self.module.id)
+        {
             return;
         }
         let constructor_bodies: Vec<&[FunctionBodyItem]> = class
@@ -493,13 +498,18 @@ impl ModuleChecker<'_> {
             "class defines `{}` as a property but the base class defines it as a method",
             field.name,
         );
+        if self
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.span == field.name_span && diagnostic.message == message)
+        {
+            return;
+        }
         let base_name = class.extends_name.as_deref().unwrap_or_default();
         let incompatible = class_field_type(field)
             .zip(self.inherited_class_member(class, &field.name, field.is_static))
-            .is_some_and(|(own, inherited)| {
-                !self.is_assignable_bounded(&own, &inherited, &field.span)
-            });
-        if incompatible {
+            .map(|(own, inherited)| !self.is_assignable_bounded(&own, &inherited, &field.span));
+        if incompatible == Some(true) {
             let (code, arguments) = if field.is_static {
                 (
                     2417,
@@ -521,10 +531,10 @@ impl ModuleChecker<'_> {
                 code,
                 arguments,
             );
-        } else {
+        } else if incompatible.is_none() {
             self.blue_only_type_error(
                 &field.name_span, message, DiagnosticCode::TypeMismatch,
-                "BlueTSC refuses a field in place of a base method even where TypeScript permits a compatible function property.",
+                "BlueTSC cannot prove this unannotated field's signature is compatible with the inherited method; add an explicit callable annotation.",
             );
         }
     }

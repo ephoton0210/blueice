@@ -8,7 +8,15 @@ use super::*;
 
 #[path = "file_loader/mappings.rs"]
 mod mappings;
+#[path = "file_loader/resolution.rs"]
+mod resolution;
 pub(super) use mappings::PathMappings;
+
+#[derive(Clone)]
+pub(super) struct ReferencedOutput {
+    pub(super) declaration: PathBuf,
+    pub(super) runtime: Option<PathBuf>,
+}
 
 pub(super) struct FileLoader {
     pub(super) root: PathBuf,
@@ -24,9 +32,21 @@ pub(super) struct FileLoader {
     pub(super) relative: PackageResolver<OsPackageFs>,
     pub(super) resolve_json_module: bool,
     pub(super) allow_js: bool,
+    pub(super) max_node_module_js_depth: usize,
+    pub(super) javascript_depths: std::sync::Mutex<BTreeMap<String, usize>>,
     /// The verified cache and the pinned sources whose specifiers resolve to it.
     pub(super) remote: Option<(DeclarationCache, Vec<RemoteDeclarationSource>)>,
     pub(super) import_mode: ImportMode,
+    /// Exact, previously emitted declaration for each selected source in a
+    /// directly referenced project. No other file in that project is granted.
+    pub(super) references: BTreeMap<PathBuf, ReferencedOutput>,
+}
+
+fn is_javascript(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|extension| extension.to_str()),
+        Some("js" | "mjs" | "cjs")
+    )
 }
 
 impl ModuleLoader for FileLoader {
@@ -47,7 +67,10 @@ impl ModuleLoader for FileLoader {
 
     fn resolution_error_typescript_arguments(&self, message: &str, specifier: &str) -> Vec<String> {
         let mut arguments = vec![specifier.to_string()];
-        if let Some((_, path)) = message.split_once("requires allowJs: ") {
+        if let Some((_, path)) = message
+            .split_once("requires allowJs: ")
+            .or_else(|| message.split_once("exceeds maxNodeModuleJsDepth: "))
+        {
             arguments.push(path.to_string());
         }
         arguments
@@ -78,6 +101,29 @@ impl ModuleLoader for FileLoader {
             Err(message) => Err(message),
         }
     }
+
+    fn resolve_jsx_runtime_namespace_info(
+        &self,
+        from_module: &str,
+        specifier: &str,
+        mode: Option<ImportMode>,
+    ) -> Result<blueice_bluets::JsxRuntimeNamespaceResolution, String> {
+        use blueice_bluets::JsxRuntimeNamespaceResolution as Resolution;
+        if self.packages.is_none()
+            && !self.imports.contains_key(specifier)
+            && !self.matches_import_prefix(specifier)
+        {
+            return Ok(Resolution::Unconfigured);
+        }
+        match self.resolve_owned(from_module, specifier, mode, true) {
+            Ok(target) => Ok(Resolution::Found(target)),
+            Err(error) => match error.javascript_path {
+                Some(path) => Ok(Resolution::JavaScriptOnly { path }),
+                None if error.missing => Ok(Resolution::Missing),
+                None => Err(error.message),
+            },
+        }
+    }
     fn load(&self, module_id: &str) -> Result<ModuleSource, String> {
         if let Some(pin) = module_id
             .strip_prefix("@remote/")
@@ -102,7 +148,7 @@ impl ModuleLoader for FileLoader {
         if !(matches!(
             path.extension().and_then(|extension| extension.to_str()),
             Some("ts" | "tsx" | "mts" | "cts" | "json")
-        ) || self.allow_js && path.extension().is_some_and(|extension| extension == "js"))
+        ) || self.allow_js && is_javascript(&path))
         {
             return Err(format!(
                 "module `{module_id}` is not a supported .ts, .tsx, or .d.ts source file"
@@ -131,127 +177,8 @@ impl ModuleLoader for FileLoader {
         specifier: &str,
         mode: Option<ImportMode>,
     ) -> Result<String, String> {
-        let is_relative = matches!(specifier, "." | "..")
-            || specifier.starts_with("./")
-            || specifier.starts_with("../");
-        if from_module.starts_with("@remote/") {
-            return Err(format!(
-                "remote declaration `{from_module}` cannot import `{specifier}`: a remote \
-                 declaration must be self-contained"
-            ));
-        }
-        if let Some((_, sources)) = &self.remote {
-            if let Some(source) = sources.iter().find(|source| source.specifier == specifier) {
-                return Ok(format!("@remote/{}.d.ts", source.sha256));
-            }
-        }
-        if is_relative {
-            if specifier.ends_with(".json") && !self.resolve_json_module {
-                return Err(format!(
-                    "JSON source `{specifier}` requires resolveJsonModule"
-                ));
-            }
-            let from_directory = self
-                .source_path(from_module)?
-                .parent()
-                .map(Path::to_path_buf)
-                .ok_or_else(|| format!("module `{from_module}` has no directory"))?;
-            let resolver = self.packages.as_ref().unwrap_or(&self.relative);
-            let found = if self.resolve_json_module && specifier.ends_with(".json") {
-                resolver.resolve_relative_json(&from_directory, specifier)
-            } else {
-                resolver.resolve_relative_javascript(&from_directory, specifier)
-            };
-            let found = match found {
-                Err(ResolveError::NotFound { .. }) if self.mappings.is_some() => {
-                    match self
-                        .mappings
-                        .as_ref()
-                        .expect("configured mappings")
-                        .relative(self, &from_directory, specifier)?
-                    {
-                        Some(path) => return self.module_id(&path),
-                        None => found,
-                    }
-                }
-                other => other,
-            }
-            .map_err(|error| match error {
-                error @ (ResolveError::NotFound { .. } | ResolveError::JavaScriptOnly { .. }) => {
-                    format!("cannot resolve `{specifier}` from `{from_module}`: {error}")
-                }
-                error @ ResolveError::OutsideRoots { .. } => format!(
-                    "specifier `{specifier}` resolves outside the declared project root: {error}"
-                ),
-                error => format!("`{specifier}` from `{from_module}`: {error}"),
-            })?;
-            if found
-                .path
-                .extension()
-                .is_some_and(|extension| extension == "js")
-                && !self.allow_js
-            {
-                return Err(format!(
-                    "JavaScript source `{specifier}` requires allowJs: {}",
-                    found.path.display()
-                ));
-            }
-            return if blueice_bluets::is_external_library_module(from_module) {
-                self.package_module_id(&found.path)
-            } else {
-                self.module_id(&found.path)
-            };
-        }
-        if !self.imports.contains_key(specifier) && !self.matches_import_prefix(specifier) {
-            if let Some(mappings) = &self.mappings {
-                if let Some(path) = mappings.bare(self, specifier)? {
-                    return self.module_id(&path);
-                }
-            }
-        }
-        if let Some(packages) = &self.packages {
-            let from_directory = self
-                .source_path(from_module)?
-                .parent()
-                .map(Path::to_path_buf)
-                .ok_or_else(|| format!("module `{from_module}` has no directory"))?;
-            if !self.imports.contains_key(specifier) && !self.matches_import_prefix(specifier) {
-                return match packages.resolve(
-                    &from_directory,
-                    specifier,
-                    mode.unwrap_or(self.import_mode),
-                ) {
-                    Ok(found) => {
-                        let internal = found
-                            .package
-                            .as_ref()
-                            .is_none_or(|package| from_directory.starts_with(&package.root));
-                        if internal && !blueice_bluets::is_external_library_module(from_module) {
-                            self.module_id(&found.path)
-                        } else {
-                            self.package_module_id(&found.path)
-                        }
-                    }
-                    Err(
-                        error @ (ResolveError::NotFound { .. }
-                        | ResolveError::JavaScriptOnly { .. }),
-                    ) => Err(format!(
-                        "cannot resolve `{specifier}` from `{from_module}`: {error}"
-                    )),
-                    Err(error) => Err(format!("`{specifier}` from `{from_module}`: {error}")),
-                };
-            }
-        }
-        let candidate = self.resolve_import_map(specifier)?;
-        let resolved = fs::canonicalize(&candidate).map_err(|error| {
-            format!("cannot resolve `{specifier}` from `{from_module}`: {error}")
-        })?;
-        if !resolved.starts_with(&self.root) {
-            return Err(format!(
-                "specifier `{specifier}` resolves outside the declared project root"
-            ));
-        }
-        self.module_id(&resolved)
+        self.resolve_owned(from_module, specifier, mode, false)
+            .map_err(|error| error.message)
     }
 
     fn resolve_reference_types(&self, from_module: &str, name: &str) -> Result<String, String> {
@@ -280,6 +207,15 @@ impl ModuleLoader for FileLoader {
 }
 
 impl FileLoader {
+    fn inherit_javascript_depth(&self, from: &str, id: String) -> String {
+        let mut depths = self.javascript_depths.lock().expect("JavaScript depths");
+        let depth = depths.get(from).copied().unwrap_or(0);
+        depths
+            .entry(id.clone())
+            .and_modify(|old| *old = (*old).min(depth))
+            .or_insert(depth);
+        id
+    }
     /// The module id of a file found by package resolution: ordinary, except
     /// that a package reached through a symlink to a directory with no
     /// `node_modules` in its path is still marked as an installed package.
@@ -300,6 +236,63 @@ impl FileLoader {
     }
 
     pub(super) fn source_path(&self, module_id: &str) -> Result<PathBuf, String> {
+        if let Some(original) = module_id.strip_prefix("@node-runtime/") {
+            let declaration = self.source_path(original)?;
+            let resolver = self.packages.as_ref().unwrap_or(&self.relative);
+            if resolver
+                .resolve_runtime_sibling(&declaration)
+                .map_err(|error| error.to_string())?
+                .is_none()
+            {
+                return Err("Node declaration has no owner-authorized runtime sibling".into());
+            }
+            return Ok(declaration);
+        }
+        if let Some((runtime, index)) = module_id
+            .strip_prefix("@reference-runtime/")
+            .map(|index| (true, index))
+            .or_else(|| {
+                module_id
+                    .strip_prefix("@reference-type/")
+                    .map(|index| (false, index))
+            })
+            .and_then(|(runtime, name)| {
+                name.strip_suffix(".d.ts")
+                    .and_then(|index| index.parse::<usize>().ok())
+                    .map(|index| (runtime, index))
+            })
+        {
+            let (source, output) =
+                self.references.iter().nth(index).ok_or_else(|| {
+                    format!("module `{module_id}` is not a referenced declaration")
+                })?;
+            let path = &output.declaration;
+            let canonical = fs::canonicalize(path).map_err(|error| {
+                if error.kind() == io::ErrorKind::NotFound {
+                    format!(
+                        "missing referenced build output\0{}\0{}",
+                        path.display(),
+                        source.display()
+                    )
+                } else {
+                    format!("cannot read referenced declaration: {error}")
+                }
+            })?;
+            if canonical != *path || !canonical.is_file() {
+                return Err("referenced declaration is not an authorized regular file".into());
+            }
+            if runtime {
+                let sidecar = output.runtime.as_ref().ok_or_else(|| {
+                    format!("module `{module_id}` has no authorized runtime output")
+                })?;
+                let canonical = fs::canonicalize(sidecar)
+                    .map_err(|error| format!("cannot read referenced runtime: {error}"))?;
+                if canonical != *sidecar || !canonical.is_file() {
+                    return Err("referenced runtime is not an authorized regular file".into());
+                }
+            }
+            return Ok(canonical);
+        }
         let module_path = Path::new(module_id);
         if module_path.is_absolute()
             || module_path
@@ -339,7 +332,51 @@ impl FileLoader {
     }
 
     pub(super) fn module_id(&self, path: &Path) -> Result<String, String> {
+        if let Some(id) = self.reference_id(path) {
+            return Ok(id);
+        }
         authorized_module_id(&self.root, &self.extra_roots, path)
+    }
+
+    fn reference_id(&self, path: &Path) -> Option<String> {
+        self.references
+            .iter()
+            .enumerate()
+            .find(|(_, (source, output))| {
+                source.as_path() == path || output.declaration.as_path() == path
+            })
+            .map(|(index, (_, output))| {
+                let kind = if output.runtime.is_some() {
+                    "runtime"
+                } else {
+                    "type"
+                };
+                format!("@reference-{kind}/{index}.d.ts")
+            })
+    }
+
+    fn reference_import(&self, directory: &Path, specifier: &str) -> Option<String> {
+        let base = tsconfig::clean_path(&directory.join(specifier));
+        let mut candidates = vec![base.clone()];
+        if base.extension().is_none() {
+            for extension in ["ts", "tsx", "mts", "cts", "d.ts", "d.mts", "d.cts"] {
+                candidates.push(base.with_extension(extension));
+            }
+            for name in ["index.ts", "index.tsx", "index.d.ts"] {
+                candidates.push(base.join(name));
+            }
+        } else if matches!(
+            base.extension().and_then(|extension| extension.to_str()),
+            Some("js" | "mjs" | "cjs")
+        ) {
+            for extension in ["ts", "tsx", "mts", "cts", "d.ts", "d.mts", "d.cts"] {
+                candidates.push(base.with_extension(extension));
+            }
+        }
+        candidates
+            .iter()
+            .filter_map(|candidate| fs::canonicalize(candidate).ok())
+            .find_map(|candidate| self.reference_id(&candidate))
     }
 
     fn resolve_import_map(&self, specifier: &str) -> Result<PathBuf, String> {

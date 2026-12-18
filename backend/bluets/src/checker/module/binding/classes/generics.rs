@@ -7,7 +7,7 @@
 use super::*;
 
 impl ModuleChecker<'_> {
-    pub(in crate::checker::module::binding) fn with_class_type_scope(
+    pub(in crate::checker::module::binding) fn with_lexical_type_scope(
         &mut self,
         parameters: &[TypeParameter],
         check: impl FnOnce(&mut Self),
@@ -33,6 +33,7 @@ impl ModuleChecker<'_> {
             .map(|parameter| (parameter.name.clone(), parameter_reference(parameter)))
             .collect();
         for parameter in parameters {
+            self.allowed_tuple_spread_parameters.remove(&parameter.name);
             // A method binder may shadow its enclosing class binder. Duplicate
             // names within this declaration are still checked by the common gate.
             self.type_parameters.remove(&parameter.name);
@@ -49,7 +50,12 @@ impl ModuleChecker<'_> {
                     value: parameter
                         .constraint
                         .as_ref()
-                        .map(|value| substitute_type(value, &substitutions))
+                        .map(|value| {
+                            canonical_parameter_references(
+                                &substitute_type(value, &substitutions),
+                                &self.types,
+                            )
+                        })
                         .unwrap_or(Type::StrictUnknown),
                 },
             );

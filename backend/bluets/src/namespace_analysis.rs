@@ -251,6 +251,26 @@ impl NamespaceExports {
         tokens: &[Token],
         input: &BodyInput<'_>,
     ) -> Result<BTreeMap<String, String>, Diagnostic> {
+        self.references_with_policy(module, tokens, input, true)
+    }
+
+    /// The emitter separately resolves every edit through lexical identities.
+    pub(crate) fn references_lexical(
+        &self,
+        module: &Module,
+        tokens: &[Token],
+        input: &BodyInput<'_>,
+    ) -> Result<BTreeMap<String, String>, Diagnostic> {
+        self.references_with_policy(module, tokens, input, false)
+    }
+
+    fn references_with_policy(
+        &self,
+        module: &Module,
+        tokens: &[Token],
+        input: &BodyInput<'_>,
+        validate_shadowing: bool,
+    ) -> Result<BTreeMap<String, String>, Diagnostic> {
         let BodyInput {
             own_path,
             param,
@@ -296,7 +316,9 @@ impl NamespaceExports {
             }
         }
         let nested = nested_spans(body);
-        refuse_shadowing(module, tokens, body, range, &nested, &references, namespace)?;
+        if validate_shadowing {
+            refuse_shadowing(module, tokens, body, range, &nested, &references, namespace)?;
+        }
         Ok(references)
     }
 }
@@ -443,6 +465,16 @@ pub(crate) fn in_object_literal(tokens: &[Token], index: usize) -> bool {
                 let before = cursor
                     .checked_sub(1)
                     .map(|before| tokens[before].text.as_str());
+                if before == Some(":") {
+                    if conditional_colon(tokens, cursor - 1) {
+                        return true;
+                    }
+                    // A property-value brace inherits its enclosing object.
+                    // A label/switch brace instead inherits a statement body.
+                    // Walk outward iteratively, without adding parser depth.
+                    cursor = cursor.saturating_sub(1);
+                    continue;
+                }
                 // A `{` that begins the tokens of an expression is an object.
                 return before.is_none()
                     || matches!(
@@ -475,6 +507,23 @@ pub(crate) fn in_object_literal(tokens: &[Token], index: usize) -> bool {
                         )
                     );
             }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn conditional_colon(tokens: &[Token], colon: usize) -> bool {
+    let mut depth = 0usize;
+    let mut pairs = 0usize;
+    for token in tokens[..colon].iter().rev() {
+        match token.text.as_str() {
+            ")" | "]" | "}" => depth += 1,
+            "(" | "[" | "{" if depth > 0 => depth -= 1,
+            "(" | "[" | "{" | ";" if depth == 0 => return false,
+            ":" if depth == 0 => pairs += 1,
+            "?" if depth == 0 && pairs == 0 => return true,
+            "?" if depth == 0 => pairs -= 1,
             _ => {}
         }
     }
@@ -723,6 +772,7 @@ fn rewrite_item(
         FunctionBodyItem::Function(function) => {
             FunctionBodyItem::Function(Box::new(rewrite_function(function, rewrite)?))
         }
+        FunctionBodyItem::TypeAlias(alias) => FunctionBodyItem::TypeAlias(alias.clone()),
         FunctionBodyItem::Opaque(span) => FunctionBodyItem::Opaque(span.clone()),
     })
 }

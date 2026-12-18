@@ -2,6 +2,62 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## BlueTS / BlueTSC current status
+
+<!-- BEGIN CURRENT BLUETS STATUS -->
+
+**Current BlueTS / BlueTSC compatibility status (2026-12-14).**
+**Full TypeScript parity: OFF; do not advertise full parity.**
+
+Pinned compiler: **TypeScript 5.9.3**. **N = 43,628 suite-qualified
+case assertions**, not unique programs or a percentage of the TypeScript language.
+
+| Current measurement | Count / scope |
+| --- | --- |
+| Direct agreement | 42,601/42,619 (99.9578%); 11 open, 7 refused observations |
+| Separate controls | 633 native-reference + 376 BlueTS owner = 1,009; excluded from direct agreement |
+| Case labels | 43,610 scoped closed (including controls), 11 open, 7 refused |
+| Suite inventory | 194 suites / 399 ignored Rust functions; not a case denominator |
+| Suite labels | 189 scoped closed, 2 open, 3 refused |
+| Broader G-* feature rows | 23 total: 1 scoped closed, 22 open |
+| Direct BlueJS runtime profile | Open; separate from the TypeScript comparison claim |
+| Source refusal sites | 230 in 11 areas; condition-specific locations, not extra failing cases |
+
+All 43,628 recorded case expectations pass; expected differences/refusals are not
+agreements. The complete case measurement is **darwin-arm64**, not all-platform proof.
+Accepted baseline runtime evidence (AC-K14.3; its recorded source): Windows
+x86_64 VM **82/82** core oracles plus the complete local test gate. This is not
+a new Windows run for the compiler/oracle source below. Hosted CI and coverage
+are supplementary, not prerequisites. This consistency check does not rerun
+those runtime gates.
+
+Compiler/oracle source: `backend-tree:a807c1da4cb6d4152a61c60120a5aa80a358bb44`.
+Input graph SHA-256: `dc07ea8d74d9774e5921cc3f0929b2196e1e96641fcf6239ea9851d2d9f17d89`.
+Versioned authorities: `COMPATIBILITY_CASES.json`, `COMPATIBILITY_SUITES.json`
+and `COMPATIBILITY_MEASUREMENT.json` in `development/browser_core/phase-18-bluets/`.
+Older dated measurements below retain their original scope; they are not this current summary.
+
+<!-- END CURRENT BLUETS STATUS -->
+
+**P0-H accepted (2026-11-17):** owner-selected roots compile as one closed
+program with shared legal script declarations, complete generation identity
+and exact prior output ownership. All six frozen requirements and complete
+same-source runtime/artifact gates pass. See the
+[acceptance summary](development/browser_core/phase-18-bluets/PROGRAM_ROOTS_ACCEPTANCE.md),
+[measurement](development/browser_core/phase-18-bluets/PROGRAM_ROOTS_MEASUREMENT.json) and
+[independent delivery audit](development/browser_core/phase-18-bluets/PROGRAM_ROOTS_ACCEPTANCE_AUDIT.json).
+This scoped delivery keeps all22 broader feature rows open and full TypeScript
+parity OFF.
+
+<!-- BEGIN GM3 CURRENT PLATFORM EVIDENCE -->
+
+**Current platform regression (2026-11-09):** source `backend-tree:ad7f2dc43c2b7f2eefcaadf97312ee7d8da68fb3` passes Windows x86_64 symlink 25/25 and core oracle 82/82 plus the complete local gates after the module split. All 14,605 files in the recorded source-archive-plus-patches manifest match their expected hashes. [Current modularization acceptance](development/browser_core/phase-18-bluets/MODULARIZATION_MEASUREMENT.json) retains fresh commands and raw evidence; the [original G-M3 acceptance](development/browser_core/phase-18-bluets/GM3_CURRENT_INTEGRATION_MEASUREMENT.json) keeps its prior recorded source. Broader platform/toolchain combinations remain open.
+
+<!-- END GM3 CURRENT PLATFORM EVIDENCE -->
+
+See [Phase 18 TODO](development/browser_core/phase-18-bluets/TODO.md) and
+[decision/evidence](development/browser_core/phase-18-bluets/PLAN.md) for scope and validation.
+
 ## Project status
 
 **Phase 3 (Rust core engine skeleton) is done.** Every pipeline crate under `backend/core/` is a real implementation, end to end — HTML in, a paint-command display list out:

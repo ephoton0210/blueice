@@ -8,7 +8,7 @@ use crate::checker;
 use crate::debug_info;
 use crate::diagnostic::{Diagnostic, DiagnosticCode, SourceSpan};
 use crate::emitter;
-use crate::parser::{parse_module, parse_module_with_limits, Module, ParserLimits};
+use crate::parser::{parse_module, Module, ParserLimits};
 use crate::strict_boundaries;
 use crate::{Compilation, LANGUAGE_VERSION};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -17,9 +17,11 @@ mod isolated_declarations;
 mod json;
 mod native_emit;
 mod node_modules;
+mod program_roots;
 mod project_builder;
 mod resolutions;
 mod targets;
+mod type_imports;
 
 pub(crate) use fingerprint::fingerprint;
 use project_builder::ProjectBuilder;
@@ -134,6 +136,23 @@ pub enum RuntimePolicy {
     StrictRuntime,
 }
 
+/// Owner-selected JavaScript formatting; independent of diagnostic selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum JavaScriptLayout {
+    #[default]
+    PreserveSource,
+    TypeScript,
+}
+
+impl JavaScriptLayout {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PreserveSource => "preserve-source",
+            Self::TypeScript => "typescript",
+        }
+    }
+}
+
 /// An owner-selected source crossing for the first emitted strict-runtime
 /// profile. The source span must match a named exported function exactly.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,10 +198,16 @@ pub struct CompilerOptions {
     /// Independent diagnostic selection. `None` retains the legacy checking
     /// surface; explicit options never select JavaScript emit or runtime grants.
     pub checking: Option<crate::CheckingOptions>,
+    pub javascript_layout: JavaScriptLayout,
+    /// Emit a script strict directive; checking strictness is selected separately.
+    pub always_strict: bool,
     pub target: EcmaTarget,
     /// Explicit whole ECMAScript library profiles. `None` follows `target`;
     /// an empty list selects no library. Typings never supply runtime authority.
     pub libraries: Option<Vec<EcmaTarget>>,
+    /// Selects the static Symbol.metadata declaration supplied by
+    /// ESNext.Decorators. It grants no runtime binding or metadata access.
+    pub symbol_metadata: bool,
     /// Use iterator protocols when lowering iteration below ES2015.
     pub downlevel_iteration: bool,
     /// Import supported runtime helper ABIs from an owner-resolved provider.
@@ -236,6 +261,9 @@ pub struct CompilerOptions {
     /// `jsxImportSource` (automatic mode): defaults to `react`.
     pub jsx_import_source: Option<String>,
     pub runtime_policy: RuntimePolicy,
+    /// Check the closed program without producing artifacts or authorizing
+    /// executable declaration imports. This mode has a distinct cache identity.
+    pub no_emit: bool,
     pub source_map: bool,
     /// Add exact copied-token anchors for owner-selected runtime diagnostics.
     /// This affects mapping metadata only and requires `source_map`.
@@ -266,6 +294,10 @@ pub struct CompilerOptions {
     /// modules. This is for a selected, already-verified host type surface,
     /// not a replacement for caller-authorized source-graph loading.
     pub ambient_declaration_modules: Vec<ModuleSource>,
+    /// Owner-selected declaration roots loaded through the ordinary module
+    /// graph. Existing imports and all graph budgets apply; unlike isolated
+    /// host declarations, these may refer to other owner-authorized sources.
+    pub declaration_roots: Vec<String>,
     /// Rejects a direct call whose callee is neither a local nor an
     /// host-supplied ambient function. Page hosts enable this so a TypeScript
     /// profile cannot silently compile a call to a missing runtime binding.
@@ -304,10 +336,13 @@ impl Default for CompilerOptions {
         Self {
             target: EcmaTarget::Es2022,
             libraries: None,
+            symbol_metadata: false,
             downlevel_iteration: false,
             import_helpers: false,
             no_emit_helpers: false,
             checking: None,
+            javascript_layout: JavaScriptLayout::PreserveSource,
+            always_strict: false,
             use_define_for_class_fields: None,
             preserve_const_enums: false,
             isolated_modules: false,
@@ -325,6 +360,7 @@ impl Default for CompilerOptions {
             jsx_fragment_factory: None,
             jsx_import_source: None,
             runtime_policy: RuntimePolicy::Checked,
+            no_emit: false,
             source_map: false,
             diagnostic_source_map: false,
             declaration: false,
@@ -340,6 +376,7 @@ impl Default for CompilerOptions {
             map_root: None,
             resolver_fingerprint: "relative-v1".to_string(),
             ambient_declaration_modules: Vec::new(),
+            declaration_roots: Vec::new(),
             require_declared_global_calls: false,
             strict_runtime_boundaries: Vec::new(),
             limits: CompilerLimits::default(),
@@ -360,6 +397,16 @@ impl ModuleSource {
             text: text.into(),
         }
     }
+}
+
+/// The result of one owner-controlled static JSX provider lookup.
+/// Missing declarations never authorize loading or executing JavaScript.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JsxRuntimeNamespaceResolution {
+    Unconfigured,
+    Found(String),
+    Missing,
+    JavaScriptOnly { path: String },
 }
 
 /// The compiler's only module-loading authority.  Page hosts can implement it
@@ -406,6 +453,21 @@ pub trait ModuleLoader {
         mode: Option<crate::package_resolution::ImportMode>,
     ) -> Result<Option<String>, String> {
         Ok(self.resolve_with_mode(from_module, specifier, mode).ok())
+    }
+
+    /// Preserves the reason for an already authorized static lookup. Owners
+    /// that only supply the legacy optional provider keep their existing policy.
+    fn resolve_jsx_runtime_namespace_info(
+        &self,
+        from_module: &str,
+        specifier: &str,
+        mode: Option<crate::package_resolution::ImportMode>,
+    ) -> Result<JsxRuntimeNamespaceResolution, String> {
+        self.resolve_jsx_runtime_namespace(from_module, specifier, mode)
+            .map(|provider| match provider {
+                Some(provider) => JsxRuntimeNamespaceResolution::Found(provider),
+                None => JsxRuntimeNamespaceResolution::Unconfigured,
+            })
     }
 
     /// Supplies the owner's missing-module diagnostic mode without performing
@@ -491,7 +553,9 @@ pub(crate) fn is_declaration_module(module_id: &str) -> bool {
 /// and its types are used, but it is not emitted: the importing program keeps
 /// the package's own specifier for the runtime to resolve.
 pub fn is_external_library_module(module_id: &str) -> bool {
-    module_id.starts_with("@external/")
+    module_id.starts_with("@reference-runtime/")
+        || module_id.starts_with("@node-runtime/")
+        || module_id.starts_with("@external/")
         || module_id.starts_with("@package/")
         || module_id.starts_with("@remote/")
         || module_id.split('/').any(|part| part == "node_modules")
@@ -502,7 +566,11 @@ pub fn is_external_library_module(module_id: &str) -> bool {
 /// callers alike.
 #[derive(Debug, Clone)]
 pub struct Project {
+    pub(crate) has_import_types: bool,
     pub entry: String,
+    /// Ordered roots explicitly selected by the owner. Other authorized
+    /// records enter the program only through its closed dependency graph.
+    pub program_roots: Vec<String>,
     pub modules: BTreeMap<String, Module>,
     pub(crate) module_kinds: BTreeMap<String, ModuleKind>,
     pub(crate) resolutions: BTreeMap<(String, String), String>,
@@ -594,14 +662,14 @@ pub struct IncrementalResult {
     pub reused_checked_modules: BTreeSet<String>,
 }
 
-/// A single-entry, dependency-aware compiler session for development hosts.
+/// An owner-selected, dependency-aware compiler session for development hosts.
 ///
 /// The session has no I/O or runtime authority: every invocation still asks
 /// its caller-supplied [`ModuleLoader`] for the closed module graph. It reuses
 /// parsing for byte-identical modules and rechecks only changed modules and
 /// their reverse dependencies. A cache entry is replaced only after a
-/// successful compilation, and an entry is never reused when the entry ID or
-/// any [`CompilerOptions`] differ.
+/// successful compilation. Ordered program roots and [`CompilerOptions`]
+/// must match before a previous compilation can supply reusable work.
 #[derive(Debug, Default)]
 pub struct IncrementalCompiler {
     cached: Option<CachedCompilation>,
@@ -609,7 +677,7 @@ pub struct IncrementalCompiler {
 
 #[derive(Debug, Clone)]
 struct CachedCompilation {
-    entry: String,
+    program_roots: Vec<String>,
     options: CompilerOptions,
     compilation: Compilation,
 }
@@ -628,14 +696,25 @@ impl IncrementalCompiler {
         loader: &dyn ModuleLoader,
         options: CompilerOptions,
     ) -> IncrementalResult {
+        self.compile_program(&[entry.to_string()], loader, options)
+    }
+
+    /// Compiles exactly the ordered owner-selected roots as one program.
+    /// Failed or refused selections preserve the last successful cache.
+    pub fn compile_program(
+        &mut self,
+        roots: &[String],
+        loader: &dyn ModuleLoader,
+        options: CompilerOptions,
+    ) -> IncrementalResult {
         let cached = self
             .cached
             .as_ref()
-            .filter(|cached| cached.entry == entry && cached.options == options);
-        let result = compile_with_cache(entry, loader, options.clone(), cached);
+            .filter(|cached| cached.program_roots == roots && cached.options == options);
+        let result = compile_with_cache(roots, loader, options.clone(), cached);
         if !result.compilation.has_errors() {
             self.cached = Some(CachedCompilation {
-                entry: entry.to_string(),
+                program_roots: roots.to_vec(),
                 options,
                 compilation: result.compilation.clone(),
             });
@@ -647,7 +726,9 @@ impl IncrementalCompiler {
 impl Project {
     fn empty(entry: impl Into<String>) -> Self {
         Self {
+            has_import_types: false,
             entry: entry.into(),
+            program_roots: Vec::new(),
             modules: BTreeMap::new(),
             module_kinds: BTreeMap::new(),
             resolutions: BTreeMap::new(),
@@ -670,22 +751,51 @@ impl Project {
 /// A failure at any stage leaves `output` absent, providing the library half of
 /// BlueTSC's no-emit-on-error guarantee.
 pub fn compile(entry: &str, loader: &dyn ModuleLoader, options: CompilerOptions) -> Compilation {
-    compile_with_cache(entry, loader, options, None).compilation
+    compile_program(&[entry.to_string()], loader, options)
+}
+
+/// Parses, binds, checks and emits the ordered roots of one closed program.
+/// Selection grants no loader, resolver, runtime or output authority. Empty,
+/// malformed, duplicate and over-budget selections fail before source loading.
+pub fn compile_program(
+    roots: &[String],
+    loader: &dyn ModuleLoader,
+    options: CompilerOptions,
+) -> Compilation {
+    compile_with_cache(roots, loader, options, None).compilation
 }
 
 fn compile_with_cache(
-    entry: &str,
+    roots: &[String],
     loader: &dyn ModuleLoader,
     options: CompilerOptions,
     cached: Option<&CachedCompilation>,
 ) -> IncrementalResult {
+    if let Some(refusal) = program_roots::refuse_invalid(roots, &options) {
+        return refusal;
+    }
+    let entry = roots[0].as_str();
     let performance = crate::performance::Session::new();
     let graph_started = std::time::Instant::now();
     let previous_project = cached.map(|cached| &cached.compilation.project);
     let mut builder = ProjectBuilder::new(loader, previous_project, options.limits.clone());
     builder.resolve_json_module = options.resolve_json_module;
     builder.module_kind = options.module_kind;
-    builder.visit(entry, 0);
+    builder.project.program_roots = roots.to_vec();
+    for root in roots {
+        builder.visit(root, 0);
+    }
+    for declaration in &options.declaration_roots {
+        if is_declaration_module(declaration) {
+            builder.visit(declaration, 0);
+        } else {
+            builder.diagnostics.push(Diagnostic::error(
+                DiagnosticCode::InvalidDeclarationFile,
+                SourceSpan::new(declaration, 0, 0),
+                "configured declaration roots must use a declaration-file identity",
+            ));
+        }
+    }
     builder.resolve_helper_providers(&options);
     builder.resolve_jsx_runtime_namespaces(&options);
     for declaration in &options.ambient_declaration_modules {
@@ -746,7 +856,14 @@ fn compile_with_cache(
     let (checked, checker_diagnostics) = checker::check_incremental(
         &project,
         checker::CheckerPolicy {
+            no_emit: options.no_emit,
+            verbatim_module_syntax: options.verbatim_module_syntax,
             target: options.target,
+            library_mode: match &options.libraries {
+                None => "default",
+                Some(libraries) if libraries.is_empty() => "none",
+                Some(_) => "explicit",
+            },
             library_target: options
                 .library_target()
                 .into_iter()
@@ -757,6 +874,8 @@ fn compile_with_cache(
                         .filter_map(|name| EcmaTarget::parse(name)),
                 )
                 .max(),
+            symbol_metadata: options.symbol_metadata
+                || options.library_target() == Some(EcmaTarget::EsNext),
             checking: options.checking,
             enforce_types: !matches!(options.runtime_policy, RuntimePolicy::TranspileOnly),
             check_javascript: options.allow_js.then_some(options.check_js),
@@ -768,6 +887,7 @@ fn compile_with_cache(
             es_module_interop: options.es_module_interop,
             jsx: options.jsx,
             experimental_decorators: options.experimental_decorators,
+            emit_decorator_metadata: options.emit_decorator_metadata,
             jsx_factory: options.jsx_factory.clone(),
             jsx_fragment_factory: options.jsx_fragment_factory.clone(),
         },
@@ -782,7 +902,8 @@ fn compile_with_cache(
     }
     let check_time = check_started.elapsed();
     diagnostics.extend(strict_boundaries::validate_descriptors(&project, &options));
-    if options.source_map && !options.emit_declaration_only {
+    diagnostics.extend(emitter::validate_static_semantics(&project, &options));
+    if options.source_map && !options.emit_declaration_only && !options.no_emit {
         diagnostics.extend(emitter::validate_source_map_limits(&checked, &options));
     }
     diagnostics.sort_by(|left, right| {
@@ -792,11 +913,18 @@ fn compile_with_cache(
             right.code.to_string(),
         ))
     });
+    if options.no_emit
+        && !diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.severity == crate::diagnostic::Severity::Error)
+    {
+        diagnostics.extend(emitter::validate_no_emit_admission(&project));
+    }
     let has_errors = diagnostics
         .iter()
         .any(|diagnostic| diagnostic.severity == crate::diagnostic::Severity::Error);
     let emit_started = std::time::Instant::now();
-    let output = if has_errors {
+    let output = if has_errors || options.no_emit {
         None
     } else {
         match emitter::emit(&checked, &project, &options) {
@@ -811,9 +939,8 @@ fn compile_with_cache(
     crate::diagnostic::positions::attach(&project, &mut diagnostics);
     crate::diagnostic::rendered::attach(&project, &mut diagnostics);
     crate::diagnostic::related::attach(&project, &mut diagnostics);
-    let debug_info = output
-        .as_ref()
-        .map(|_| debug_info::build(&checked, &options));
+    let debug_info = (!has_errors && (options.no_emit || output.is_some()))
+        .then(|| debug_info::build(&checked, &options));
     let performance =
         performance.finish(&project, Some(&checked), graph_time, check_time, emit_time);
     IncrementalResult {
@@ -947,9 +1074,7 @@ fn affected_modules(
     if affected.iter().any(|id| {
         [previous, current].iter().any(|project| {
             project.modules.get(id).is_some_and(|module| {
-                augments_global(&module.declarations)
-                    || (project.referenced_declaration_modules.contains(id)
-                        && !crate::parser::has_module_syntax(&module.declarations))
+                augments_global(&module.declarations) || !project.is_external_module(module)
             })
         })
     }) {

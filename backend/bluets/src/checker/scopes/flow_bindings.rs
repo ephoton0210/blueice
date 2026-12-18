@@ -10,6 +10,50 @@ use super::*;
 pub(super) struct BindingId(pub(super) ScopeId, pub(super) String);
 
 impl ScopeModel<'_> {
+    /// A local binding blocks a module-level namesake even when it is regular.
+    pub(in crate::checker) fn local_literal_initializer(
+        &self,
+        token: &Token,
+    ) -> Option<Option<Vec<Token>>> {
+        let id = self.flow_binding(&token.text, token.start)?;
+        if id.0 == 0 {
+            return None;
+        }
+        let binding = self.scopes[id.0].values.get(&id.1)?;
+        Some((!binding.annotated).then(|| self.flow_alias(&id)).flatten())
+    }
+
+    /// A const payload is transparent only before any other runtime observer
+    /// can write or retain it. Compare lexical bindings, including captures,
+    /// rather than equating same-spelled names in different scopes.
+    pub(in crate::checker) fn unobserved_const_initializer(
+        &self,
+        token: &Token,
+        budget: &mut TypeExpansionBudget,
+    ) -> Option<Vec<Token>> {
+        let id = self.flow_binding(&token.text, token.start)?;
+        if id.0 == 0 || self.flow_annotated(&id) {
+            return None;
+        }
+        let initializer = self.flow_alias(&id)?;
+        for reference in self
+            .references
+            .iter()
+            .filter(|reference| reference.meaning == Meaning::Value)
+        {
+            let name = reference.name.split('.').next().unwrap_or(&reference.name);
+            if name == id.1 && reference.span.start != token.start {
+                if !budget.consume() {
+                    return None;
+                }
+                if self.flow_binding(name, reference.span.start).as_ref() == Some(&id) {
+                    return None;
+                }
+            }
+        }
+        Some(initializer)
+    }
+
     pub(in crate::checker) fn arguments_reads_at(&self, creation: usize) -> &[SourceSpan] {
         self.arguments_reads
             .get(&self.flow_execution(creation))
@@ -132,6 +176,16 @@ impl ScopeModel<'_> {
         (!binding?.type_only).then(|| BindingId(scope, name.into()))
     }
 
+    /// Flow stores a complete callable signature, while the module's legacy
+    /// value map may store only its result. Compare the lexical owner rather
+    /// than these different representations, preserving local shadowing.
+    pub(in crate::checker) fn module_function_reference(&self, name: &str, offset: usize) -> bool {
+        self.resolve(self.scope_at(offset), name, Meaning::Value)
+            .is_some_and(|(scope, binding)| {
+                scope == 0 && binding.is_some_and(|binding| binding.kind == BindingKind::Function)
+            })
+    }
+
     pub(super) fn flow_declared(&self, id: &BindingId) -> Type {
         self.scopes[id.0]
             .values
@@ -140,7 +194,9 @@ impl ScopeModel<'_> {
                 self.merged_members(id.0)
                     .and_then(|members| members.values.get(&id.1))
             })
-            .map_or(Type::Unknown, |binding| binding.declared_type.clone())
+            .map_or(Type::Unknown, |binding| {
+                self.flow_parameter_type(&binding.declared_type, id.0)
+            })
     }
 
     pub(super) fn flow_values(&self, offset: usize) -> BTreeMap<String, Type> {
@@ -151,7 +207,7 @@ impl ScopeModel<'_> {
                 if !binding.type_only {
                     result
                         .entry(name.clone())
-                        .or_insert_with(|| binding.declared_type.clone());
+                        .or_insert_with(|| self.flow_parameter_type(&binding.declared_type, id));
                 }
             }
             scope = self.scopes[id].parent;
