@@ -5,7 +5,7 @@
 //! Public, bounded lookup for debugger-facing generated JavaScript positions.
 
 use blueice_bluets::{
-    compile, CompilerOptions, EcmaTarget, MapLoader, ModuleKind, ModuleSource,
+    compile, CompilerOptions, EcmaTarget, MapLoader, ModuleKind, ModuleSource, NewLine,
     SourceMapLookupError, SourceMapOriginalPosition,
 };
 
@@ -292,35 +292,39 @@ fn public_lookup_keeps_non_decorator_helpers_and_system_scaffolding_unmapped() {
     );
 
     let system_source = include_str!("fixtures/k11_source_maps/system_wrapper.ts");
-    let system = compile(
-        module,
-        &MapLoader::from([ModuleSource::new(module, system_source)]),
-        CompilerOptions {
-            module_kind: ModuleKind::System,
-            source_map: true,
-            inline_sources: true,
-            ..CompilerOptions::default()
-        },
-    );
-    assert!(!system.has_errors(), "{:#?}", system.diagnostics);
-    let system_output = system.output.unwrap();
-    let artifact = &system_output.artifacts[module];
-    let javascript = &artifact.javascript;
-    let map = artifact.source_map.as_ref().unwrap();
-    assert_eq!(
-        lookup(map, javascript, javascript.find("System.register").unwrap()),
-        None
-    );
-    let (line, column_utf16) = position(system_source, system_source.find("console").unwrap());
-    assert_eq!(
-        lookup(map, javascript, javascript.find("console.log").unwrap()),
-        Some(SourceMapOriginalPosition {
-            source_index: 0,
-            line,
-            column_utf16,
-            name_index: None,
-        })
-    );
+    for new_line in [NewLine::Lf, NewLine::CrLf] {
+        let system = compile(
+            module,
+            &MapLoader::from([ModuleSource::new(module, system_source)]),
+            CompilerOptions {
+                module_kind: ModuleKind::System,
+                source_map: true,
+                inline_sources: true,
+                new_line,
+                ..CompilerOptions::default()
+            },
+        );
+        assert!(!system.has_errors(), "{:#?}", system.diagnostics);
+        let system_output = system.output.unwrap();
+        let artifact = &system_output.artifacts[module];
+        let javascript = &artifact.javascript;
+        let map = artifact.source_map.as_ref().unwrap();
+        assert_eq!(
+            lookup(map, javascript, javascript.find("System.register").unwrap()),
+            None,
+            "the System wrapper stays unmapped with {new_line:?} output"
+        );
+        let (line, column_utf16) = position(system_source, system_source.find("console").unwrap());
+        assert_eq!(
+            lookup(map, javascript, javascript.find("console.log").unwrap()),
+            Some(SourceMapOriginalPosition {
+                source_index: 0,
+                line,
+                column_utf16,
+                name_index: None,
+            })
+        );
+    }
 }
 
 #[test]
@@ -629,6 +633,40 @@ fn es5_class_method_maps_remain_valid_after_object_spread_helper_insertion() {
 }
 
 #[test]
+fn system_class_assignments_keep_the_original_class_end() {
+    let id = "memory:///system-class.ts";
+    let source = "export class Item {}";
+    let compilation = compile(
+        id,
+        &MapLoader::from([ModuleSource::new(id, source)]),
+        CompilerOptions {
+            module_kind: ModuleKind::System,
+            source_map: true,
+            ..CompilerOptions::default()
+        },
+    );
+    assert!(!compilation.has_errors(), "{:?}", compilation.diagnostics);
+    let artifact = compilation.output.unwrap().artifacts.remove(id).unwrap();
+    let javascript = &artifact.javascript;
+    let start = javascript.find("Item = class Item").unwrap();
+    let assignment = &javascript[start..];
+    let end = start + assignment.find("};").unwrap() + 2;
+    assert!(!javascript[end..].starts_with(';'), "{assignment}");
+    let locations = artifact
+        .source_map
+        .unwrap()
+        .original_positions_at_exact(
+            javascript,
+            &[position(javascript, end)],
+            100_000,
+            16_000_000,
+        )
+        .unwrap();
+    let original = locations[0].expect("the end of the authored class");
+    assert_eq!((original.line, original.column_utf16), (0, source.len()));
+}
+
+#[test]
 fn exported_class_publication_stays_unmapped_through_module_wrappers() {
     let id = "memory:///exported-class-map.ts";
     let source = "export class Handler {fail(): void {\n const face: string='😀';throw 'authored';\n}}const result: number=1;";
@@ -656,7 +694,10 @@ fn exported_class_publication_stays_unmapped_through_module_wrappers() {
         let positions = map
             .original_positions_at_exact(&artifact.javascript, &queries, 100_000, 16_000_000)
             .unwrap();
-        assert_eq!(positions[0], None);
+        assert_eq!(
+            positions[0], None,
+            "generated class export in {module_kind:?}"
+        );
         let original = positions[1].expect("authored class body");
         assert_eq!(
             (original.line, original.column_utf16),

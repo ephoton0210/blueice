@@ -465,6 +465,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn socket_uid_matches_an_independent_process() {
         let output = std::process::Command::new("id").arg("-u").output().unwrap();
         assert!(output.status.success());
@@ -473,7 +474,7 @@ mod tests {
             .trim()
             .parse::<u32>()
             .unwrap();
-        assert_eq!(current_uid(), uid);
+        assert_eq!(crate::local_socket::current_uid(), uid);
     }
 
     #[test]

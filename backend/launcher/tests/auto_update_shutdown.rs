@@ -37,7 +37,7 @@ fi
 exec "$REAL" "$@""#;
 
 fn core_pid(rig: &Rig) -> libc::pid_t {
-    let mut control = UnixStream::connect(&rig.control).unwrap();
+    let mut control = rig.control_client();
     control
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();

@@ -5,6 +5,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const relativeFixturePath = require('../../../../../backend/bluets/tests/fixtures/oracle_support/fixture_paths.cjs');
 
 function nativeDiagnostic(ts, diagnostic, root) {
     let file = null, position = null;
@@ -35,8 +36,10 @@ function consumerVerifier(ts, implementation) {
         };
         const roots = ['consumer.ts', ...Object.keys(declarations)].sort();
         const program = ts.createProgram(roots.map(name => path.join(root, name)), {...options, noEmit: true}, host);
-        const selected = program.getSourceFiles().map(file => path.relative(root, file.fileName).replaceAll('\\', '/'))
-            .filter(name => !name.startsWith('../')).sort();
+        const selected = program.getSourceFiles()
+            .map(file => relativeFixturePath(root, file.fileName))
+            .filter(name => name !== null)
+            .sort();
         assert.deepEqual(selected, roots, 'consumer must select only the emitted declarations');
         const diagnostics = ts.sortAndDeduplicateDiagnostics(ts.getPreEmitDiagnostics(program))
             .map(row => nativeDiagnostic(ts, row, root));

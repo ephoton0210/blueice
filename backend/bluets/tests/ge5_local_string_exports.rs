@@ -112,6 +112,7 @@ fn local_export_keys_preserve_real_three_module_products() {
     let mut child = Command::new("node")
         .arg("--experimental-vm-modules")
         .arg(script)
+        .arg(env!("CARGO_BIN_EXE_bluetsc"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

@@ -5,7 +5,7 @@
 const fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process'), assert = require('node:assert/strict'), crypto = require('node:crypto');
 const repo = path.resolve(__dirname, '../../../..'), support = path.join(repo, 'backend/bluets/tests/fixtures/oracle_support'), observerPath = path.join(__dirname, 'gc3_native_observer.cjs');
 const ts = require(path.join(support, 'load_typescript.cjs'))(process.env.BLUEICE_BLUETSC_ORACLE || 'tsc'), acorn = require(path.join(support, 'load_acorn.cjs'))(process.env.BLUEICE_ACORN_ORACLE || 'acorn'), library = path.dirname(ts.getDefaultLibFilePath({}));
-const { executionScript } = require('./gc3_protocol.cjs'), relativeFixturePath = require(path.join(support, 'fixture_paths.cjs'));
+const { executionError, executionScript, redactCaptureRoot } = require('./gc3_protocol.cjs'), relativeFixturePath = require(path.join(support, 'fixture_paths.cjs'));
 const hash = x => crypto.createHash('sha256').update(x).digest('hex'), fileHash = p => hash(fs.readFileSync(p)), toolHash = fileHash(__filename);
 function relative(name) { assert.equal(typeof name, 'string'); assert(name && name.split('/').every(p => p && p !== '.' && p !== '..') && !path.isAbsolute(name) && !/[\\:]/.test(name), 'bounded registry path ' + name); return name; }
 function same(a, b) { return require('node:util').isDeepStrictEqual(a, b); }
@@ -82,7 +82,7 @@ function run(options) {
         function sourceFor(module) { if (typeof module !== 'string')
             return null; if (Object.hasOwn(form.files, module))
             return { name: module, text: form.files[module] }; const name = relativeFixturePath(directory, module); if (name && Object.hasOwn(form.files, name))
-            return { name, text: form.files[name] }; if (path.dirname(module) === library && Object.hasOwn(expected.libraryInputs, path.basename(module))) {
+            return { name, text: form.files[name] }; if (path.relative(library, path.dirname(module)) === '' && Object.hasOwn(expected.libraryInputs, path.basename(module))) {
             const text = fs.readFileSync(module, 'utf8');
             if (hash(text) === expected.libraryInputs[path.basename(module)])
                 return { name: '<typescript-lib>/' + path.basename(module), text };
@@ -112,7 +112,7 @@ function run(options) {
                 category = t.category;
             else
                 metadataUnavailable.push({ index, field: 'related.category', reason: 'not exposed by existing Blue diagnostic JSON schema; not a new comparison gate' });
-            return { code: t?.code ?? null, category, file: name, start, length, message: typeof t?.message === 'string' ? t.message.replaceAll(directory, '<root>') : null, related: (t?.relatedInformation || []).map((x, i) => convert(x, severity, index + '.related.' + i, true)) };
+            return { code: t?.code ?? null, category, file: name, start, length, message: typeof t?.message === 'string' ? redactCaptureRoot(t.message, [directory, fs.realpathSync.native(directory)]) : null, related: (t?.relatedInformation || []).map((x, i) => convert(x, severity, index + '.related.' + i, true)) };
         }
         const diagnostics = rawDiagnostics.map((d, i) => { if (!d.typescript) {
             originProblems.push({ index: String(i), reason: 'TypeScript counterpart absent', btsCode: d.btsCode, noTypeScriptCounterpart: d.noTypeScriptCounterpart ?? null, span: d.span ?? null });
@@ -166,7 +166,7 @@ function run(options) {
             const executed = cp.spawnSync(process.execPath, ['-e', script, filename], { cwd: directory, env, encoding: 'utf8', timeout: 15000, maxBuffer: 16 * 1024 * 1024 });
             fs.writeFileSync(path.join(logDirectory, 'execution.stdout.raw'), executed.stdout || '');
             fs.writeFileSync(path.join(logDirectory, 'execution.stderr.raw'), executed.stderr || '');
-            execution = { entry, format: esm ? 'ESM' : 'CommonJS', command: [process.execPath, '-e', script, '<root>/' + entry], exit: executed.status, signal: executed.signal, error: executed.error ? String(executed.error) : null, stdout: (executed.stdout || '').replaceAll(directory, '<root>'), stderr: (executed.stderr || '').replaceAll(directory, '<root>'), physicalJavaScriptSha256: fileHash(filename) };
+            execution = { entry, format: esm ? 'ESM' : 'CommonJS', command: [process.execPath, '-e', script, '<root>/' + entry], exit: executed.status, signal: executed.signal, error: executed.error ? String(executed.error) : null, stdout: (executed.stdout || '').replaceAll(directory, '<root>'), stderr: executionError(executed.stderr, [directory, fs.realpathSync.native(directory)]), physicalJavaScriptSha256: fileHash(filename) };
         }
         const panic = /panicked at|thread '[^']+' panicked|fatal runtime error/i.test(stderr.toString('utf8')), verdict = compiled.signal || compiled.error || panic ? 'crash' : compiled.status === 0 ? 'accept' : 'reject', files = Object.keys(outputs).sort(), rawDeclarationDifferences = [];
         for (const n of [...new Set([...expected.files, ...files])].sort())

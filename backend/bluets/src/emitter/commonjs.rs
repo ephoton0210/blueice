@@ -571,7 +571,8 @@ pub(super) fn lower_commonjs(
                     &class.span
                 };
                 let publication_anchor = |position| {
-                    if system_wrapper
+                    if options.diagnostic_source_map
+                        || system_wrapper
                         || options.target == crate::EcmaTarget::Es5 && class.default_export
                     {
                         super::relocations::unmapped().to_string()

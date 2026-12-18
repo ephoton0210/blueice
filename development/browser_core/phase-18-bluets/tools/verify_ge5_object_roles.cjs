@@ -11,7 +11,7 @@ const input=JSON.parse(inputBytes),reference=JSON.parse(referenceBytes),parents=
 assert.equal(form,'object-rest-spread');
 const ts=require(path.join(root,'backend/bluets/tests/fixtures/oracle_support/load_typescript.cjs'))(process.env.BLUEICE_BLUETSC_ORACLE||'tsc'),observations=JSON.parse(fs.readFileSync(0,'utf8'));
 const selected=input.cases.flatMap((row,index)=>row.form==='ge2_module_helpers/'+form?[index]:[]);assert.deepEqual(observations.map(row=>row.index),selected);
-const compilerSha256=graph.sha256(fs.readFileSync(path.join(root,'target/debug/bluetsc'))),verified=[],failures=[];
+const compilerSha256=graph.sha256(fs.readFileSync(graph.compilerPath(root))),verified=[],failures=[];
 (async()=>{
 for(const row of observations) {
   const original=graph.resolve(input,input.cases[row.index],parents),expected=reference.cases[row.index];assert.equal(row.id,expected.id);assert.equal(row.compilerSha256,compilerSha256);assert.equal(row.repeatBuilds,2);assert.deepEqual(row.options,original.options);

@@ -15,6 +15,7 @@ name = "blueice-phase6-agent"
 path = "src/bin/blueice-scenario-agent.rs"
 
 [dependencies]
+blueice-bluejs = { path = "../bluejs" }
 base64 = "0.23.1"
 blueice-ecma402 = { version = "0.1.0", path = "../ecma402" }
 blueice-ipc = { version = "0.1.0", path = "../ipc" }
