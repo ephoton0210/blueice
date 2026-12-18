@@ -16,22 +16,22 @@ test("workspace shards partition Cargo harnesses and preserve their invocation",
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
 
   for (const [pkg, name, selected] of [
-    ["blueice-bluets", "ge5_source_maps-0123456789abcdef", "bluets-ge"],
-    ["blueice-bluets", "ge2_module_helpers-0123456789abcdef", "bluets-ge"],
-    ["blueice-bluets", "diagnostics_matrix-0123456789abcdef", "bluets-ge"],
-    ["blueice-bluets", "option_combinations_oracle-0123456789abcdef", "workspace"],
-    ["another-crate", "ge4_options-0123456789abcdef", "workspace"],
+    ["blueice-bluets", "ge5_source_maps-0123456789abcdef", ["bluets-ge", "bluets-ge5"]],
+    ["blueice-bluets", "ge2_module_helpers-0123456789abcdef", ["bluets-ge", "bluets-ge1-4"]],
+    ["blueice-bluets", "diagnostics_matrix-0123456789abcdef", ["bluets-ge", "bluets-ge1-4"]],
+    ["blueice-bluets", "option_combinations_oracle-0123456789abcdef", ["workspace"]],
+    ["another-crate", "ge4_options-0123456789abcdef", ["workspace"]],
   ]) {
     const executable = join(cwd, name);
     symlinkSync(process.execPath, executable);
-    for (const shard of ["workspace", "bluets-ge"]) {
+    for (const shard of ["workspace", "bluets-ge", "bluets-ge1-4", "bluets-ge5"]) {
       const child = spawnSync(process.execPath, [
         runner, shard, executable, "-p",
         "JSON.stringify([process.cwd(), process.env.CARGO_PKG_NAME, process.argv[1]])",
         "argument with spaces",
       ], { cwd, env: { ...process.env, CARGO_PKG_NAME: pkg }, encoding: "utf8" });
       assert.equal(child.status, 0, child.stderr);
-      assert.equal(child.stdout.trim(), shard === selected
+      assert.equal(child.stdout.trim(), selected.includes(shard)
         ? JSON.stringify([realpathSync(cwd), pkg, "argument with spaces"])
         : "", `${pkg}/${name} (${shard})`);
     }

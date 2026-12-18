@@ -6,7 +6,7 @@ const { spawnSync } = require("node:child_process");
 const { basename } = require("node:path");
 
 const [shard, executable, ...args] = process.argv.slice(2);
-if (shard !== "workspace" && shard !== "bluets-ge") {
+if (!["workspace", "bluets-ge", "bluets-ge1-4", "bluets-ge5"].includes(shard)) {
   console.error(`Unknown workspace test shard: ${shard}`);
   process.exit(1);
 }
@@ -16,9 +16,11 @@ if (!executable || !process.env.CARGO_PKG_NAME) {
 }
 
 const target = basename(executable).replace(/-[0-9a-f]+$/, "");
-const assigned = process.env.CARGO_PKG_NAME === "blueice-bluets"
-  && /^(ge[1-5]_.+|diagnostics_matrix)$/.test(target) ? "bluets-ge" : "workspace";
-if (shard === assigned) {
+let assigned = "workspace";
+if (process.env.CARGO_PKG_NAME === "blueice-bluets" && /^(ge[1-5]_.+|diagnostics_matrix)$/.test(target)) {
+  assigned = target.startsWith("ge5_") ? "bluets-ge5" : "bluets-ge1-4";
+}
+if (shard === assigned || (shard === "bluets-ge" && assigned !== "workspace")) {
   const result = spawnSync(executable, args, { stdio: "inherit" });
   if (result.error || result.signal) {
     console.error(result.error || `Test executable terminated by ${result.signal}`);
