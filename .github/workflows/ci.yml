@@ -34,6 +34,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /.github/workflows/ci.yml
       - name: Classify the changed files
         id: diff
         env:
@@ -47,20 +49,22 @@ jobs:
             pull_request) base="$PR_BASE" ;;
             push) base="$PUSH_BEFORE" ;;
           esac
-          if [ -n "$base" ] && git cat-file -e "$base^{commit}" 2>/dev/null; then
-            files=$(git diff --name-only "$base" "$GITHUB_SHA")
-            if [ -n "$files" ]; then
-              docs_only=true
-              while IFS= read -r file; do
-                case "$file" in
-                  development/browser_core/testing/fixtures/*|development/browser_core/reference/*) docs_only=false ;;
-                  *.md) ;;
-                  *) docs_only=false ;;
-                esac
-              done <<< "$files"
-            fi
+          files=$(mktemp)
+          trap 'rm -f "$files"' EXIT
+          # Include both endpoints of renames and preserve pathname bytes.
+          if [ -n "$base" ] && git cat-file -e "$base^{commit}" 2>/dev/null &&
+            git diff --no-renames --name-only -z "$base" "$GITHUB_SHA" -- > "$files" && [ -s "$files" ]; then
+            docs_only=true
+            while IFS= read -r -d '' file; do
+              case "$file" in
+                development/browser_core/testing/fixtures/*|development/browser_core/reference/*) docs_only=false ;;
+                *.md) ;;
+                *) docs_only=false ;;
+              esac
+            done < "$files"
           fi
-          echo "Changed files:"; git diff --name-only "${base:-HEAD}" "$GITHUB_SHA" 2>/dev/null || true
+          echo "Changed files:"
+          git diff --no-renames --name-only "${base:-HEAD}" "$GITHUB_SHA" -- 2>/dev/null || true
           echo "docs_only=$docs_only"
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
 
@@ -528,7 +532,7 @@ jobs:
         # Split the full Windows suite across jobs to fit hosted runner time limits.
         # Each Windows architecture runs every shard, including Cargo unit tests and doctests.
         os: [windows-2025, windows-11-arm]
-        shard: [core, checker, project, ge2, ge5-1, ge5-2, ge5-3, other, unit]
+        shard: [core, checker, project, ge2, ge5-1, ge5-2, ge5-3, other]
         include:
           - { os: ubuntu-24.04, shard: ubuntu-ge5-1-and-2, unix_shards: 'ge5-1 ge5-2' }
           - { os: ubuntu-24.04, shard: ubuntu-ge5-3, unix_shards: 'ge5-3' }
@@ -539,6 +543,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         id: source_checkout
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/development/browser_core/phase-18-bluets/**/*.tar.gz
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-node@v4
         with:
@@ -557,6 +566,10 @@ jobs:
           npm install --no-save --package-lock=false --ignore-scripts
           --prefix "${{ runner.temp }}/bluets-oracles"
           typescript@5.9.3 acorn@8.15.0
+      - name: Select pinned oracle commands for Windows unit tests
+        id: windows_unit_oracle_commands
+        if: runner.os == 'Windows' && matrix.shard == 'other'
+        run: node development/browser_core/phase-18-bluets/tools/select_oracle_commands.cjs
       - name: Select pinned oracle commands
         run: >-
           node development/browser_core/phase-18-bluets/tools/select_oracle_commands.cjs
@@ -588,6 +601,11 @@ jobs:
         env:
           FORCE_COLOR: "0"
         run: node .github/scripts/windows-oracle-shards.cjs ${{ matrix.shard }}
+      - name: Run Windows unit and doctest Oracle shard
+        if: runner.os == 'Windows' && matrix.shard == 'other' && !cancelled() && steps.windows_unit_oracle_commands.outcome == 'success'
+        env:
+          FORCE_COLOR: "0"
+        run: node .github/scripts/windows-oracle-shards.cjs unit
       - name: Run pinned TypeScript 5.9.3 ${{ matrix.os == 'ubuntu-24.04' && 'Ubuntu' || 'macOS' }} Oracle shards
         if: matrix.unix_shards != ''
         env:
