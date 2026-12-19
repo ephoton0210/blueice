@@ -18,7 +18,7 @@ assert(['private-super-method', 'private-super-accessors', 'private-static-super
 const observations = JSON.parse(fs.readFileSync(0, 'utf8'));
 const selected = input.cases.flatMap((row, index) => row.form === 'ge3_decorator_compositions/' + family ? [index] : []);
 assert.deepEqual(observations.map(row => row.index), selected); assert.equal(selected.length, 7);
-const compilerSha256 = graph.sha256(fs.readFileSync(path.join(root, 'target/debug/bluetsc'))), verified = [], failures = [], executions = [];
+const compilerSha256 = graph.sha256(fs.readFileSync(graph.compilerPath(root))), verified = [], failures = [], executions = [];
 for (const row of observations) {
   const specification = input.cases[row.index], original = graph.resolve(input, specification, parents), expected = reference.cases[row.index];
   const parent = parents.ge3_decorator_compositions.byId.get(specification.origin.id);

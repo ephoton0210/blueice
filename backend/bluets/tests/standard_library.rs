@@ -35,6 +35,15 @@ fn library_types_never_enter_the_source_graph_or_outputs() {
 }
 
 #[test]
+fn narrowed_function_exposes_its_prototype() {
+    let result = checked(
+        "export function render(tag: any) { if (typeof tag === 'function') return tag.prototype.render; }",
+        CompilerOptions::default(),
+    );
+    assert!(!result.has_errors(), "{:#?}", result.diagnostics);
+}
+
+#[test]
 fn weak_reference_and_cleanup_declarations_follow_the_selected_library_edition() {
     let source = "const ref: WeakRef<{value: number}> = new WeakRef<{value: number}>({value: 7}); const value: {value: number} | undefined = ref.deref(); const registry: FinalizationRegistry<number> = new FinalizationRegistry<number>((held: number): void => {}); registry.register({}, 7); const removed: boolean = registry.unregister({});";
     for target in [EcmaTarget::Es2021, EcmaTarget::Es2022, EcmaTarget::Es2023] {

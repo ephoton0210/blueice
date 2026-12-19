@@ -7,6 +7,8 @@ const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),asse
 const root=path.resolve(__dirname,'../../../..'),support=path.join(root,'backend/bluets/tests/fixtures/oracle_support');
 const ts=require(path.join(support,'load_typescript.cjs'))(process.env.BLUEICE_BLUETSC_ORACLE||'tsc');
 const acorn=require(path.join(support,'load_acorn.cjs'))();
+const redactRoot = require(path.join(support, 'redact_root.cjs'));
+const relativeFixturePath = require(path.join(support, 'fixture_paths.cjs'));
 const observe=require('./gm1_observations.cjs');
 const directory=path.join(root,'backend/bluets/tests/fixtures/gm1_resolver_compositions');
 const input=JSON.parse(fs.readFileSync(path.join(directory,'cases.json')));
@@ -27,12 +29,13 @@ function compile(base,row,consumer){
   };
   host.writeFile=(file,text,bom)=>{outputs[path.relative(base,file).replaceAll(path.sep,'/')]=(bom?'\ufeff':'')+text;};
   const program=ts.createProgram(parsed.fileNames,parsed.options,host);
-  const describe=d=>({code:d.code,message:ts.flattenDiagnosticMessageText(d.messageText,'\n').replaceAll(base,'<root>'),
+  const describe=d=>({code:d.code,message:redactRoot(ts.flattenDiagnosticMessageText(d.messageText, '\n'), base),
     module:d.file?path.relative(base,d.file.fileName).replaceAll(path.sep,'/'):null,start:d.start??null,length:d.length??null,
     related:(d.relatedInformation||[]).map(describe)});
   const diagnostics=ts.sortAndDeduplicateDiagnostics([...parsed.errors,...ts.getPreEmitDiagnostics(program)]);
   if(!diagnostics.length&&!consumer)program.emit();
-  const selectedInputs=program.getSourceFiles().map(s=>path.relative(base,s.fileName).replaceAll(path.sep,'/')).filter(s=>!s.startsWith('../')).sort();
+  const selectedInputs=program.getSourceFiles().map(file => relativeFixturePath(base, file.fileName))
+    .filter(name => name !== null).sort();
   return {diagnostics:diagnostics.map(describe),selectedInputs,outputs:sorted(outputs)};
 }
 function declarations(outputs){return Object.fromEntries(Object.entries(outputs).filter(([name])=>/\.d\.(?:ts|mts|cts)$/.test(name)));}

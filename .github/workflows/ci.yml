@@ -22,9 +22,9 @@ jobs:
   # itself must still run: the branch's required "CI gate" check has to
   # report, and a workflow-level paths-ignore would leave it pending forever.
   #
-  # Markdown under the test fixtures or the pinned reference corpora is read
-  # by tests, so it still counts as a code change. Anything unknown (a
-  # manual dispatch, a missing base commit) is treated as a code change.
+  # Test fixtures, pinned reference corpora, and the BlueTS compatibility
+  # inventory are read by tests and still count as code changes. Anything
+  # unknown (a manual dispatch, a missing base commit) runs the full CI.
   changes:
     name: Detect documentation-only change
     runs-on: ubuntu-latest
@@ -34,6 +34,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /.github/workflows/ci.yml
       - name: Classify the changed files
         id: diff
         env:
@@ -47,20 +49,23 @@ jobs:
             pull_request) base="$PR_BASE" ;;
             push) base="$PUSH_BEFORE" ;;
           esac
-          if [ -n "$base" ] && git cat-file -e "$base^{commit}" 2>/dev/null; then
-            files=$(git diff --name-only "$base" "$GITHUB_SHA")
-            if [ -n "$files" ]; then
-              docs_only=true
-              while IFS= read -r file; do
-                case "$file" in
-                  development/browser_core/testing/fixtures/*|development/browser_core/reference/*) docs_only=false ;;
-                  *.md) ;;
-                  *) docs_only=false ;;
-                esac
-              done <<< "$files"
-            fi
+          files=$(mktemp)
+          trap 'rm -f "$files"' EXIT
+          # Include both endpoints of renames and preserve pathname bytes.
+          if [ -n "$base" ] && git cat-file -e "$base^{commit}" 2>/dev/null &&
+            git diff --no-renames --name-only -z "$base" "$GITHUB_SHA" -- > "$files" && [ -s "$files" ]; then
+            docs_only=true
+            while IFS= read -r -d '' file; do
+              case "$file" in
+                development/browser_core/testing/fixtures/*|development/browser_core/reference/*) docs_only=false ;;
+                development/browser_core/phase-18-bluets/COMPATIBILITY_INVENTORY.md) docs_only=false ;;
+                *.md) ;;
+                *) docs_only=false ;;
+              esac
+            done < "$files"
           fi
-          echo "Changed files:"; git diff --name-only "${base:-HEAD}" "$GITHUB_SHA" 2>/dev/null || true
+          echo "Changed files:"
+          git diff --no-renames --name-only "${base:-HEAD}" "$GITHUB_SHA" -- 2>/dev/null || true
           echo "docs_only=$docs_only"
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
 
@@ -98,9 +103,15 @@ jobs:
           - { label: "Windows 11 VS2026 arm64", os: windows-11-vs2026-arm }
           # --- Native runners: macOS ---
           - { label: "macOS 26 arm64", os: macos-26 }
-          - { label: "macOS 26 x86_64", os: macos-26-intel }
+          # The full Intel suite exceeds the six-hour hosted runner limit.
+          # Intel jobs share a workspace build and run complementary tests.
+          - { label: "macOS 26 x86_64", os: macos-26-intel, workspace_shard: workspace }
+          - { label: "macOS 26 x86_64 / BlueTS GE1–4 and diagnostics", os: macos-26-intel, workspace_shard: bluets-ge1-4, cache_key: "macOS 26 x86_64" }
+          - { label: "macOS 26 x86_64 / BlueTS GE5", os: macos-26-intel, workspace_shard: bluets-ge5, cache_key: "macOS 26 x86_64" }
           - { label: "macOS 15 arm64", os: macos-15 }
-          - { label: "macOS 15 x86_64", os: macos-15-intel }
+          - { label: "macOS 15 x86_64", os: macos-15-intel, workspace_shard: workspace }
+          - { label: "macOS 15 x86_64 / BlueTS GE1–4 and diagnostics", os: macos-15-intel, workspace_shard: bluets-ge1-4, cache_key: "macOS 15 x86_64" }
+          - { label: "macOS 15 x86_64 / BlueTS GE5", os: macos-15-intel, workspace_shard: bluets-ge5, cache_key: "macOS 15 x86_64" }
           # --- Red Hat and SUSE ---
           # GitHub offers no RHEL or SUSE runner, so these run in the
           # vendors' own userland images on an Ubuntu runner of the matching
@@ -119,30 +130,56 @@ jobs:
           - { label: "openSUSE Tumbleweed arm64", os: ubuntu-24.04-arm, family: suse, container: "registry.opensuse.org/opensuse/tumbleweed:latest" }
     steps:
       # The distro images are minimal: install what `actions/checkout`, the
-      # Rust toolchain (linker, `ring`'s C build), `setup-node`, the CLDR
+      # Rust toolchain, native OpenSSL transports, `setup-node`, the CLDR
       # `cmp` check, the WPT `git clone` and `rust-cache` need. Must run
       # before checkout so `git` exists for it.
       - name: Install RHEL prerequisites
         if: matrix.family == 'rhel'
         run: |
-          dnf install -y git gcc gcc-c++ make tar gzip xz zstd diffutils tzdata findutils
+          # The launcher tests read child process state with ps and pgrep.
+          dnf install -y git gcc gcc-c++ make tar gzip xz zstd diffutils tzdata findutils openssl-devel procps-ng
           command -v curl >/dev/null || dnf install -y curl
       - name: Install SUSE prerequisites
         if: matrix.family == 'suse'
+        env:
+          TUMBLEWEED_OSS_RETRY_URL: ${{ matrix.label == 'openSUSE Tumbleweed x86_64' && 'https://slc-mirror.opensuse.org/tumbleweed/repo/oss/' || '' }}
         run: |
           # These build dependencies do not use the optional codec repository.
           # Its availability must not prevent installing the required packages.
           if [ -f /etc/zypp/repos.d/repo-openh264.repo ]; then
             zypper --non-interactive modifyrepo --disable repo-openh264
           fi
-          zypper --non-interactive install --no-recommends git-core gcc gcc-c++ make tar gzip xz zstd diffutils timezone findutils curl
+          install_suse_prerequisites() {
+            # The launcher tests start their mock assistant with python3.
+            zypper --non-interactive install --no-recommends git-core gcc gcc-c++ make tar gzip xz zstd diffutils timezone findutils curl libopenssl-devel python3 procps
+          }
+          if ! install_suse_prerequisites; then
+            # A mirror update can briefly serve metadata and signatures from
+            # different revisions. Wait for it to settle and fetch both again.
+            echo "::warning::SUSE prerequisites failed to install; retrying with refreshed repository metadata"
+            sleep 120
+            if [ -n "$TUMBLEWEED_OSS_RETRY_URL" ]; then
+              # Use the openSUSE-operated US mirror for the OSS retry.
+              zypper --non-interactive modifyrepo --disable repo-oss
+              zypper --non-interactive addrepo --refresh --gpgcheck-strict "$TUMBLEWEED_OSS_RETRY_URL" ci-tumbleweed-oss
+            fi
+            zypper --non-interactive refresh --force
+            install_suse_prerequisites
+          fi
           # These images declare no PATH of their own, so the first entry a
           # later step adds to GITHUB_PATH (rustup's) would become the whole
           # PATH and `bash` would no longer resolve. Pin the default one.
           for dir in /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin; do
             echo "$dir" >> "$GITHUB_PATH"
           done
+      # Keep space for the test executables by omitting historical evidence archives.
       - uses: actions/checkout@v4
+        id: source_checkout
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/development/browser_core/phase-18-bluets/**/*.tar.gz
       # Container steps run as root against a runner-owned workspace. Checkout
       # grants trust only in the action's temporary HOME; Git-based inventory
       # tests need the same exact repository in the job's persistent config.
@@ -187,8 +224,11 @@ jobs:
       # provider update cannot be generated on one OS and silently diverge on
       # another.
       - name: Checkout pinned CLDR JSON provider source
+        id: cldr_checkout
         uses: actions/checkout@v4
-        with:
+        continue-on-error: true
+        timeout-minutes: 7
+        with: &cldr_checkout_inputs
           repository: unicode-org/cldr-json
           ref: 26a79cb42bfcc90def764102aa2af126d9ef3108
           path: development/browser_core/reference/cldr-json
@@ -199,6 +239,11 @@ jobs:
             cldr-json/cldr-core
             cldr-json/cldr-localenames-full/main
             cldr-json/cldr-dates-full/main
+      - name: Retry pinned CLDR JSON provider checkout
+        if: steps.cldr_checkout.outcome == 'failure'
+        uses: actions/checkout@v4
+        timeout-minutes: 7
+        with: *cldr_checkout_inputs
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -207,6 +252,18 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: Fetch the recorded BlueTS inventory source
+        run: node .github/scripts/ensure-bluets-inventory-source.cjs
+      # Read the runtime temp path because container jobs mount it at a different location.
+      # The workspace suite includes non-ignored BlueTSC oracle tests.
+      - name: Install pinned TypeScript and Acorn oracles
+        shell: bash
+        run: >-
+          npm install --no-save --package-lock=false --ignore-scripts
+          --prefix "$RUNNER_TEMP/bluets-oracles"
+          typescript@5.9.3 acorn@8.15.0
+      - name: Select pinned oracle commands
+        run: node development/browser_core/phase-18-bluets/tools/select_oracle_commands.cjs
       # Compare decompressed payloads, not files: the gzip bytes depend on the
       # zlib build bundled with a given Node release, while the table inside
       # is what the pinned CLDR revision actually determines.
@@ -232,12 +289,11 @@ jobs:
             $cldr/cldr-json $cldr/locale_information_data.verify.b64
           node $tools/compare_cldr_payloads.mjs \
             $data/locale_information_data.b64 $cldr/locale_information_data.verify.b64
-      # Keyed per matrix leg: the distro legs share one runner OS/arch, and
-      # a `target/` (build scripts, C objects) built against one distro's
-      # glibc must never be restored into another's.
+      # Keep distro caches separate even when they share a runner OS/arch.
+      # All shards on one Intel runner label build the same workspace.
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.label }}
+          key: ${{ matrix.cache_key || matrix.label }}
       # `backend/core/html/tests/wpt_corpus.rs`'s WPT tree-construction
       # gate (see `testing/TEST_PLAN.md`) needs this checked out or it
       # just skips itself -- a sparse partial clone of the one
@@ -250,39 +306,65 @@ jobs:
       # Check exact-path ownership trust and byte-sensitive checkout artifacts
       # before the expensive Rust gate, using isolated temporary Git configs.
       - name: Verify inventory checkout boundaries
-        run: node --test development/browser_core/phase-18-bluets/tools/ci_inventory_checkout.test.cjs
+        run: >-
+          node --test development/browser_core/phase-18-bluets/tools/ci_inventory_checkout.test.cjs
+          .github/scripts/ensure-bluets-inventory-source.test.cjs
+      - name: Report macOS build disk space
+        if: runner.os == 'macOS'
+        run: df -Pk . "$RUNNER_TEMP"
       - name: Build
         run: cargo build --workspace --all-targets
       - name: Test
+        if: matrix.workspace_shard == ''
         run: cargo test --workspace -- --test-threads=2
+      - name: Test macOS Intel workspace shard
+        if: matrix.workspace_shard != ''
+        shell: bash
+        env:
+          WORKSPACE_SHARD: ${{ matrix.workspace_shard }}
+        run: |
+          node --test .github/scripts/run-workspace-test-shard.test.cjs
+          runner=$(node -p 'JSON.stringify([process.execPath, process.argv[1], process.argv[2]])' \
+            "$GITHUB_WORKSPACE/.github/scripts/run-workspace-test-shard.cjs" "$WORKSPACE_SHARD")
+          cargo test --workspace --tests --config "target.x86_64-apple-darwin.runner=$runner" -- --test-threads=2
+      - name: Test macOS Intel workspace documentation
+        if: matrix.workspace_shard == 'workspace'
+        run: cargo test --workspace --doc -- --test-threads=2
       - name: Verify Windows symlink exclusion inventory
         if: runner.os == 'Windows'
         run: node --test development/browser_core/phase-18-bluets/tools/report_windows_symlink_tests.test.cjs
       - name: Report Windows symlink exclusions
-        if: runner.os == 'Windows' && always()
+        if: runner.os == 'Windows' && !cancelled() && steps.source_checkout.outcome == 'success'
         run: node development/browser_core/phase-18-bluets/tools/report_windows_symlink_tests.cjs
+      # Run the additional checks on one BlueTS shard per Intel runner label.
       - name: NumberFormat Node differential matrix
+        if: matrix.workspace_shard != 'workspace' && matrix.workspace_shard != 'bluets-ge5'
         run: >-
-          cargo test -p blueice-bluejs --test node_differential
-          number_format_matrix_matches_node -- --ignored
+          cargo test --workspace --test node_differential
+          number_format_matrix_matches_node -- --exact --ignored --test-threads=2
       - name: NumberFormat interval Node differential matrix
+        if: matrix.workspace_shard != 'workspace' && matrix.workspace_shard != 'bluets-ge5'
         run: >-
-          cargo test -p blueice-bluejs --test node_differential
-          number_format_range_matrix_matches_node -- --ignored
+          cargo test --workspace --test node_differential
+          number_format_range_matrix_matches_node -- --exact --ignored --test-threads=2
       - name: Intl locale-data Node differential matrix
+        if: matrix.workspace_shard != 'workspace' && matrix.workspace_shard != 'bluets-ge5'
         run: >-
-          cargo test -p blueice-bluejs --test node_differential
-          intl_locale_data_matrix_matches_node -- --ignored
+          cargo test --workspace --test node_differential
+          intl_locale_data_matrix_matches_node -- --exact --ignored --test-threads=2
       - name: Phase 6 human-evidence verifier
+        if: matrix.workspace_shard != 'workspace' && matrix.workspace_shard != 'bluets-ge5'
         run: python3 -m unittest discover -s development/browser_core/phase-6-ai-agent-integration-demo -p test_verify_human_evidence.py
       - name: Clippy
+        if: matrix.workspace_shard != 'workspace' && matrix.workspace_shard != 'bluets-ge5'
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Rustfmt
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && matrix.workspace_shard != 'workspace' && matrix.workspace_shard != 'bluets-ge5'
         run: cargo fmt --all -- --check
       # The in-process `candle` backend is behind a cargo feature that no
       # default build enables, so it is built, linted, and tested explicitly.
       - name: candle backend (feature build)
+        if: matrix.workspace_shard != 'workspace' && matrix.workspace_shard != 'bluets-ge5'
         run: |
           cargo clippy -p blueice-ai-assistant --features candle --all-targets -- -D warnings
           cargo test -p blueice-ai-assistant --features candle
@@ -301,12 +383,37 @@ jobs:
           }
 
   coverage:
-    name: Coverage
+    name: ${{ matrix.name }}
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Coverage, scope: workspace }
+          - { name: BlueJS coverage, scope: bluejs }
+    env:
+      CARGO_LLVM_COV_TARGET_DIR: ${{ github.workspace }}/target/llvm-cov-target
     steps:
+      - name: Reserve disk space for workspace coverage
+        if: matrix.scope == 'workspace'
+        run: |
+          df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+          # Reserve space for the instrumented executables and profiles by
+          # removing SDKs unused by Rust, Node, and LLVM on this disposable runner.
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+          df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
       - uses: actions/checkout@v4
+        if: matrix.scope == 'workspace'
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/development/browser_core/phase-18-bluets/**/*.tar.gz
+      - uses: actions/checkout@v4
+        if: matrix.scope == 'bluejs'
       # `cargo llvm-cov --workspace` compiles BlueJS integration tests whose
       # fixtures are embedded with `include_str!`; use the same immutable
       # corpus as the cross-platform build-and-test job.
@@ -342,8 +449,22 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools-preview
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Fetch the recorded BlueTS inventory source
+        run: node .github/scripts/ensure-bluets-inventory-source.cjs
+      - name: Install pinned TypeScript and Acorn oracles
+        run: >-
+          npm install --no-save --package-lock=false --ignore-scripts
+          --prefix "${{ runner.temp }}/bluets-oracles"
+          typescript@5.9.3 acorn@8.15.0
+      - name: Select pinned oracle commands
+        run: node development/browser_core/phase-18-bluets/tools/select_oracle_commands.cjs
       - uses: taiki-e/install-action@cargo-llvm-cov
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.scope }}
       # See development/browser_core/testing/TEST_PLAN.md for the policy
       # this enforces. Four files are excluded, all for the same reason:
       # a real (non-stub) process entry point whose own logic is already
@@ -366,8 +487,18 @@ jobs:
       # A deliberately killed instrumented subprocess can leave an invalid
       # raw profile. Keep valid profiles, their warnings, and both line gates.
       - name: Generate coverage and enforce threshold
+        if: matrix.scope == 'workspace'
+        env:
+          # Instrumented browser tests compete for the shared runner CPU.
+          RUST_TEST_THREADS: "2"
+          # Merge subprocess counters into four files per instrumented binary.
+          # BlueTSC is invoked repeatedly by the workspace's integration tests.
+          LLVM_PROFILE_FILE_NAME: "blueice-%4m.profraw"
         run: |
           set -o pipefail
+          df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+          # The GE5 oracles and Cargo tests must read the same instrumented CLI.
+          export BLUEICE_GE5_CLI_BINARY="$CARGO_LLVM_COV_TARGET_DIR/debug/bluetsc"
           cargo llvm-cov --workspace \
             --ignore-filename-regex 'extension/src/main\.rs$|frontend-reference/src/main\.rs$|mcp-server/src/main\.rs$|mcp-server/src/server\.rs$|ai-assistant/src/bin/blueice-ai-assistant\.rs$' \
             --failure-mode all \
@@ -375,46 +506,90 @@ jobs:
             --summary-only -- --test-threads=2 \
             | tee coverage-summary.txt
       - name: Enforce BlueJS 88 percent line coverage
+        if: matrix.scope == 'bluejs'
         run: |
           # Measure BlueJS independently of workspace instrumentation.
           cargo llvm-cov clean --workspace
           cargo llvm-cov -p blueice-bluejs --failure-mode all --fail-under-lines 88 --summary-only -- --test-threads=2
       - name: Publish summary
-        if: always()
+        if: always() && matrix.scope == 'workspace'
         run: |
           {
-            echo '### Coverage summary'
+            if [ -s coverage-summary.txt ]; then
+              echo '### Coverage summary'
+              echo '```'
+              cat coverage-summary.txt
+              echo '```'
+            fi
+            echo '### Coverage disk usage'
             echo '```'
-            cat coverage-summary.txt
+            df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+            if [ -d "$CARGO_LLVM_COV_TARGET_DIR" ]; then
+              du -sh "$CARGO_LLVM_COV_TARGET_DIR"
+            fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
   typescript-oracle:
-    name: BlueTSC TypeScript compatibility oracles (${{ matrix.os }})
+    name: BlueTSC TypeScript compatibility oracles (${{ matrix.os }}, ${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 240
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
-        # Both Windows architectures use the same pinned oracle suite. Unix-only
-        # symlink cases are explicitly listed in each Windows job summary.
-        os: [ubuntu-24.04, macos-15, windows-2025, windows-11-arm]
+        # Split the full Windows suite across jobs to fit hosted runner time limits.
+        # Each Windows architecture runs every shard, including Cargo unit tests and doctests.
+        os: [windows-2025, windows-11-arm]
+        shard: [core, checker, project, ge2, ge5-1, ge5-2, ge5-3, other]
+        include:
+          - { os: ubuntu-24.04, shard: ubuntu-ge5-1-and-2, unix_shards: 'ge5-1 ge5-2' }
+          - { os: ubuntu-24.04, shard: ubuntu-ge5-3, unix_shards: 'ge5-3' }
+          - { os: ubuntu-24.04, shard: ubuntu-remaining, unix_shards: 'other core checker project ge2 unit' }
+          - { os: macos-15, shard: macos-ge5-1-and-2, unix_shards: 'ge5-1 ge5-2' }
+          - { os: macos-15, shard: macos-ge5-3, unix_shards: 'ge5-3' }
+          - { os: macos-15, shard: macos-remaining, unix_shards: 'other core checker project ge2 unit' }
     steps:
       - uses: actions/checkout@v4
+        id: source_checkout
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/development/browser_core/phase-18-bluets/**/*.tar.gz
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-node@v4
         with:
           node-version: 24
       - uses: Swatinem/rust-cache@v2
+      - name: Configure the Windows oracle test environment
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          # Limit concurrent in-process TypeScript compiler loads.
+          "RUST_TEST_THREADS=2" >> $env:GITHUB_ENV
       - name: Install pinned TypeScript and Acorn oracles
         run: >-
           npm install --no-save --package-lock=false --ignore-scripts
           --prefix "${{ runner.temp }}/bluets-oracles"
           typescript@5.9.3 acorn@8.15.0
-      - name: Select pinned oracle commands
+      - name: Select pinned oracle commands for Windows unit tests
+        id: windows_unit_oracle_commands
+        if: runner.os == 'Windows' && matrix.shard == 'other'
         run: node development/browser_core/phase-18-bluets/tools/select_oracle_commands.cjs
+      - name: Select pinned oracle commands
+        run: >-
+          node development/browser_core/phase-18-bluets/tools/select_oracle_commands.cjs
+          ${{ (matrix.unix_shards != '' || matrix.shard == 'other' || startsWith(matrix.shard, 'ge5-')) && '--ge5-bluets-only' || '' }}
+      - name: Pin the selected compiler before Windows shard builds
+        if: matrix.shard == 'other' || startsWith(matrix.shard, 'ge5-')
+        run: node .github/scripts/pin-ge5-compiler.cjs
+      - name: Pin the selected compiler before ${{ matrix.os == 'ubuntu-24.04' && 'Ubuntu' || 'macOS' }} shard builds
+        if: matrix.unix_shards != ''
+        run: node .github/scripts/pin-ge5-compiler.cjs
       - name: Verify cross-platform oracle support
         run: >-
           node --test --test-concurrency=2
@@ -422,18 +597,40 @@ jobs:
           backend/bluets/tests/fixtures/oracle_support/normalize_map_source.test.cjs
           backend/bluets/tests/fixtures/oracle_support/redact_root.test.cjs
           backend/bluets/tests/fixtures/oracle_support/resolve_package.test.cjs
+          development/browser_core/phase-18-bluets/tools/assertion_results/policy.test.cjs
+          development/browser_core/phase-18-bluets/tools/gc3_policy.test.cjs
+          development/browser_core/phase-18-bluets/tools/ge2_observations.test.cjs
+          development/browser_core/phase-18-bluets/tools/gm2_state_paths.test.cjs
+          development/browser_core/phase-18-bluets/tools/virtual_compiler_host.test.cjs
           development/browser_core/phase-18-bluets/tools/select_oracle_commands.test.cjs
           .github/scripts/measure-compatibility-cases.test.cjs
-      - name: Run every pinned TypeScript 5.9.3 oracle of BlueTSC and its direct bridge
-        # Every `#[ignore]` test of the two crates is a differential suite against
-        # the pinned compiler (accepted/rejected matrices, emitted JavaScript run
-        # under Node, declarations, option combinations, direct-runtime parity), so
-        # none may be skipped: one that fails fails the job.
+      - name: Verify Windows Oracle shard coverage
+        run: node --test .github/scripts/windows-oracle-shards.test.cjs .github/scripts/pin-ge5-compiler.test.cjs
+      - name: Run pinned TypeScript 5.9.3 Windows Oracle shard
+        if: matrix.unix_shards == ''
         env:
           FORCE_COLOR: "0"
-        run: cargo test -p blueice-bluets -p blueice-bluets-bluejs --no-fail-fast -- --ignored --test-threads=2
+        run: node .github/scripts/windows-oracle-shards.cjs ${{ matrix.shard }}
+      - name: Run Windows unit and doctest Oracle shard
+        if: runner.os == 'Windows' && matrix.shard == 'other' && !cancelled() && steps.windows_unit_oracle_commands.outcome == 'success'
+        env:
+          FORCE_COLOR: "0"
+        run: node .github/scripts/windows-oracle-shards.cjs unit
+      - name: Run pinned TypeScript 5.9.3 ${{ matrix.os == 'ubuntu-24.04' && 'Ubuntu' || 'macOS' }} Oracle shards
+        if: matrix.unix_shards != ''
+        env:
+          FORCE_COLOR: "0"
+          RUST_TEST_THREADS: "2"
+          UNIX_ORACLE_SHARDS: ${{ matrix.unix_shards }}
+        run: |
+          read -r -a shards <<< "$UNIX_ORACLE_SHARDS"
+          failed=0
+          for shard in "${shards[@]}"; do
+            node .github/scripts/windows-oracle-shards.cjs "$shard" || failed=1
+          done
+          exit "$failed"
       - name: Report Windows symlink exclusions
-        if: runner.os == 'Windows' && always()
+        if: runner.os == 'Windows' && !cancelled() && steps.source_checkout.outcome == 'success'
         run: node development/browser_core/phase-18-bluets/tools/report_windows_symlink_tests.cjs
 
 
@@ -451,16 +648,15 @@ jobs:
           cache: npm
           cache-dependency-path: differential-testing/package-lock.json
       - uses: Swatinem/rust-cache@v2
-      # Install Chrome for Testing explicitly rather than relying on a package
-      # postinstall hook. This keeps the browser revision visible in CI and
-      # works with npm configurations that disallow lifecycle scripts.
+      # The runner's Chrome is installed at the path covered by Ubuntu's
+      # AppArmor profile, so the browser can launch with its sandbox enabled.
       - name: Install differential-test dependencies
         working-directory: differential-testing
         env:
           PUPPETEER_SKIP_DOWNLOAD: "true"
         run: npm ci
-      - name: Install Chrome for Testing
-        run: npm exec --prefix differential-testing puppeteer browsers install chrome
+      - name: Record the runner's Chrome version
+        run: /usr/bin/google-chrome --version
       - name: Build BlueIce subprocesses
         run: cargo build --locked --workspace --bins
       - name: Check harness helpers
@@ -469,7 +665,10 @@ jobs:
       # compare.js and trend.js intentionally have no similarity threshold:
       # known MVP rendering gaps are evidence to review, not test failures.
       - name: Capture and compare against Chromium
+        timeout-minutes: 20
         working-directory: differential-testing
+        env:
+          PUPPETEER_EXECUTABLE_PATH: /usr/bin/google-chrome
         run: npm run differential
       - name: Publish differential trend
         if: always()

@@ -10,6 +10,8 @@ use std::path::PathBuf;
 use std::process::Command;
 #[path = "oracle_support/gc3_cases.rs"]
 mod cases;
+#[path = "oracle_support/project_paths.rs"]
+mod project_paths;
 use cases::{compile_case_output, Temporary};
 
 fn compile_case(registry: &Value, expected: &Value, root: &Temporary, index: usize) -> PathBuf {
@@ -237,10 +239,9 @@ fn missing_runtime_providers_match_frozen_complete_diagnostics() {
                 "{}: missing TypeScript counterpart: {diagnostic}",
                 expected["id"]
             );
-            let physical = ts["span"]["module"].as_str().unwrap().replace('\\', "/");
-            let prefix = directory.to_string_lossy().replace('\\', "/") + "/";
-            let file = physical.strip_prefix(&prefix).unwrap_or(&physical);
-            let source = form["files"][file]
+            let file =
+                project_paths::relative_to(&directory, ts["span"]["module"].as_str().unwrap());
+            let source = form["files"][&file]
                 .as_str()
                 .expect("diagnostic belongs to original authored source");
             let start = ts["span"]["start"].as_u64().unwrap() as usize;
@@ -261,7 +262,7 @@ fn missing_runtime_providers_match_frozen_complete_diagnostics() {
             actual.push(serde_json::json!({
                 "code": ts["code"], "category": "Error", "file": file,
                 "start": start_utf16, "length": length,
-                "message": ts["message"].as_str().unwrap().replace(directory.to_str().unwrap(), "<root>"),
+                "message": project_paths::redact_diagnostic(&directory, ts["message"].as_str().unwrap()),
                 "related": [],
             }));
         }

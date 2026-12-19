@@ -603,8 +603,10 @@ fn a_child_gets_the_configured_niceness_below_the_launchers_whatever_that_is() {
 
 #[test]
 fn the_assistants_priority_is_lowered_as_configured() {
+    let relative = 10;
+    let own = own_niceness().expect("the launcher's own priority is readable");
     let limits = Limits {
-        nice: Some(10),
+        nice: Some(relative),
         ..Limits::default()
     };
     let rig = rig_with_limits(
@@ -616,7 +618,7 @@ fn the_assistants_priority_is_lowered_as_configured() {
     );
     assert_eq!(talk(rig.supervisor.public_socket(), b"hi"), b"hi");
     let pid = resident_pid(&rig).expect("resident");
-    assert_eq!(niceness(pid), niceness(std::process::id()) + 10);
+    assert_eq!(niceness(pid), target_niceness(own, relative));
 }
 
 #[test]

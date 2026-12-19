@@ -507,9 +507,8 @@ pub(super) fn prepare_module_graph(
 /// caller-authorized graph. Type-only imports may resolve declaration inputs,
 /// but the direct script bridge refuses every runtime import. The compiler sees
 /// no filesystem, URL, import-map, page-selected profile, or callback
-/// authority. Its only ambient declaration comes from the exact generated
-/// owner-selected profile: copied snapshots by default, or bounded live DOM
-/// text/mutation when the launcher granted that child capability.
+/// authority. The owner-selected profile supplies the ambient declarations
+/// for the child capabilities granted by the launcher.
 pub(super) fn prepare_bluets_classic(
     graph: PageHostModuleGraph,
     page_dom_profile: PageDomProfile,
@@ -517,12 +516,18 @@ pub(super) fn prepare_bluets_classic(
     let modules = validate_graph(&graph).map_err(PreparedScriptFailure::plain)?;
     validate_resolutions(&graph, &modules).map_err(PreparedScriptFailure::plain)?;
     let loader = bluets_loader(&graph, modules).map_err(PreparedScriptFailure::plain)?;
-    compile_direct_script(
-        &graph.entry,
-        &loader,
-        bluets_compiler_options(&graph, page_dom_profile).map_err(PreparedScriptFailure::plain)?,
-    )
-    .map_err(|error| PreparedScriptFailure {
+    let mut options =
+        bluets_compiler_options(&graph, page_dom_profile).map_err(PreparedScriptFailure::plain)?;
+    if page_dom_profile == PageDomProfile::File {
+        // File pages already schedule cleanup for this native BlueJS constructor.
+        options
+            .ambient_declaration_modules
+            .push(blueice_bluets::ModuleSource::new(
+                "blueice:///profiles/core-script-dom-rejections-v16/intrinsics.d.ts",
+                "declare const FinalizationRegistry: FinalizationRegistryConstructor;",
+            ));
+    }
+    compile_direct_script(&graph.entry, &loader, options).map_err(|error| PreparedScriptFailure {
         source_position: bluets_bridge_position(&error, &graph),
         category: bluets_bridge_category(error),
     })

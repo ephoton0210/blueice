@@ -4,7 +4,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { canonicalStateSeeds } = require('./gm2_native.cjs');
+const { canonicalStateSeeds, relativeProjectPath, status } = require('./gm2_native.cjs');
 const hash = 'a'.repeat(64);
 const hashes = { 'lib.es5.d.ts': hash };
 const seed = name => ({ seeds: { sample: { info: {
@@ -12,6 +12,19 @@ const seed = name => ({ seeds: { sample: { info: {
   fileInfos: [{ version: hash, affectsGlobalScope: true }, 'program-version'],
   root: [2], options: { composite: true }, version: '5.9.3',
 }, outputs: { 'out/main.d.ts': 'export declare const value: number;\n' } } }, cases: [] });
+
+test('Windows native observations retain project-relative identities', () => {
+  const root = String.raw`\\?\D:\a\_temp\bluets-native`;
+  assert.equal(relativeProjectPath(root, 'd:/A/_TEMP/bluets-native/src/main.ts'), 'src/main.ts');
+  assert.equal(relativeProjectPath(root, '//?/D:/a/_temp/bluets-native/src/main.ts'), 'src/main.ts');
+  assert.equal(relativeProjectPath(root, String.raw`D:\a\_temp\bluets-native\src\main.ts`), 'src/main.ts');
+  assert.equal(relativeProjectPath(root, 'D:/a/_temp/bluets-native-other/src/main.ts'), null);
+  assert.equal(relativeProjectPath(root, 'C:/node_modules/typescript/lib/lib.es5.d.ts'), null);
+  assert.equal(relativeProjectPath('//server/share/project', '//?/UNC/server/share/project/src/main.ts'), 'src/main.ts');
+  assert.deepEqual(status(root, {code: 6363, messageText:
+    "Project 'D:/a/_temp/bluets-native/app/tsconfig.json' can't be built because its dependency 'D:/a/_temp/bluets-native/lib' has errors"}),
+  {kind: 'blocked', project: 'app/tsconfig.json', dependency: 'lib', reason: 'errors'});
+});
 
 test('native state library identities survive oracle relocation without changing records', () => {
   const expected = seed('@typescript/lib/lib.es5.d.ts');

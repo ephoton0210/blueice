@@ -16,13 +16,13 @@
       "path": "development/browser_core/phase-18-bluets/tools/record_gt4_overload_chains.cjs",
       "beforeSha256": "b65c9c9821f8a03793029ddb9d339020ad52854590434749105d21c88554e400",
       "afterSha256": "3f7c0975edd60b5c0923127d96ad325a6f57ae3ca61516db4f19880465f987c9",
-      "beforeText": "// This Source Code Form is subject to the terms of the Mozilla Public\n// License, v. 2.0. If a copy of the MPL was not distributed with this\n// file, You can obtain one at https://mozilla.org/MPL/2.0/.\n\n// G-T4 requirements come only from the pinned native compiler, never BlueTS.\nconst fs = require('node:fs');\nconst path = require('node:path');\nconst {spawnSync} = require('node:child_process');\nconst root = path.resolve(__dirname, '../../../..');\nconst support = path.join(root, 'backend/bluets/tests/fixtures/oracle_support');\nconst ts = require(path.join(support, 'load_typescript.cjs'))(process.env.BLUEICE_BLUETSC_ORACLE || 'tsc');\nconst directory = path.join(root, 'backend/bluets/tests/fixtures/gt4_overload_chains');\nconst input = JSON.parse(fs.readFileSync(path.join(directory, 'cases.json'), 'utf8'));\nif (input.schema !== 1 || input.typescript !== ts.version) throw Error('Foreign G-T4 input');\nconst libraries = new Map(), base = path.join(root, '__gt4_overload_chains__');\nfunction compile(source, sources = new Map(), options = input.options) {\n    const converted = ts.convertCompilerOptionsFromJson(options, root);\n    if (converted.errors.length) throw Error('Invalid native options');\n    const native = converted.options, name = path.join(base, 'entry.ts');\n    sources = new Map(sources); sources.set(name, source);\n    const host = ts.createCompilerHost(native), read = host.getSourceFile;\n    const exists = host.fileExists, readFile = host.readFile, directoryExists = host.directoryExists;\n    host.fileExists = file => sources.has(file) || exists(file);\n    host.readFile = file => sources.get(file) ?? readFile(file);\n    host.directoryExists = file => file === base || directoryExists(file);\n    host.getSourceFile = (file, version, ...args) => {\n        if (sources.has(file)) return ts.createSourceFile(file, sources.get(file), version, true);\n        if (!libraries.has(file)) libraries.set(file, read(file, version, ...args));\n        return libraries.get(file);\n    };\n    let declaration, javascript;\n    host.writeFile = (file, text) => {\n        if (path.basename(file) === 'entry.d.ts') declaration = text.replaceAll('\\r\\n','\\n');\n        if (path.basename(file) === 'entry.js') javascript = text;\n    };\n    const program = ts.createProgram([name], native, host);\n    const describe = d => ({code:d.code,message:ts.flattenDiagnosticMessageText(d.messageText,'\\n'),module:d.file?path.basename(d.file.fileName):null,start:d.start??null,length:d.length??null,related:(d.relatedInformation||[]).map(describe)});\n    const diagnostics = ts.sortAndDeduplicateDiagnostics(ts.getPreEmitDiagnostics(program)).map(describe);\n    if (!diagnostics.length) program.emit();\n    return {diagnostics,declaration,javascript};\n}\nfunction source(form, verdict) {\n    return `// UTF-16 control: \ud83d\ude00\\n${form.prefix}\\n${form[verdict]}\\n`;\n}\nfunction execute(javascript, invoke) {\n    const run = spawnSync(process.execPath, ['--input-type=module'], {input:javascript+'\\n'+invoke,encoding:'utf8'});\n    if (run.error) throw run.error;\n    return {exit:run.status,stdout:run.stdout.replaceAll('\\r\\n','\\n'),stderr:run.stderr.replaceAll('\\r\\n','\\n')};\n}\nif (process.argv.includes('--outputs')) {\n    const reference = JSON.parse(fs.readFileSync(path.join(directory, 'reference.json'), 'utf8'));\n    const accepted = reference.cases.filter(row => row.accepts), outputs = JSON.parse(fs.readFileSync(0, 'utf8'));\n    const resolve = require(path.join(support, 'resolve_package.cjs'));\n    const acorn = require(resolve(process.env.BLUEICE_ACORN_ORACLE, 'acorn', 'dist/acorn.js'));\n    if (acorn.version !== '8.15.0' || outputs.length !== accepted.length) throw Error('Foreign/incomplete outputs');\n    for (let index = 0; index < outputs.length; index++) {\n        const actual = outputs[index], expected = accepted[index];\n        if (actual.id !== expected.id || actual.declaration !== expected.declaration) throw Error('Non-exact G-T4 declaration');\n        acorn.parse(actual.javascript,{ecmaVersion:2022,sourceType:'module'});\n        // Exact bytes were checked above. Separate modules allocate distinct\n        // unique symbols even for identical text; align only those identities\n        // for the bidirectional consumer, not declarations or diagnostics.\n        const native = expected.declaration.replace(/export declare const (\\w+): unique symbol;/g,\n            (_, name) => `export declare const ${name}: typeof import('./blue').${name};`);\n        const sources = new Map([[path.join(base,'blue.d.ts'),actual.declaration],[path.join(base,'native.d.ts'),native]]);\n        const consumer = \"type Equal<A,B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false; type Assert<T extends true> = T; type Forward = Assert<Equal<typeof import('./blue'), typeof import('./native')>>; type Reverse = Assert<Equal<typeof import('./native'), typeof import('./blue')>>;\";\n        const {diagnostics} = compile(consumer, sources, expected.options);\n        if (diagnostics.length) throw Error(`${actual.id}: native consumer ${JSON.stringify(diagnostics)}`);\n        if (expected.consumer) for (const declaration of [actual.declaration, expected.declaration]) {\n            const {diagnostics} = compile(expected.consumer, new Map([[path.join(base,'candidate.d.ts'),declaration]]), expected.options);\n            if (diagnostics.length) throw Error(`${actual.id}: exported-type consumer ${JSON.stringify(diagnostics)}`);\n        }\n        if (expected.invoke && JSON.stringify(execute(actual.javascript,expected.invoke)) !== JSON.stringify(expected.runtime)) throw Error(`${actual.id}: runtime mismatch`);\n    }\n    console.log(`Verified ${outputs.length} exact G-T4 consumers and syntax outputs`);\n    process.exit(0);\n}\nconst cases = [];\nfor (const form of input.forms) for (const verdict of ['accept','reject']) {\n    const options = {...input.options, ...form.options};\n    const text = source(form, verdict), observed = compile(text, new Map(), options), accepts = observed.diagnostics.length === 0;\n    if (accepts !== (verdict === 'accept')) throw Error(`${form.id}-${verdict}: unexpected native verdict ${JSON.stringify(observed.diagnostics)}`);\n    const row = {id:form.id+'-'+verdict,area:form.area,source:text,options,accepts,diagnostics:observed.diagnostics};\n    if (accepts) {\n        if (typeof observed.declaration !== 'string') throw Error('Missing native declaration');\n        row.declaration = observed.declaration;\n        if (form.consumer) {\n            row.consumer = form.consumer;\n            const {diagnostics} = compile(form.consumer, new Map([[path.join(base,'candidate.d.ts'),observed.declaration]]), options);\n            if (diagnostics.length) throw Error(`${row.id}: native exported-type consumer failed ${JSON.stringify(diagnostics)}`);\n        }\n        if (form.invoke) {\n            row.invoke = form.invoke; row.runtime = execute(observed.javascript,form.invoke);\n            if (row.runtime.exit !== 0) throw Error('Native runtime failed');\n        }\n    }\n    cases.push(row);\n}\nfor (const control of input.budget_controls) {\n    if (compile(control.source).diagnostics.length) throw Error(`${control.id}: native default-budget source rejected`);\n}\nfor (const control of input.readonly_controls) for (const key of ['source','mutable']) {\n    if (compile(control[key]).diagnostics.length) throw Error(`${control.id}/${key}: native policy control rejected`);\n}\nconst text = JSON.stringify({schema:1,typescript:ts.version,cases,budget_controls:input.budget_controls,readonly_controls:input.readonly_controls},null,2)+'\\n';\nconst file = path.join(directory,'reference.json');\nif (process.env.BLUEICE_WRITE_GT4_OVERLOAD_CHAINS === '1') fs.writeFileSync(file,text);\nelse if (fs.readFileSync(file,'utf8').replaceAll('\\r\\n','\\n') !== text) throw Error('G-T4 native observations changed');\nconsole.log(`Verified ${cases.length} native G-T4 observations, ${input.budget_controls.length} budget controls and ${input.readonly_controls.length} readonly policy controls`);\n"
+      "beforeText": "// This Source Code Form is subject to the terms of the Mozilla Public\n// License, v. 2.0. If a copy of the MPL was not distributed with this\n// file, You can obtain one at https://mozilla.org/MPL/2.0/.\n\n// G-T4 requirements come only from the pinned native compiler, never BlueTS.\nconst fs = require('node:fs');\nconst path = require('node:path');\nconst {spawnSync} = require('node:child_process');\nconst root = path.resolve(__dirname, '../../../..');\nconst support = path.join(root, 'backend/bluets/tests/fixtures/oracle_support');\nconst ts = require(path.join(support, 'load_typescript.cjs'))(process.env.BLUEICE_BLUETSC_ORACLE || 'tsc');\nconst directory = path.join(root, 'backend/bluets/tests/fixtures/gt4_overload_chains');\nconst input = JSON.parse(fs.readFileSync(path.join(directory, 'cases.json'), 'utf8'));\nif (input.schema !== 1 || input.typescript !== ts.version) throw Error('Foreign G-T4 input');\nconst libraries = new Map(), base = path.join(root, '__gt4_overload_chains__');\nfunction compile(source, sources = new Map(), options = input.options) {\n    const converted = ts.convertCompilerOptionsFromJson(options, root);\n    if (converted.errors.length) throw Error('Invalid native options');\n    const native = converted.options, name = path.join(base, 'entry.ts');\n    sources = new Map(sources); sources.set(name, source);\n    const host = ts.createCompilerHost(native), read = host.getSourceFile;\n    const exists = host.fileExists, readFile = host.readFile, directoryExists = host.directoryExists;\n    host.fileExists = file => sources.has(file) || exists(file);\n    host.readFile = file => sources.get(file) ?? readFile(file);\n    host.directoryExists = file => file === base || directoryExists(file);\n    host.getSourceFile = (file, version, ...args) => {\n        if (sources.has(file)) return ts.createSourceFile(file, sources.get(file), version, true);\n        if (!libraries.has(file)) libraries.set(file, read(file, version, ...args));\n        return libraries.get(file);\n    };\n    let declaration, javascript;\n    host.writeFile = (file, text) => {\n        if (path.basename(file) === 'entry.d.ts') declaration = text.replaceAll('\\r\\n','\\n');\n        if (path.basename(file) === 'entry.js') javascript = text;\n    };\n    const program = ts.createProgram([name], native, host);\n    const describe = d => ({code:d.code,message:ts.flattenDiagnosticMessageText(d.messageText,'\\n'),module:d.file?path.basename(d.file.fileName):null,start:d.start??null,length:d.length??null,related:(d.relatedInformation||[]).map(describe)});\n    const diagnostics = ts.sortAndDeduplicateDiagnostics(ts.getPreEmitDiagnostics(program)).map(describe);\n    if (!diagnostics.length) program.emit();\n    return {diagnostics,declaration,javascript};\n}\nfunction source(form, verdict) {\n    return `// UTF-16 control: 😀\\n${form.prefix}\\n${form[verdict]}\\n`;\n}\nfunction execute(javascript, invoke) {\n    const run = spawnSync(process.execPath, ['--input-type=module'], {input:javascript+'\\n'+invoke,encoding:'utf8'});\n    if (run.error) throw run.error;\n    return {exit:run.status,stdout:run.stdout.replaceAll('\\r\\n','\\n'),stderr:run.stderr.replaceAll('\\r\\n','\\n')};\n}\nif (process.argv.includes('--outputs')) {\n    const reference = JSON.parse(fs.readFileSync(path.join(directory, 'reference.json'), 'utf8'));\n    const accepted = reference.cases.filter(row => row.accepts), outputs = JSON.parse(fs.readFileSync(0, 'utf8'));\n    const resolve = require(path.join(support, 'resolve_package.cjs'));\n    const acorn = require(resolve(process.env.BLUEICE_ACORN_ORACLE, 'acorn', 'dist/acorn.js'));\n    if (acorn.version !== '8.15.0' || outputs.length !== accepted.length) throw Error('Foreign/incomplete outputs');\n    for (let index = 0; index < outputs.length; index++) {\n        const actual = outputs[index], expected = accepted[index];\n        if (actual.id !== expected.id || actual.declaration !== expected.declaration) throw Error('Non-exact G-T4 declaration');\n        acorn.parse(actual.javascript,{ecmaVersion:2022,sourceType:'module'});\n        // Exact bytes were checked above. Separate modules allocate distinct\n        // unique symbols even for identical text; align only those identities\n        // for the bidirectional consumer, not declarations or diagnostics.\n        const native = expected.declaration.replace(/export declare const (\\w+): unique symbol;/g,\n            (_, name) => `export declare const ${name}: typeof import('./blue').${name};`);\n        const sources = new Map([[path.join(base,'blue.d.ts'),actual.declaration],[path.join(base,'native.d.ts'),native]]);\n        const consumer = \"type Equal<A,B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false; type Assert<T extends true> = T; type Forward = Assert<Equal<typeof import('./blue'), typeof import('./native')>>; type Reverse = Assert<Equal<typeof import('./native'), typeof import('./blue')>>;\";\n        const {diagnostics} = compile(consumer, sources, expected.options);\n        if (diagnostics.length) throw Error(`${actual.id}: native consumer ${JSON.stringify(diagnostics)}`);\n        if (expected.consumer) for (const declaration of [actual.declaration, expected.declaration]) {\n            const {diagnostics} = compile(expected.consumer, new Map([[path.join(base,'candidate.d.ts'),declaration]]), expected.options);\n            if (diagnostics.length) throw Error(`${actual.id}: exported-type consumer ${JSON.stringify(diagnostics)}`);\n        }\n        if (expected.invoke && JSON.stringify(execute(actual.javascript,expected.invoke)) !== JSON.stringify(expected.runtime)) throw Error(`${actual.id}: runtime mismatch`);\n    }\n    console.log(`Verified ${outputs.length} exact G-T4 consumers and syntax outputs`);\n    process.exit(0);\n}\nconst cases = [];\nfor (const form of input.forms) for (const verdict of ['accept','reject']) {\n    const options = {...input.options, ...form.options};\n    const text = source(form, verdict), observed = compile(text, new Map(), options), accepts = observed.diagnostics.length === 0;\n    if (accepts !== (verdict === 'accept')) throw Error(`${form.id}-${verdict}: unexpected native verdict ${JSON.stringify(observed.diagnostics)}`);\n    const row = {id:form.id+'-'+verdict,area:form.area,source:text,options,accepts,diagnostics:observed.diagnostics};\n    if (accepts) {\n        if (typeof observed.declaration !== 'string') throw Error('Missing native declaration');\n        row.declaration = observed.declaration;\n        if (form.consumer) {\n            row.consumer = form.consumer;\n            const {diagnostics} = compile(form.consumer, new Map([[path.join(base,'candidate.d.ts'),observed.declaration]]), options);\n            if (diagnostics.length) throw Error(`${row.id}: native exported-type consumer failed ${JSON.stringify(diagnostics)}`);\n        }\n        if (form.invoke) {\n            row.invoke = form.invoke; row.runtime = execute(observed.javascript,form.invoke);\n            if (row.runtime.exit !== 0) throw Error('Native runtime failed');\n        }\n    }\n    cases.push(row);\n}\nfor (const control of input.budget_controls) {\n    if (compile(control.source).diagnostics.length) throw Error(`${control.id}: native default-budget source rejected`);\n}\nfor (const control of input.readonly_controls) for (const key of ['source','mutable']) {\n    if (compile(control[key]).diagnostics.length) throw Error(`${control.id}/${key}: native policy control rejected`);\n}\nconst text = JSON.stringify({schema:1,typescript:ts.version,cases,budget_controls:input.budget_controls,readonly_controls:input.readonly_controls},null,2)+'\\n';\nconst file = path.join(directory,'reference.json');\nif (process.env.BLUEICE_WRITE_GT4_OVERLOAD_CHAINS === '1') fs.writeFileSync(file,text);\nelse if (fs.readFileSync(file,'utf8').replaceAll('\\r\\n','\\n') !== text) throw Error('G-T4 native observations changed');\nconsole.log(`Verified ${cases.length} native G-T4 observations, ${input.budget_controls.length} budget controls and ${input.readonly_controls.length} readonly policy controls`);\n"
     },
     {
       "path": "development/browser_core/phase-18-bluets/tools/record_gt8_return_context.cjs",
       "beforeSha256": "e2825e915aa77ff65ccc7dc7f3aa1bca1889831b70d809a436d1c23298c51b8b",
       "afterSha256": "941763ae2a77ff7173521c6be30163e396e12830ebb7aac8753d03f8a325bbcb",
-      "beforeText": "// This Source Code Form is subject to the terms of the Mozilla Public\n// License, v. 2.0. If a copy of the MPL was not distributed with this\n// file, You can obtain one at https://mozilla.org/MPL/2.0/.\n\n// G-T8 observations are produced only by pinned TypeScript, never BlueTS.\nconst fs = require('node:fs');\nconst path = require('node:path');\nconst {spawnSync} = require('node:child_process');\nconst root = path.resolve(__dirname, '../../../..');\nconst support = path.join(root, 'backend/bluets/tests/fixtures/oracle_support');\nconst ts = require(path.join(support, 'load_typescript.cjs'))(process.env.BLUEICE_BLUETSC_ORACLE || 'tsc');\nconst directory = path.join(root, 'backend/bluets/tests/fixtures/gt8_return_context');\nconst input = JSON.parse(fs.readFileSync(path.join(directory, 'cases.json'), 'utf8'));\nif (input.schema !== 1 || input.typescript !== ts.version) throw Error('Foreign G-T8 input');\nconst libraries = new Map(), base = path.join(root, '__gt8_return_context__');\nfunction compile(files, entry = 'entry.ts', options = input.options) {\n    const converted = ts.convertCompilerOptionsFromJson(options, root);\n    if (converted.errors.length) throw Error('Invalid native options');\n    const native = converted.options;\n    const sources = new Map(Object.entries(files).map(([name, text]) => [path.join(base, name), text]));\n    const host = ts.createCompilerHost(native), read = host.getSourceFile;\n    const exists = host.fileExists, readFile = host.readFile, directoryExists = host.directoryExists;\n    host.fileExists = file => sources.has(file) || exists(file);\n    host.readFile = file => sources.get(file) ?? readFile(file);\n    host.directoryExists = file => file === base || directoryExists(file);\n    host.getSourceFile = (file, version, ...args) => {\n        if (sources.has(file)) return ts.createSourceFile(file, sources.get(file), version, true);\n        if (!libraries.has(file)) libraries.set(file, read(file, version, ...args));\n        return libraries.get(file);\n    };\n    const declarations = {}, javascript = {};\n    host.writeFile = (file, text) => {\n        const name = path.relative(base, file).replaceAll(path.sep, '/');\n        if (name.endsWith('.d.ts')) declarations[name] = text.replaceAll('\\r\\n', '\\n');\n        if (name.endsWith('.js')) javascript[name] = text;\n    };\n    const program = ts.createProgram([path.join(base, entry)], native, host);\n    const describe = d => ({\n        code: d.code, message: ts.flattenDiagnosticMessageText(d.messageText, '\\n'),\n        module: d.file ? path.relative(base, d.file.fileName).replaceAll(path.sep, '/') : null,\n        start: d.start ?? null, length: d.length ?? null,\n        related: (d.relatedInformation || []).map(describe),\n    });\n    const diagnostics = ts.sortAndDeduplicateDiagnostics(ts.getPreEmitDiagnostics(program)).map(describe);\n    if (!diagnostics.length) program.emit();\n    return {diagnostics, declarations, javascript};\n}\nfunction source(form, verdict) {\n    return '// UTF-16 control: \ud83d\ude00\\n' + form.prefix + '\\n' + form[verdict] + '\\n';\n}\nfunction execute(javascript, invoke) {\n    const run = spawnSync(process.execPath, ['--input-type=module'], {\n        input: javascript + '\\n' + invoke, encoding: 'utf8',\n    });\n    if (run.error) throw run.error;\n    return {exit: run.status, stdout: run.stdout.replaceAll('\\r\\n', '\\n'), stderr: run.stderr.replaceAll('\\r\\n', '\\n')};\n}\nif (process.argv.includes('--outputs')) {\n    const reference = JSON.parse(fs.readFileSync(path.join(directory, 'reference.json'), 'utf8'));\n    const accepted = reference.cases.filter(row => row.accepts);\n    const outputs = JSON.parse(fs.readFileSync(0, 'utf8'));\n    const resolve = require(path.join(support, 'resolve_package.cjs'));\n    const acorn = require(resolve(process.env.BLUEICE_ACORN_ORACLE, 'acorn', 'dist/acorn.js'));\n    if (acorn.version !== '8.15.0' || outputs.length !== accepted.length) throw Error('Foreign/incomplete outputs');\n    for (let index = 0; index < outputs.length; index++) {\n        const actual = outputs[index], expected = accepted[index];\n        if (actual.id !== expected.id || JSON.stringify(actual.declarations) !== JSON.stringify(expected.declarations)) {\n            throw Error(expected.id + ': non-exact declaration graph');\n        }\n        for (const js of Object.values(actual.javascript)) acorn.parse(js, {ecmaVersion: 2022, sourceType: 'module'});\n        for (const consumer of Object.values(expected.consumers)) {\n            const checked = compile({...actual.declarations, 'consumer.ts': consumer.source}, 'consumer.ts', {...expected.options, noEmit: true});\n            if (JSON.stringify(checked.diagnostics) !== JSON.stringify(consumer.diagnostics)) throw Error(expected.id + ': consumer diagnostics changed');\n        }\n        const equality = \"type Equal<A,B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false; type Assert<T extends true> = T; type Forward = Assert<Equal<typeof import('./blue.js'), typeof import('./native.js')>>; type Reverse = Assert<Equal<typeof import('./native.js'), typeof import('./blue.js')>>;\";\n        const files = {...actual.declarations, 'blue.d.ts': actual.declarations['entry.d.ts'], 'native.d.ts': expected.declarations['entry.d.ts'], 'consumer.ts': equality};\n        if (compile(files, 'consumer.ts', {...expected.options, noEmit: true}).diagnostics.length) throw Error(expected.id + ': bidirectional declaration mismatch');\n        if (expected.invoke && JSON.stringify(execute(actual.javascript['entry.js'], expected.invoke)) !== JSON.stringify(expected.runtime)) throw Error(expected.id + ': runtime mismatch');\n    }\n    console.log('Verified ' + outputs.length + ' exact declaration graphs, consumers and syntax outputs');\n    process.exit(0);\n}\nconst cases = [];\nfor (const form of input.forms) for (const verdict of ['accept', 'reject']) {\n    const options = {...input.options, ...form.options};\n    const files = {...form.files, 'entry.ts': source(form, verdict)};\n    const observed = compile(files, 'entry.ts', options);\n    const accepts = observed.diagnostics.length === 0;\n    if (accepts !== (verdict === 'accept')) throw Error(form.id + '-' + verdict + ': unexpected native verdict ' + JSON.stringify(observed.diagnostics));\n    const row = {id: form.id + '-' + verdict, area: form.area, files, options, accepts, diagnostics: observed.diagnostics};\n    if (accepts) {\n        row.declarations = observed.declarations;\n        row.consumers = {};\n        for (const kind of ['accept', 'reject']) {\n            const text = '// UTF-16 consumer: \ud83d\ude00\\n' + form['consumer_' + kind] + '\\n';\n            const {diagnostics} = compile({...observed.declarations, 'consumer.ts': text}, 'consumer.ts', {...options, noEmit: true});\n            if ((diagnostics.length === 0) !== (kind === 'accept')) throw Error(row.id + ': unexpected consumer ' + kind + ': ' + JSON.stringify(diagnostics));\n            row.consumers[kind] = {source: text, diagnostics};\n        }\n        if (form.invoke) {\n            row.invoke = form.invoke;\n            row.runtime = execute(observed.javascript['entry.js'], form.invoke);\n            if (row.runtime.exit !== 0) throw Error(row.id + ': native runtime failed ' + JSON.stringify(row.runtime));\n        }\n    }\n    cases.push(row);\n}\nfor (const control of input.budget_controls) {\n    if (compile({'entry.ts': control.source}).diagnostics.length) throw Error(control.id + ': native budget control rejected');\n}\nfor (const control of input.owner_controls) {\n    const files = {...cases[0].declarations, 'consumer.ts': control.source};\n    if (compile(files, 'consumer.ts', {...input.options, noEmit: true}).diagnostics.length) throw Error(control.id + ': native policy source rejected');\n}\nconst text = JSON.stringify({schema: 1, typescript: ts.version, cases, budget_controls: input.budget_controls, owner_controls: input.owner_controls}, null, 2) + '\\n';\nconst file = path.join(directory, 'reference.json');\nif (process.env.BLUEICE_WRITE_GT8_RETURN_CONTEXT === '1') fs.writeFileSync(file, text);\nelse if (fs.readFileSync(file, 'utf8').replaceAll('\\r\\n', '\\n') !== text) throw Error('G-T8 native observations changed');\nconsole.log('Verified ' + cases.length + ' native G-T8 observations, ' + input.budget_controls.length + ' budget controls and ' + input.owner_controls.length + ' declaration owner control');\n"
+      "beforeText": "// This Source Code Form is subject to the terms of the Mozilla Public\n// License, v. 2.0. If a copy of the MPL was not distributed with this\n// file, You can obtain one at https://mozilla.org/MPL/2.0/.\n\n// G-T8 observations are produced only by pinned TypeScript, never BlueTS.\nconst fs = require('node:fs');\nconst path = require('node:path');\nconst {spawnSync} = require('node:child_process');\nconst root = path.resolve(__dirname, '../../../..');\nconst support = path.join(root, 'backend/bluets/tests/fixtures/oracle_support');\nconst ts = require(path.join(support, 'load_typescript.cjs'))(process.env.BLUEICE_BLUETSC_ORACLE || 'tsc');\nconst directory = path.join(root, 'backend/bluets/tests/fixtures/gt8_return_context');\nconst input = JSON.parse(fs.readFileSync(path.join(directory, 'cases.json'), 'utf8'));\nif (input.schema !== 1 || input.typescript !== ts.version) throw Error('Foreign G-T8 input');\nconst libraries = new Map(), base = path.join(root, '__gt8_return_context__');\nfunction compile(files, entry = 'entry.ts', options = input.options) {\n    const converted = ts.convertCompilerOptionsFromJson(options, root);\n    if (converted.errors.length) throw Error('Invalid native options');\n    const native = converted.options;\n    const sources = new Map(Object.entries(files).map(([name, text]) => [path.join(base, name), text]));\n    const host = ts.createCompilerHost(native), read = host.getSourceFile;\n    const exists = host.fileExists, readFile = host.readFile, directoryExists = host.directoryExists;\n    host.fileExists = file => sources.has(file) || exists(file);\n    host.readFile = file => sources.get(file) ?? readFile(file);\n    host.directoryExists = file => file === base || directoryExists(file);\n    host.getSourceFile = (file, version, ...args) => {\n        if (sources.has(file)) return ts.createSourceFile(file, sources.get(file), version, true);\n        if (!libraries.has(file)) libraries.set(file, read(file, version, ...args));\n        return libraries.get(file);\n    };\n    const declarations = {}, javascript = {};\n    host.writeFile = (file, text) => {\n        const name = path.relative(base, file).replaceAll(path.sep, '/');\n        if (name.endsWith('.d.ts')) declarations[name] = text.replaceAll('\\r\\n', '\\n');\n        if (name.endsWith('.js')) javascript[name] = text;\n    };\n    const program = ts.createProgram([path.join(base, entry)], native, host);\n    const describe = d => ({\n        code: d.code, message: ts.flattenDiagnosticMessageText(d.messageText, '\\n'),\n        module: d.file ? path.relative(base, d.file.fileName).replaceAll(path.sep, '/') : null,\n        start: d.start ?? null, length: d.length ?? null,\n        related: (d.relatedInformation || []).map(describe),\n    });\n    const diagnostics = ts.sortAndDeduplicateDiagnostics(ts.getPreEmitDiagnostics(program)).map(describe);\n    if (!diagnostics.length) program.emit();\n    return {diagnostics, declarations, javascript};\n}\nfunction source(form, verdict) {\n    return '// UTF-16 control: 😀\\n' + form.prefix + '\\n' + form[verdict] + '\\n';\n}\nfunction execute(javascript, invoke) {\n    const run = spawnSync(process.execPath, ['--input-type=module'], {\n        input: javascript + '\\n' + invoke, encoding: 'utf8',\n    });\n    if (run.error) throw run.error;\n    return {exit: run.status, stdout: run.stdout.replaceAll('\\r\\n', '\\n'), stderr: run.stderr.replaceAll('\\r\\n', '\\n')};\n}\nif (process.argv.includes('--outputs')) {\n    const reference = JSON.parse(fs.readFileSync(path.join(directory, 'reference.json'), 'utf8'));\n    const accepted = reference.cases.filter(row => row.accepts);\n    const outputs = JSON.parse(fs.readFileSync(0, 'utf8'));\n    const resolve = require(path.join(support, 'resolve_package.cjs'));\n    const acorn = require(resolve(process.env.BLUEICE_ACORN_ORACLE, 'acorn', 'dist/acorn.js'));\n    if (acorn.version !== '8.15.0' || outputs.length !== accepted.length) throw Error('Foreign/incomplete outputs');\n    for (let index = 0; index < outputs.length; index++) {\n        const actual = outputs[index], expected = accepted[index];\n        if (actual.id !== expected.id || JSON.stringify(actual.declarations) !== JSON.stringify(expected.declarations)) {\n            throw Error(expected.id + ': non-exact declaration graph');\n        }\n        for (const js of Object.values(actual.javascript)) acorn.parse(js, {ecmaVersion: 2022, sourceType: 'module'});\n        for (const consumer of Object.values(expected.consumers)) {\n            const checked = compile({...actual.declarations, 'consumer.ts': consumer.source}, 'consumer.ts', {...expected.options, noEmit: true});\n            if (JSON.stringify(checked.diagnostics) !== JSON.stringify(consumer.diagnostics)) throw Error(expected.id + ': consumer diagnostics changed');\n        }\n        const equality = \"type Equal<A,B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false; type Assert<T extends true> = T; type Forward = Assert<Equal<typeof import('./blue.js'), typeof import('./native.js')>>; type Reverse = Assert<Equal<typeof import('./native.js'), typeof import('./blue.js')>>;\";\n        const files = {...actual.declarations, 'blue.d.ts': actual.declarations['entry.d.ts'], 'native.d.ts': expected.declarations['entry.d.ts'], 'consumer.ts': equality};\n        if (compile(files, 'consumer.ts', {...expected.options, noEmit: true}).diagnostics.length) throw Error(expected.id + ': bidirectional declaration mismatch');\n        if (expected.invoke && JSON.stringify(execute(actual.javascript['entry.js'], expected.invoke)) !== JSON.stringify(expected.runtime)) throw Error(expected.id + ': runtime mismatch');\n    }\n    console.log('Verified ' + outputs.length + ' exact declaration graphs, consumers and syntax outputs');\n    process.exit(0);\n}\nconst cases = [];\nfor (const form of input.forms) for (const verdict of ['accept', 'reject']) {\n    const options = {...input.options, ...form.options};\n    const files = {...form.files, 'entry.ts': source(form, verdict)};\n    const observed = compile(files, 'entry.ts', options);\n    const accepts = observed.diagnostics.length === 0;\n    if (accepts !== (verdict === 'accept')) throw Error(form.id + '-' + verdict + ': unexpected native verdict ' + JSON.stringify(observed.diagnostics));\n    const row = {id: form.id + '-' + verdict, area: form.area, files, options, accepts, diagnostics: observed.diagnostics};\n    if (accepts) {\n        row.declarations = observed.declarations;\n        row.consumers = {};\n        for (const kind of ['accept', 'reject']) {\n            const text = '// UTF-16 consumer: 😀\\n' + form['consumer_' + kind] + '\\n';\n            const {diagnostics} = compile({...observed.declarations, 'consumer.ts': text}, 'consumer.ts', {...options, noEmit: true});\n            if ((diagnostics.length === 0) !== (kind === 'accept')) throw Error(row.id + ': unexpected consumer ' + kind + ': ' + JSON.stringify(diagnostics));\n            row.consumers[kind] = {source: text, diagnostics};\n        }\n        if (form.invoke) {\n            row.invoke = form.invoke;\n            row.runtime = execute(observed.javascript['entry.js'], form.invoke);\n            if (row.runtime.exit !== 0) throw Error(row.id + ': native runtime failed ' + JSON.stringify(row.runtime));\n        }\n    }\n    cases.push(row);\n}\nfor (const control of input.budget_controls) {\n    if (compile({'entry.ts': control.source}).diagnostics.length) throw Error(control.id + ': native budget control rejected');\n}\nfor (const control of input.owner_controls) {\n    const files = {...cases[0].declarations, 'consumer.ts': control.source};\n    if (compile(files, 'consumer.ts', {...input.options, noEmit: true}).diagnostics.length) throw Error(control.id + ': native policy source rejected');\n}\nconst text = JSON.stringify({schema: 1, typescript: ts.version, cases, budget_controls: input.budget_controls, owner_controls: input.owner_controls}, null, 2) + '\\n';\nconst file = path.join(directory, 'reference.json');\nif (process.env.BLUEICE_WRITE_GT8_RETURN_CONTEXT === '1') fs.writeFileSync(file, text);\nelse if (fs.readFileSync(file, 'utf8').replaceAll('\\r\\n', '\\n') !== text) throw Error('G-T8 native observations changed');\nconsole.log('Verified ' + cases.length + ' native G-T8 observations, ' + input.budget_controls.length + ' budget controls and ' + input.owner_controls.length + ' declaration owner control');\n"
     }
   ],
   "preflight": {
@@ -32,5 +32,417 @@
     "windowsRawIndependentProofSha256": "f026bde9ccff457c4b1ba5f48e957525996f396543192e069b0c55a7834bfb05"
   },
   "recordedAt": "2026-11-19T10:05:17.211592+00:00",
-  "wholePackageComplete": false
+  "wholePackageComplete": false,
+  "windowsPortabilityChanges": [
+    {
+      "tool": "gc3_blue_observer.cjs",
+      "beforeSha256": "de0b92cc1f3988da8e6cbaaeff0eb3b9615602b9b58d9ee7878d62d785b1761f",
+      "afterSha256": "275685c8e1731789b298304ae27d1071fa031cf4be3c6dc6bbb7079db11967ce"
+    },
+    {
+      "tool": "gc3_native_observer.cjs",
+      "beforeSha256": "8af35d9f1f1c346cce2024d897f45e7c5519cb211e3abd774800c8dc977d8e80",
+      "afterSha256": "cdec8ac0cf1439e6f6020441ab2ef8e87d346bf9852035b73c6cd94829cf19b6"
+    },
+    {
+      "tool": "gc3_policy.test.cjs",
+      "beforeSha256": "ac6ae96d3c894ccb07f81f8304483671582057e3f6e8eae659125f7797816473",
+      "afterSha256": "3329825afb89bec94f44d17f62a481c105c691b78e37a78af943fa7157123727"
+    },
+    {
+      "tool": "gc3_protocol.cjs",
+      "beforeSha256": "a495edbe02d6ae5a918540ce3aa534fdc60d14d222d0b292df1e7d5c90922cac",
+      "afterSha256": "e60b9bd165c7a973f575289e0341263607eb8b14c2970097d078c3cf4bd414be"
+    },
+    {
+      "tool": "ge2_observations.cjs",
+      "beforeSha256": "636cdd1f55831402f73a7230e40b8977a37cf0285fdd84c7e96701b58f4fc55a",
+      "afterSha256": "ff93ef0b87547dc3b5753c8c9c7bce09be75de04df37051bda2af175c9b73462"
+    },
+    {
+      "tool": "ge2_observations.test.cjs",
+      "beforeSha256": "d17026917d2d6b3afe80bb626657c4ec7d57d36722aa3d0651cb9c95563a927a",
+      "afterSha256": "60e2d3217a3669f6f898c37479e297e7a231d2d9ed2cd214f161afe261c7e706"
+    },
+    {
+      "tool": "ge5_async_arrow_observe.cjs",
+      "beforeSha256": "36fb980e59d4b1c5c04092213cee31fb45138f359e66b51655a2231e56c78423",
+      "afterSha256": "a17badf750695598dd4fa054b00d41c874602edc0dd17cd6787899112bb8ff64"
+    },
+    {
+      "tool": "ge5_callable_observe.cjs",
+      "beforeSha256": "40d7335d11c14f87d343c09ca02c860e03bf3a2445c7144271660520729956db",
+      "afterSha256": "96d9cf9e04f3ae16c5369ffdf24b870a2693e90b7712bf65ef49826e0d7615d1"
+    },
+    {
+      "tool": "ge5_class_cases.cjs",
+      "beforeSha256": "cbc2f95475f8a8ea87f9721228ba74d32f78ff142f02e0e6408e0af8cafbb4f2",
+      "afterSha256": "9ba38b24d537703137590681a8c67323ce96627837cc9dbea8e765459c50b36d"
+    },
+    {
+      "tool": "ge5_decorator_literal_observe.cjs",
+      "beforeSha256": "6f7f27940bffc666446c8f327f429b8acec7459e6ac65e00be544e4a2b442751",
+      "afterSha256": "7d44432c3ac5148454ef78d06f5f4ffe74b9f03df38f2587bc4186662c210e17"
+    },
+    {
+      "tool": "ge5_double_accessor_observe.cjs",
+      "beforeSha256": "b41b2fab6ccff5f4a94849ce96fb74e121e94d9ff6451d2971e11fc51a03b96b",
+      "afterSha256": "bb3cd663450e9ae7123e1c28916b6b834b0b4d26f8227d6bc9b0939f1def0079"
+    },
+    {
+      "tool": "ge5_inputs.cjs",
+      "beforeSha256": "960da68557b705817da452a893e3375b532cbd46df13d4da986cc9b849399f97",
+      "afterSha256": "2636113ad86e5f9e184d332e5434a92a58427ed294b79428a31e8998cd83a82d"
+    },
+    {
+      "tool": "ge5_safe_home_observe.cjs",
+      "beforeSha256": "0f4133f09e3fba4e5d083b0f1754e01a605c0f7e2391d7a0558733a73b56f5be",
+      "afterSha256": "6043175463408aafc3cb955bc181ddf97ba68f39b6b29e9ed0cb4ab0d4405392"
+    },
+    {
+      "tool": "gm2_native.cjs",
+      "beforeSha256": "c921dcf480432f85fefb27127b0dbc64b262280835d450defb55733f0b53f8ca",
+      "afterSha256": "5d0f6cfe5c3dd58dcc6776ad02f53dcfa53e04242568f8c033bb2e50a69837ad"
+    },
+    {
+      "tool": "gm2_observations.cjs",
+      "beforeSha256": "83e1a7796331db66d0b3792714bfdb727cc21b21602a7bf202dcae6d03a31346",
+      "afterSha256": "56ac6bc27f1bd50253d62dc126f73c32e954b706d6ed97547574239e755e30d9"
+    },
+    {
+      "tool": "gm2_state_paths.test.cjs",
+      "beforeSha256": "967dd310d4cbc5b54661b5fb847669cde5c897e24df521b914fc2535df5f828d",
+      "afterSha256": "a018c257e584eb5abe4e7f19db1a3816ea8712e2d5f2d6fbfd65c7f79b455bee"
+    },
+    {
+      "tool": "measure_compatibility_cases.cjs",
+      "beforeSha256": "98019dbf2d0b66dac2801f41c519028a28deecc41f3ff6beaaddbc06ef9ad916",
+      "afterSha256": "cbf4018657750cee70487864d749d632b0eb432d198131fb803f0f6073b8ce6b"
+    },
+    {
+      "tool": "record_callable_utilities.cjs",
+      "beforeSha256": "bd3f8731942847f2637edc1bd688c1f925b4b409b1e51887743a77eb621816a7",
+      "afterSha256": "8b34ab329d7321bf8fc5fef2734be0f90ba81d7bde6c4a94d5e5b3c8f670e795"
+    },
+    {
+      "tool": "record_gc1_sources.cjs",
+      "beforeSha256": "611cab2ebf86574187b04804c2e7fef5adf25056f238c10e94abd6ae24faf162",
+      "afterSha256": "3a259c051c693a95bd67dd74519da1302710f35900f6ec64a43928d5b6142172"
+    },
+    {
+      "tool": "record_gd1_declarations.cjs",
+      "beforeSha256": "98ff1eb00aaed2b12fb2d42a361cff33a165b393bff17b9d9587c4c45d6ae248",
+      "afterSha256": "9b1d3c77f8984643c51cb7525cf4d8b0cbfd580e234c5357884d6c9f6236216f"
+    },
+    {
+      "tool": "record_gd2_declaration_maps.cjs",
+      "beforeSha256": "99daaf22ccd1803e2ea475331fed664dbc30217a2dc679097beeeac3e99b609e",
+      "afterSha256": "7560f3dfb9fb2cdadd2aa1ad49f37404f0b4700b09c45b9d9104055a9e6795a3"
+    },
+    {
+      "tool": "record_gm1_resolver_compositions.cjs",
+      "beforeSha256": "c54fb5f3fd34526ceedfd44caa5727c0ebd58f1d31530b4c772311ede21a89e8",
+      "afterSha256": "14233756de45fa81e1c8cabb7817dc9e63436694549333c2793f3be681ee717c"
+    },
+    {
+      "tool": "record_gm2_build_interop.cjs",
+      "beforeSha256": "90386de259dc4b7d38d2248a2df6e37cbc943da78cbd326b56e91a946feea40f",
+      "afterSha256": "313fe59f1ff923d3f88eed3fc037b1bad44eb69aed1ffbf78d79acb6d1586b40"
+    },
+    {
+      "tool": "record_gt1_declaration_order.cjs",
+      "beforeSha256": "be021be434df9bb45b2dba75a910570bf733a6ffa7df27271155bfc77f67d469",
+      "afterSha256": "54b0cd500c644b37933f9221729a59361425413c5be15c8598dacfbc7a1b57a4"
+    },
+    {
+      "tool": "record_gt1_flow.cjs",
+      "beforeSha256": "3efd4e7ffbf847f2fa2c632b0ff9476d30b8ab7ef1de2b7e28434ce544152fd3",
+      "afterSha256": "eb86062862620cf8a16de281a67faeadba1744521b27b044a78a4ace14cfd7f9"
+    },
+    {
+      "tool": "record_gt6_structural.cjs",
+      "beforeSha256": "cd7edcb33c52686f8bf3c58b19de0951f7a8f59bc3501b8db01cd31b3024790a",
+      "afterSha256": "9fe34866d0c76c28a0f7bc145a6b1c73740187e215b88eab934819bd0151a5b5"
+    },
+    {
+      "tool": "record_noinfer.cjs",
+      "beforeSha256": "e9365828ca639b14ca20cbf9c0ef32fd50a2ee323763e81d9d86d2a282a6b508",
+      "afterSha256": "531e2c9d4a682b3e5563e42ea8bf09b482cc7cb2cf3015d2266a905d4bafc049"
+    },
+    {
+      "tool": "record_nonnullable_awaited.cjs",
+      "beforeSha256": "bf44f02d23116a85864807d4353a9224c6fbff223f8af8eab2419c59ed53f72d",
+      "afterSha256": "08b866d78477156c3d218afd6fe02dd200f7b5a0e6dc2a39a2246feb76aeea8f"
+    },
+    {
+      "tool": "record_receiver_utilities.cjs",
+      "beforeSha256": "3acce8fdaca2eb1b92f4e3469aaec7809ccb5a496f38c67d9ae7588ab0c425da",
+      "afterSha256": "7d18f87e6c4fa37b109d5858e00cdf0c3f190b610c7b584b6bdaa8fb53798946"
+    },
+    {
+      "tool": "record_string_intrinsics.cjs",
+      "beforeSha256": "5c705e6c5d95fcaec9b5eddb252adf2121ff3ef095e15641449688333edad8aa",
+      "afterSha256": "ed88ecccfe4a9b5c974e1ec07672120313f93cb15accf2d6849f591759897cba"
+    },
+    {
+      "tool": "select_oracle_commands.cjs",
+      "beforeSha256": "1e7a573d708473ebcd93c065487993908fd5e496e0446b1a3ffeb328d5733a66",
+      "afterSha256": "66ae7915a80d92bb5b94578f61dbf39ce92b92d75fc189a2e191796c4759c4d7"
+    },
+    {
+      "tool": "select_oracle_commands.test.cjs",
+      "beforeSha256": "4f7db66abfebb9f712fb536f6fb6f1c19345cf38bd0853cc619c17ac0575c50d",
+      "afterSha256": "77f20f3039efbe463bbd2c32dc5ada8b8116c2a0b45fb2f598b36e3646120e68"
+    },
+    {
+      "tool": "string_intrinsics/consumers.cjs",
+      "beforeSha256": "794569b5f24d6bba588e08554aa868dab1e1d6f57175fe437e79dca933d60a4d",
+      "afterSha256": "7bba2ba434d77344811635166eb92f2eee018235f8982bd9806edf6a5633ca02"
+    },
+    {
+      "tool": "verify_callable_utilities.cjs",
+      "beforeSha256": "1f637e6773386f924fb2b0a6d4b19e90c1601682a8a32f6695b1ff38d317946a",
+      "afterSha256": "0fdcb94e804d8601efb92957d8b8be54fd02beb743b26c698a4e4190ffcfd5ee"
+    },
+    {
+      "tool": "verify_ge5_async_class_method_boundaries.cjs",
+      "beforeSha256": "a36d7754a18e515c841cb3b0c57d756182d935558412277243b287cbcf9fc536",
+      "afterSha256": "22f43c5826fc3d36036a0ef08cd295df4f51457cb0b6e0ae23a4d0a8d39d5c1f"
+    },
+    {
+      "tool": "verify_ge5_async_class_method_es5_signature.cjs",
+      "beforeSha256": "4cabbd8cd2ec4f695ff42d7fb0314e0da4444a79f54b7a699bc69b684dd327e9",
+      "afterSha256": "8e76f50d810fb29da8f5fc6df3e4e3087505e2a4451f17467b29867d476d3d49"
+    },
+    {
+      "tool": "verify_ge5_async_generator_g2_capture.cjs",
+      "beforeSha256": "468a5fd62e5d5e212eee7d4bb01aabb17d42b6d2cf0b6c6098c4da4ebb6ded89",
+      "afterSha256": "885922098b2cd3a24b2507d48ca704d3620bbf748d09a6b5ded9be6a56211a61"
+    },
+    {
+      "tool": "verify_ge5_async_roles.cjs",
+      "beforeSha256": "8fee5a036f6ab83b69d0932e48825c30669e99977e5a2f202d4ec89e86dc9e05",
+      "afterSha256": "9b38045c349eb755eb05a8da6e9e52911a13fa534b3f0f3738dff8bbacbc2008"
+    },
+    {
+      "tool": "verify_ge5_async_super_boundaries.cjs",
+      "beforeSha256": "12109e20a3d082bc42f94785b6f0ec98140b56aedeea23b7755473cb438a23ab",
+      "afterSha256": "a2cd7824ced66b04ee44e90d55ccb11e41b5b6558e78d9f45ccff4a6f2a22683"
+    },
+    {
+      "tool": "verify_ge5_auto_accessor_roles.cjs",
+      "beforeSha256": "1c7f013e946eb7443ae22e2b9c9ea84362d61344ce3dd76102975d9f01380bc6",
+      "afterSha256": "a86b320223e2a0fb1656e34bf13534e28ad2820f58b4ed5891739cb1c48b4b53"
+    },
+    {
+      "tool": "verify_ge5_binding_roles.cjs",
+      "beforeSha256": "82e6e4f0f0fcb043f8303659dc8097ac619de6705907dd832c29536025e4c4e2",
+      "afterSha256": "7ca7f89aaa2cca81ceaafdd724ac97346a3fcf5e1a880f9bcdbde778dec3a53e"
+    },
+    {
+      "tool": "verify_ge5_class_expressions.cjs",
+      "beforeSha256": "66ec3604f0c9b67372dc2c8ff3af5a88502468b32d58a04c09db7900861d886d",
+      "afterSha256": "427ea4854adca9f875c8a99c77c5d583b11c5f3fe450e96eccde7e744e089279"
+    },
+    {
+      "tool": "verify_ge5_class_roles.cjs",
+      "beforeSha256": "84289a90fc56002fdbf797c63ddca478c445bf882372548f7246a356f38f4e03",
+      "afterSha256": "d6fb92199ad4a243e4a43cc8d7a01047eb34f3474aad035800028ca51ce6abc6"
+    },
+    {
+      "tool": "verify_ge5_class_value_publication.cjs",
+      "beforeSha256": "0b63e0a732255f58e4a439f7d89c2cea1629a6b908e710a9230738caeba57f95",
+      "afterSha256": "09c4d937233a202846431f8c558dfe9689ff96d794f61218af3ddecc2b8cf33e"
+    },
+    {
+      "tool": "verify_ge5_continuation_roles.cjs",
+      "beforeSha256": "2c668a6316244fa850018e7964f2c2a4f754596cb53c2ebbce87ba2475dd967b",
+      "afterSha256": "a0cffd98cd2aa0dd4c5605a1eaae640eefb6534b9740362e304a507477631e0d"
+    },
+    {
+      "tool": "verify_ge5_decorator_class_phase.cjs",
+      "beforeSha256": "a4321631e29c5c6f631f95a0dc0feb66854329d71cbd6dfacbce72c4ba893b3a",
+      "afterSha256": "37797d1473cc255bdbc6b1794cb782be2d4e2fa212b10cd14e6b84e2289a7f53"
+    },
+    {
+      "tool": "verify_ge5_decorator_legacy_roles.cjs",
+      "beforeSha256": "dfddbeb9b9d184206c7d3a32cdec354f2394711a84bd4be421ea29d9f7327769",
+      "afterSha256": "d8b6dae2596b9dad95cc6fe450a539c63ec3f42a3731966f57fa30d7c84c6a8a"
+    },
+    {
+      "tool": "verify_ge5_decorator_literal_roles.cjs",
+      "beforeSha256": "9390b130b11aa84ca0edfce6b48521542347efb4c1b7c04fbc3bda1772a4ac08",
+      "afterSha256": "fc3ebaf07b75ec5acee581f19155917cad52913ff046d64a34de1b3b9fb603a6"
+    },
+    {
+      "tool": "verify_ge5_decorator_member_roles.cjs",
+      "beforeSha256": "d3721aa5205dc2dfa4dea2094703d091294b0da9dd7a5a2e87c34624157b775b",
+      "afterSha256": "935d42c71db39c9b38eb2f0fa78a6b11057a691436eaa957d2d2bc4829edc3f7"
+    },
+    {
+      "tool": "verify_ge5_decorator_preserved_roles.cjs",
+      "beforeSha256": "8d34b89b82bd7706b0920fb37e835f7f372968d0e1977ebe984c35e6fe139015",
+      "afterSha256": "ce1d41e312d923bd360a9c618ca309efb0e2ed5ff96495f9e0ce6afcb91d5cd0"
+    },
+    {
+      "tool": "verify_ge5_decorator_publication.cjs",
+      "beforeSha256": "a4448beb81b2efc541480ec73e96e93c6a6c4057acc7accbdde34ac2a1dc090e",
+      "afterSha256": "abfbd88a20c646e4b76773902a91673b9699f77a39efafc38b66e1c2ce595d17"
+    },
+    {
+      "tool": "verify_ge5_decorator_replacement_roles.cjs",
+      "beforeSha256": "e0226d6c4a1c8cf30758419d79887a5a90167063258b007a7dd72d944a934766",
+      "afterSha256": "1bd6566d8699277e2e1265c22e411df21d192e2cfbf7e6f131d2dae399c40068"
+    },
+    {
+      "tool": "verify_ge5_generator_switch_capture.cjs",
+      "beforeSha256": "8b8d547b851bc3f90e5c74ab9e2cd8950f6dbfd39f527e68bae229ba4fcb0537",
+      "afterSha256": "b98da4fc56bc23fc6bc16b909589f212138183c8d4b9125e92f1a1a9c82a8ffe"
+    },
+    {
+      "tool": "verify_ge5_iteration_generator_components.cjs",
+      "beforeSha256": "31d972fc18ccdc53da501576f1e32d5d855945ce145ad35d0fcd808fa55dbaf3",
+      "afterSha256": "1a0798176158c9fbdaa47119235c057bbb6b5e819f4dc09808c3ecdcbcba2dcd"
+    },
+    {
+      "tool": "verify_ge5_iteration_roles.cjs",
+      "beforeSha256": "c77e07b2ef3c3cc6a59fdfee01806437732b0ed07a62072ee93636c20336fc6c",
+      "afterSha256": "38fd05bc257a8e71179b882959d09a5e447a87a4b0aa5d3a76800fa35f184f42"
+    },
+    {
+      "tool": "verify_ge5_linear_roles.cjs",
+      "beforeSha256": "3d1c4452d478711bf915499b83e7281c22e3553a3dc654c3523c14032cf70557",
+      "afterSha256": "239cb1b603cc3e825ca04e7ad80255c76c80f7ecf4111a5ce411027ec340f5b5"
+    },
+    {
+      "tool": "verify_ge5_local_string_exports.cjs",
+      "beforeSha256": "47ea1d97e389afd9d63589d75201ae208b7e120ecfa52235c20646b9a1b1d9d3",
+      "afterSha256": "99d17db6213288c357aa089f40b018faf9231da727494f26564736e023c6d43c"
+    },
+    {
+      "tool": "verify_ge5_metadata_callable.cjs",
+      "beforeSha256": "642d82728faedf48f3b6b38ab33f4a211e53903057312bd897ccdc91dbfda50f",
+      "afterSha256": "a5eb61f3b250661c367df11717bed09fe6def9c8dd4b85977b57d9d36ae26075"
+    },
+    {
+      "tool": "verify_ge5_metadata_class_alias.cjs",
+      "beforeSha256": "238ac15d0b39a5cc3ad6554d24a0eb176a3a84b1cbc2b26103cf8057c45b45dc",
+      "afterSha256": "1aa75c1503df6b921b5c946a6652b3636c85186a9c401d9c1f8a9583ccda9bd1"
+    },
+    {
+      "tool": "verify_ge5_metadata_class_controls.cjs",
+      "beforeSha256": "422e0b6c928299ddf8199919d8a152c6d00b6e9273c3f7b779b83a65befe8457",
+      "afterSha256": "279da8501163a34a9c5915411a4f3bc88d35d5b4e2524859f69e9be2be9ecd01"
+    },
+    {
+      "tool": "verify_ge5_metadata_classes.cjs",
+      "beforeSha256": "e391b25d6fd2b090ace44334c0527619963ce3b415e395da67b53dba2e4dcdd9",
+      "afterSha256": "7304163a8470fd9d3eb6708fcb783b2f9159ce0030e551d15110b77158d344e9"
+    },
+    {
+      "tool": "verify_ge5_metadata_import_type.cjs",
+      "beforeSha256": "c85c6b276d9142716e00229c6b2f1577aa27a13c175a6a4e55b7ec75f281c7fd",
+      "afterSha256": "248d968a8e0147e9f5e465940f7d34713df085c6c1ca137d2e9334de38c8f84d"
+    },
+    {
+      "tool": "verify_ge5_metadata_inline_type.cjs",
+      "beforeSha256": "0198df469c0dd4e322e42ed8a9516b8b19355cdbd1157e3f1c8e13802d8be6d7",
+      "afterSha256": "cde3e36bbf5465b7185acf90a83f50afaa2a8f3b66b3cb0405816ba7060ff710"
+    },
+    {
+      "tool": "verify_ge5_metadata_interface.cjs",
+      "beforeSha256": "b4e456a0daa4395987b4a6729e7c14f5fad1ff8832a57b2a44a7e9214e134a2a",
+      "afterSha256": "882bf09b14f43d411088b6213fe28e032f505b09824749bcaef0c1105dccb7f8"
+    },
+    {
+      "tool": "verify_ge5_metadata_local_alias.cjs",
+      "beforeSha256": "2192d46d29af9bd54ee987b1b99f1d0d2315f873c2d0deff9c8f16c039a59a8c",
+      "afterSha256": "c65114e89c8bd95b036ee76d61b52c1dd04081e3910be4bcd0f662984ba60c15"
+    },
+    {
+      "tool": "verify_ge5_metadata_namespace_reexport.cjs",
+      "beforeSha256": "68026e26be6c82ace92a7954b4db4fd38c35615e7541904bb3d25f5a2ca4d5d9",
+      "afterSha256": "f520860be6492d7dec629ef21a7d5f143695a0afefd386715a778996b648cb23"
+    },
+    {
+      "tool": "verify_ge5_metadata_nullable.cjs",
+      "beforeSha256": "540a4d7e80a14a8e742479318853c2392787b411559dd4a895408b86b5da9c26",
+      "afterSha256": "13aadc90f3d1aecedbee869ebafef15a8cf13131e9a54701f4b8ab7172bb85f7"
+    },
+    {
+      "tool": "verify_ge5_metadata_numeric_enum.cjs",
+      "beforeSha256": "163cddb6289ec416e9a599d18cd98beec7952451d4628d3f99181e91e718bde8",
+      "afterSha256": "33a1a47dc6b79c93682c15f29a98114e7eb4fad0488477e3243ce0ef1418cd87"
+    },
+    {
+      "tool": "verify_ge5_metadata_primitive.cjs",
+      "beforeSha256": "de7cae4f39e867fd64a9efdad810a159d8dc25893131950d78496c1d9913db0c",
+      "afterSha256": "d5b9e2f501c1b4ab213c029f972f20ff0ae36b240693e5cd8895325eae3f6339"
+    },
+    {
+      "tool": "verify_ge5_metadata_reexport.cjs",
+      "beforeSha256": "4a3a0e3c9d139587fbbd17fc52c67a24d6a20e10bcb2e8201769fd5108db8e23",
+      "afterSha256": "8b147ba4531100d457830272de9c453566b6649152ed382c0385a5e775566977"
+    },
+    {
+      "tool": "verify_ge5_metadata_string_enum.cjs",
+      "beforeSha256": "3b8df382637a5a33dcc798ffe62e8267149d10fbdf70630acdf645e544ee4c22",
+      "afterSha256": "50e3605b2ec389f214543c47db53b5246519f341de2d96b5df8bd3c32b1f4044"
+    },
+    {
+      "tool": "verify_ge5_module_roles.cjs",
+      "beforeSha256": "ba01e0e6ff27f0f5be8abd66bd6950871b1ff8868ed1fc5a8fe151aa3f24f75a",
+      "afterSha256": "7e7703df6e2cb8c742838a9a5c2f8dd62a2457e921b7caffe831d63d087ca1a9"
+    },
+    {
+      "tool": "verify_ge5_object_roles.cjs",
+      "beforeSha256": "91cfbd7dbd761d6fe886e466aa4db357930d7976d1b85627ed9c33772da7477e",
+      "afterSha256": "dc6f5d227c5603348154fa7de1d9f57f5630205b8dbdea5278af03b48124d409"
+    },
+    {
+      "tool": "verify_ge5_private_accessor_public.cjs",
+      "beforeSha256": "e0e263eaf2f26295e3d6338dc150b2439084034f20c00d7dd314dc661cf3eeae",
+      "afterSha256": "36cc5785a4c9b715f1c84d8aa53225b4773a704d2eab76d0d547f49c1ce98b3d"
+    },
+    {
+      "tool": "verify_ge5_replacement_nomap.cjs",
+      "beforeSha256": "aeba34a7efe79d50a42c3202df0ddea61172688531c58442eb12b0d75b6bdc97",
+      "afterSha256": "46258eeec8cec46b0b68a37dfec2955f427382c9d6a7188ecded914ce0ce3e7f"
+    },
+    {
+      "tool": "verify_ge5_spread_roles.cjs",
+      "beforeSha256": "c70b78030d93c3afd51e5deee52292ee97a293359a89e04d0c5946ddab474217",
+      "afterSha256": "a4780e2da1eb6519f4ac404f4821809607d5b9d1ed8ee30b228f52dd6fa36d98"
+    },
+    {
+      "tool": "verify_ge5_standard_decorator_public.cjs",
+      "beforeSha256": "e176894826524f692afec637d62cb9ffb5a8e1ac58639c0af4b77d5c424cb901",
+      "afterSha256": "acc3b43f7c25469ee82d37a06b369c25d145a07df2272f4a518e6c7075122d0e"
+    },
+    {
+      "tool": "verify_ge5_static_super_roles.cjs",
+      "beforeSha256": "bf1d15d669266289188f969f0023ba7c55597c8bb549615d9eda579078a2bdae",
+      "afterSha256": "1c124d82c7ab69fb516ae13b8560e1777f7ab7507889cee9fcda44f545250451"
+    },
+    {
+      "tool": "verify_ge5_tagged_roles.cjs",
+      "beforeSha256": "1ce3b68cd2ac4193b1be8803119440f2a369e124a2cac2c7c208a1aca2ccb72c",
+      "afterSha256": "c91ba3ec1bd9785f2ee5e129d306e2e74e5e0b9b86a706f8cd9d4dcfac96d2cc"
+    },
+    {
+      "tool": "verify_noinfer.cjs",
+      "beforeSha256": "9fe95d9bea5835222d322217935000171da53686740f7f47cc4b880e51d06f0c",
+      "afterSha256": "ed3a04ffbe5361bde7852dd716944f0464480fd649d06b1e1a15436d6e89f342"
+    },
+    {
+      "tool": "verify_nonnullable_awaited.cjs",
+      "beforeSha256": "31cf2c7b7db6f2adeb93b5d8710ef700137b682b810423b8de1fe335b265c7e5",
+      "afterSha256": "fe74e484b634cdb0864f6dbec066f64ddf18faeef43fbe34e8cd484dcef4bbf6"
+    },
+    {
+      "tool": "verify_receiver_utilities.cjs",
+      "beforeSha256": "41aef1b5a9d397df88b9c71cee6c60ff98b0cec4c9cf117de6ca4972295b5b0d",
+      "afterSha256": "36077308539031a857b21ca8ae2d67878b3961bc0d7c48dbda81855349c24fc3"
+    }
+  ]
 }

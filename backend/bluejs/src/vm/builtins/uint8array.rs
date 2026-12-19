@@ -258,7 +258,7 @@ impl Vm {
                     Some(prototype),
                 )
             })?;
-            self.uint8_array_write_bytes(target, &bytes);
+            self.heap.array_buffer_write(buffer, 0, &bytes)?;
             Ok(Value::Object(target))
         })();
         self.stack.truncate(base);
