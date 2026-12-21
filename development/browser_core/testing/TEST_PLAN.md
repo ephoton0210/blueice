@@ -180,12 +180,12 @@ CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0 \
 
 `.github/workflows/ci.yml` runs on every push and pull request to `main`:
 
-- **`build-test`**: `cargo build --workspace --all-targets`, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`.
+- **`build-test`**: builds all workspace targets and runs workspace Clippy. A pull request that changes only regular Rust source or test files under known Cargo packages runs tests for those packages and their transitive consumers. The plan also includes consumers that launch a sibling executable or read another package’s test sources. Intel jobs apply the same package plan to their existing shards and doctests. Shared settings, manifests, deletions and changes with uncertain ownership use the full workspace suite. Pushes to `main` and manual dispatches run the full suite for code changes. The workflow prints the package plan, and workspace coverage, TypeScript oracles and Chromium differential testing retain their existing scope.
 - **`coverage`**: the `cargo-llvm-cov` command above, with its summary written to the job's step summary so the numbers are visible directly on the run page, not buried in a log.
 - **`bluejs-differential`** (not added yet — part of Phase 13): will need Node.js in the CI environment (`actions/setup-node`) to run the differential corpus against `bluejs`, with correctness gating the build and performance numbers published to the job summary the same way coverage is.
 - **`chromium-differential`**: installs the locked Node dependencies and Chrome for Testing, builds all BlueIce targets, runs the helper tests and full capture/compare/trend pipeline, writes its screenshot/DOM trend to the job summary, and uploads the report/diff artifacts. Similarity does not gate the build, per "not exact parity" in "Chromium differential testing" above.
 
-This is the interface: GitHub's own Checks UI shows pass/fail per commit and per PR with no extra dashboard to build or maintain; the coverage job's summary shows real numbers on every run; the README badge links straight to the latest run so current status is visible from the project's front page. A human can also just run the same two commands locally (`cargo test --workspace`, the `cargo llvm-cov` command above) to get the identical result CI would.
+This is the interface: GitHub's own Checks UI shows pass/fail per commit and per PR with no extra dashboard to build or maintain; the coverage job's summary shows real numbers on every run; the README badge links straight to the latest run so current status is visible from the project's front page. Run `cargo test --workspace` and the `cargo llvm-cov` command above for full local validation. To reproduce the ordinary Rust tests for an affected PR, pass `-p <package>` for each package listed in its CI test plan.
 
 ## UI testing strategy
 

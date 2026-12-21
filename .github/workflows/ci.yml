@@ -30,10 +30,16 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
+      test_plan: ${{ steps.affected.outputs.test_plan }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/workflows/ci.yml
+            /.github/scripts/ci-test-selection.cjs
+            /.github/scripts/ci-test-selection.test.cjs
       - name: Classify the changed files
         id: diff
         env:
@@ -47,22 +53,51 @@ jobs:
             pull_request) base="$PR_BASE" ;;
             push) base="$PUSH_BEFORE" ;;
           esac
-          if [ -n "$base" ] && git cat-file -e "$base^{commit}" 2>/dev/null; then
-            files=$(git diff --name-only "$base" "$GITHUB_SHA")
-            if [ -n "$files" ]; then
-              docs_only=true
-              while IFS= read -r file; do
-                case "$file" in
-                  development/browser_core/testing/fixtures/*|development/browser_core/reference/*) docs_only=false ;;
-                  *.md) ;;
-                  *) docs_only=false ;;
-                esac
-              done <<< "$files"
-            fi
+          files=$(mktemp)
+          trap 'rm -f "$files"' EXIT
+          # Include both endpoints of renames and preserve pathname bytes.
+          if [ -n "$base" ] && git cat-file -e "$base^{commit}" 2>/dev/null &&
+            git diff --no-renames --name-only -z "$base" "$GITHUB_SHA" -- > "$files" && [ -s "$files" ]; then
+            docs_only=true
+            while IFS= read -r -d '' file; do
+              case "$file" in
+                backend/*/tests/*|backend/bluejs/test262/*) docs_only=false ;;
+                backend/bluets/src/*|backend/bluets-bluejs/src/*) docs_only=false ;;
+                development/browser_core/testing/fixtures/*|development/browser_core/reference/*) docs_only=false ;;
+                development/browser_core/phase-18-bluets/COMPATIBILITY_INVENTORY.md) docs_only=false ;;
+                *.md) ;;
+                *) docs_only=false ;;
+              esac
+            done < "$files"
           fi
-          echo "Changed files:"; git diff --name-only "${base:-HEAD}" "$GITHUB_SHA" 2>/dev/null || true
+          echo "Changed files:"
+          git diff --no-renames --name-only "${base:-HEAD}" "$GITHUB_SHA" -- 2>/dev/null || true
           echo "docs_only=$docs_only"
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v4
+        if: steps.diff.outputs.docs_only != 'true'
+        with:
+          node-version: 24
+      - name: Verify test selection
+        if: steps.diff.outputs.docs_only != 'true'
+        run: node --test .github/scripts/ci-test-selection.test.cjs
+      - uses: dtolnay/rust-toolchain@stable
+        if: github.event_name == 'pull_request' && steps.diff.outputs.docs_only != 'true'
+      - name: Select affected workspace packages
+        id: affected
+        if: github.event_name == 'pull_request' && steps.diff.outputs.docs_only != 'true'
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if ! git sparse-checkout add '/Cargo.toml' '/Cargo.lock' '/.cargo/' \
+            '/backend/**/Cargo.toml' '/backend/**/src/lib.rs' '/backend/**/src/main.rs' \
+            '/backend/**/src/bin/' '/backend/**/tests/*.rs' '/backend/**/examples/*.rs' \
+            '/backend/**/benches/*.rs'; then
+            echo '::notice::Workspace metadata checkout unavailable; run the full test suite.'
+            echo 'test_plan=' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          node .github/scripts/ci-test-selection.cjs select
 
   build-test:
     name: Build, test, lint (${{ matrix.label }})
@@ -72,6 +107,8 @@ jobs:
     # Empty for a native runner; otherwise the job's steps run inside this
     # image on the (Ubuntu) runner host.
     container: ${{ matrix.container }}
+    env:
+      BLUEICE_CI_TEST_PLAN: ${{ needs.changes.outputs.test_plan }}
     strategy:
       fail-fast: false
       matrix:
@@ -251,10 +288,11 @@ jobs:
       # before the expensive Rust gate, using isolated temporary Git configs.
       - name: Verify inventory checkout boundaries
         run: node --test development/browser_core/phase-18-bluets/tools/ci_inventory_checkout.test.cjs
+      # Tests that launch sibling workspace binaries need a full build.
       - name: Build
         run: cargo build --workspace --all-targets
       - name: Test
-        run: cargo test --workspace -- --test-threads=2
+        run: node .github/scripts/ci-test-selection.cjs test -- --test-threads=2
       - name: Verify Windows symlink exclusion inventory
         if: runner.os == 'Windows'
         run: node --test development/browser_core/phase-18-bluets/tools/report_windows_symlink_tests.test.cjs
