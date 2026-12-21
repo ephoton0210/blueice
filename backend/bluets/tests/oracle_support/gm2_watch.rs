@@ -159,14 +159,18 @@ pub fn observations() -> Vec<Value> {
     for workflow in input["watch"].as_array().unwrap() {
         let temp = Temporary::new("watch");
         let root = &temp.0;
+        // Stage outside the watched tree on the same filesystem. The watcher
+        // sees complete revisions, including every edit in a burst.
+        let staging = Temporary::new("watch-staging");
+        let staging_file = staging.0.join("input");
         let mut inputs = workflow["files"].clone();
         write(root, &inputs);
         let mut process = Watch::spawn(root);
         for (index, step) in workflow["steps"].as_array().unwrap().iter().enumerate() {
             if index > 0 {
-                apply(root, &mut inputs, &step["changes"]);
+                apply_with_staging(root, &mut inputs, &step["changes"], Some(&staging_file));
                 for changes in step["burst"].as_array().into_iter().flatten() {
-                    apply(root, &mut inputs, changes);
+                    apply_with_staging(root, &mut inputs, changes, Some(&staging_file));
                 }
             }
             let lines = process.cycle(index);

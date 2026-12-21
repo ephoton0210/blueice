@@ -2,11 +2,11 @@
   "schema": 1,
   "typescript": "5.9.3",
   "suite_jobs": 4,
-  "source_revision": "backend-tree:a807c1da4cb6d4152a61c60120a5aa80a358bb44",
+  "source_revision": "backend-tree:db0772155faec5c7daa13748153e340cd262b152",
   "compilerSha256": "880800f08c5a668de1b8c5f721d34968bda5b30614d0249a6f986cdc9e420551",
   "compilerExecutable": "/private/tmp/blueice-compatibility-measurement.EOOjTy9G/target/debug/bluetsc",
-  "source_graph_sha256": "dc07ea8d74d9774e5921cc3f0929b2196e1e96641fcf6239ea9851d2d9f17d89",
-  "runner_base_revision": "cb458bb50d1f499d638577d94fe2513e29845a73",
+  "source_graph_sha256": "ac0bd4589f560b39c551de2ef612941573794602810617d3a26fee35348bdb08",
+  "runner_base_revision": "87b2439d3cb60178e0af86d2ee82514a34579100",
   "oracle_tools_sha256": {
     "account_inventory_rows.py": "cb1a3a447f1d6def856243c674bf5febae80f3c94f0dbeec3bca8f1c46eda2d0",
     "assertion_results/audit.cjs": "fc530b71ba85f7e2bf8e7f1377e1031969ebaf358eefed24c02f0dd84184b5e2",
@@ -637,7 +637,7 @@
     "virtual_compiler_host.cjs": "e4f91e27f5d452791270d7d113d20eb3719a507891f3c3e870e3e69c37d95089",
     "virtual_compiler_host.test.cjs": "883059e1ade066849624a56b78e7b6b56f6b9fa0b83b0f81e2f09163be6d3bab"
   },
-  "source_mode": "verified-equivalent-catalog-with-targeted-replay",
+  "source_mode": "committed-head-with-audited-targeted-source-equivalence",
   "platform": "darwin-arm64",
   "rustc": "rustc 1.98.0 (88d9e12ae 2026-08-18) (Homebrew)",
   "started_at": "2026-12-14T11:48:12.480Z",
@@ -3775,10 +3775,10 @@
     {
       "harness": "backend/bluets/tests/gm2_build_interop.rs",
       "conclusion": "success",
-      "log": "116-backend_bluets_tests_gm2_build_interop_rs.log",
-      "artifact_paths": {
-        "BLUEICE_GE5_ADJACENT_OBSERVATION_DIRECTORY": "/private/tmp/blueice-compatibility-measurement.EOOjTy9G/results/suite-artifacts/116/adjacent-observations"
-      },
+      "log": "full-gm2-suite.log",
+      "artifact_paths": [
+        "/private/tmp/blueice-main-ubuntu-oracle-155806514312.xhno3UG0/gm2-watch-build"
+      ],
       "pinned_tests": [
         "exact_artifacts_consumers_execution_and_native_cross_use_match",
         "frozen_native_workflows_are_reproducible"
@@ -3809,8 +3809,8 @@
       "failed": 0,
       "ignored": 0,
       "filtered": 0,
-      "seconds": 112.845,
-      "log_sha256": "2906fafbc19eef23b2f919a0681cb30392c5f794d6e5df1b1c55243effad777c"
+      "seconds": 183.49,
+      "log_sha256": "5f6e4332da5fa51df644efe370e18da98770ff900d9ecfd7d2b4ae89a1734ed5"
     },
     {
       "harness": "backend/bluets/tests/gm2_incremental_options.rs",
@@ -6228,6 +6228,104 @@
         "passed": 3,
         "failed": 0,
         "log_sha256": "82efc9e6487dc1fa7d85622f26580fb30ce5db2b15f40913170441c95d1f2ebe"
+      }
+    },
+    "targeted_gm2_watch_replay": {
+      "reason": "Write and close intermediate fixture contents outside the watched tree, then replace the watched file atomically. Every original watch edit and case assertion is retained.",
+      "projected_at": "2026-12-21T08:51:16.208360+08:00",
+      "published_source_before_change": "ecb881e4b1ccf3740dcc8d52cdfce10f2a461af3",
+      "previous_measurement": {
+        "sha256": "08e2cfe1625ffa1d4f90ddc6e0c672e4b83bd205fbd57bb437ec15fd77f35db9",
+        "source_revision": "backend-tree:a807c1da4cb6d4152a61c60120a5aa80a358bb44",
+        "source_graph_sha256": "dc07ea8d74d9774e5921cc3f0929b2196e1e96641fcf6239ea9851d2d9f17d89",
+        "runner_base_revision": "cb458bb50d1f499d638577d94fe2513e29845a73",
+        "original_gm2_row": {
+          "harness": "backend/bluets/tests/gm2_build_interop.rs",
+          "conclusion": "success",
+          "log": "116-backend_bluets_tests_gm2_build_interop_rs.log",
+          "artifact_paths": {
+            "BLUEICE_GE5_ADJACENT_OBSERVATION_DIRECTORY": "/private/tmp/blueice-compatibility-measurement.EOOjTy9G/results/suite-artifacts/116/adjacent-observations"
+          },
+          "pinned_tests": [
+            "exact_artifacts_consumers_execution_and_native_cross_use_match",
+            "frozen_native_workflows_are_reproducible"
+          ],
+          "test_names": [
+            "actual_bare_file_first_commands_use_the_native_entry_point",
+            "boundaries::bare_source_owner_output_and_atomicity",
+            "boundaries::continuation_keeps_canonical_reference_authority",
+            "boundaries::interchange_never_caches_pending_or_failed_checks",
+            "boundaries::native_state_hash_path_and_resource_validation",
+            "boundaries::watch_lifecycle_and_bounded_work",
+            "boundaries::watch_preserves_owner_current_resolution_policy",
+            "default_and_stop_builds_match_all_frozen_events_and_diagnostics",
+            "exact_artifacts_consumers_execution_and_native_cross_use_match",
+            "frozen_native_workflows_are_reproducible",
+            "manifest_retains_all_native_workflows_and_owner_controls",
+            "native_state_versions_signatures_and_cache_reuse_are_verified",
+            "project_paths::tests::redacts_quoted_diagnostics_with_verbatim_roots_and_mixed_slashes",
+            "project_paths::tests::requires_a_segment_boundary_and_trims_dot_slash",
+            "project_paths::tests::strips_a_verbatim_root_and_leaves_foreign_paths_normalized",
+            "project_paths::tests::strips_forward_slash_paths_under_a_backslash_root",
+            "real_imported_and_package_watch_cycles_equal_native_and_clean_builds",
+            "source_file_cli_matches_frozen_flags_diagnostics_and_publication"
+          ],
+          "exit_code": 0,
+          "signal": null,
+          "passed": 18,
+          "failed": 0,
+          "ignored": 0,
+          "filtered": 0,
+          "seconds": 112.845,
+          "log_sha256": "2906fafbc19eef23b2f919a0681cb30392c5f794d6e5df1b1c55243effad777c"
+        }
+      },
+      "replayed_source": {
+        "source_anchor": "87b2439d3cb60178e0af86d2ee82514a34579100",
+        "source_revision": "backend-tree:db0772155faec5c7daa13748153e340cd262b152",
+        "source_graph_sha256": "ac0bd4589f560b39c551de2ef612941573794602810617d3a26fee35348bdb08",
+        "suite_inputs_changed": {
+          "backend/bluets/tests/oracle_support/gm2_support.rs": {
+            "old": "3446c3ea37692617863c7f978e4755ee42fb3359",
+            "new": "b69975cc596e0ae9a764f8a876704722dac19324"
+          },
+          "backend/bluets/tests/oracle_support/gm2_watch.rs": {
+            "old": "e86a2a1321b83d5582c17130a09adb4fcf27176e",
+            "new": "a4f30348f3d77cc03cb73c925fe43fdd50d3b5cc"
+          }
+        },
+        "other_suite_results_unchanged": 193,
+        "source_graph_paths": 13263
+      },
+      "macos": {
+        "platform": "darwin-arm64",
+        "rustc": "rustc 1.98.0 (88d9e12ae 2026-08-18) (Homebrew)",
+        "node": "v24.21.0",
+        "typescript": "5.9.3",
+        "acorn": "8.15.0",
+        "tool_packages": {
+          "typescript": {
+            "version": "5.9.3",
+            "integrity": "sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw=="
+          },
+          "acorn": {
+            "version": "8.15.0",
+            "integrity": "sha512-NZyJarBfL7nWwIq+FDL6Zp/yHEhePMNnnJ0y3qfieCrmNvYct8uvtiV41UvlSe6apAfk0fY1FbWx+NwfmpvtTg=="
+          }
+        },
+        "test_threads": 1,
+        "tests_passed": 18,
+        "tests_failed": 0,
+        "pinned_tests": [
+          "exact_artifacts_consumers_execution_and_native_cross_use_match",
+          "frozen_native_workflows_are_reproducible"
+        ],
+        "observed_products": 296,
+        "compiler_sha256": "0d3878f0a5a6e2ddfde64c688ea49f2e88c1f32338149e14ab56c680877b6d47",
+        "compiler_source_proof_sha256": "270d57452f1b3a50058239a6bf72b2d3f891b674d667f37bd41504339c69c5bb",
+        "harness_sha256": "50ad05903b3246a0b90c4741721bcf4a17dd2849b1971680b5a7b449cb5e93f2",
+        "log_sha256": "5f6e4332da5fa51df644efe370e18da98770ff900d9ecfd7d2b4ae89a1734ed5",
+        "elapsed_seconds": 183.49
       }
     }
   }
