@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "typescript": "5.9.3",
-  "source_revision": "backend-tree:a807c1da4cb6d4152a61c60120a5aa80a358bb44",
-  "source_graph_sha256": "dc07ea8d74d9774e5921cc3f0929b2196e1e96641fcf6239ea9851d2d9f17d89",
+  "source_revision": "backend-tree:db0772155faec5c7daa13748153e340cd262b152",
+  "source_graph_sha256": "ac0bd4589f560b39c551de2ef612941573794602810617d3a26fee35348bdb08",
   "fixture_directories": 3392,
   "diagnostic_programs": 3182,
   "diagnostic_templates": 221,
@@ -1519,8 +1519,8 @@
         "backend/bluets/tests/fixtures/gm2_build_interop/reference.json": "908a30e8fd153bf46bdca76a486821f76d5f7006",
         "backend/bluets/tests/gm2_build_interop.rs": "80708698405cb1b445ad1cc20613064f8ba22091",
         "backend/bluets/tests/oracle_support/gm2_boundaries.rs": "f587f9781f92052ba69fafbb0c7a7f0160de0769",
-        "backend/bluets/tests/oracle_support/gm2_support.rs": "3446c3ea37692617863c7f978e4755ee42fb3359",
-        "backend/bluets/tests/oracle_support/gm2_watch.rs": "e86a2a1321b83d5582c17130a09adb4fcf27176e",
+        "backend/bluets/tests/oracle_support/gm2_support.rs": "b69975cc596e0ae9a764f8a876704722dac19324",
+        "backend/bluets/tests/oracle_support/gm2_watch.rs": "a4f30348f3d77cc03cb73c925fe43fdd50d3b5cc",
         "backend/bluets/tests/oracle_support/gm2_workflows.rs": "1898248ba731ce130eb5b055b89b27750f6eb302",
         "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
