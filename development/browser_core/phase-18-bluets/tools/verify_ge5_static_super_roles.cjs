@@ -11,7 +11,7 @@ assert.equal(graph.sha256(inputBytes),'5b736263464566250127ae12beddc7dae3c488f48
 assert.equal(graph.sha256(referenceBytes),'166af4ea3dd8b1af12aeb0c76c9f3f4a7f8b47aab0971bb2e93e72d01ded32f3');
 const input=JSON.parse(inputBytes),reference=JSON.parse(referenceBytes),parents=graph.parents(root,input);
 const ts=require(path.join(root,'backend/bluets/tests/fixtures/oracle_support/load_typescript.cjs'))(process.env.BLUEICE_BLUETSC_ORACLE||'tsc');
-const compiler=process.env.BLUEICE_GE5_CLI_PATH||path.join(root,'target/debug/bluetsc'),compilerSha256=graph.sha256(fs.readFileSync(compiler));
+const compiler=process.env.BLUEICE_GE5_CLI_PATH||graph.compilerPath(root),compilerSha256=graph.sha256(fs.readFileSync(compiler));
 const observations=JSON.parse(fs.readFileSync(0,'utf8')),families=require('./ge5_static_super_observe.cjs').families;
 const selected=input.cases.flatMap((row,index)=>[...families.keys()].some(name=>row.form==='ge3_decorator_compositions/static-super-'+name)?[index]:[]);
 assert.equal(selected.length,282);assert.deepEqual(observations.map(row=>row.index).sort((a,b)=>a-b),selected);assert.equal(new Set(observations.map(row=>row.index)).size,282);

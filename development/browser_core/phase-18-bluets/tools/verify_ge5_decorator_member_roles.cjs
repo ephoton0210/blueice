@@ -18,7 +18,7 @@ const group=process.argv[2],counts=new Map([['literal-methods',67],['literal-acc
 const observations = JSON.parse(fs.readFileSync(0, 'utf8'));
 const selected = input.cases.flatMap((row, index) => row.form === 'ge3_decorator_compositions/'+group ? [index] : []);
 assert.deepEqual(observations.map(row => row.index), selected); assert.equal(selected.length, counts.get(group));
-const compilerSha256 = graph.sha256(fs.readFileSync(path.join(root, 'target/debug/bluetsc'))), verified = [], failures = [], executions = [];
+const compilerSha256 = graph.sha256(fs.readFileSync(graph.compilerPath(root))), verified = [], failures = [], executions = [];
 const probeOnly = process.env.BLUEICE_GE5_ROLE_PROBE_ONLY === '1';
 for (const row of observations) {
   const specification = input.cases[row.index], original = graph.resolve(input, specification, parents), expected = reference.cases[row.index];

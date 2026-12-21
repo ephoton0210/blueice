@@ -23,7 +23,7 @@ function outputs(directory, result = {}) {
   if (fs.existsSync(directory)) for (const entry of fs.readdirSync(directory, {withFileTypes: true})) {
     const name = path.join(directory, entry.name);
     if (entry.isDirectory()) outputs(name, result);
-    else result[path.relative(temporary, name).replace(/^\d+\//, '')] = fs.readFileSync(name, 'utf8');
+    else result[path.relative(temporary, name).replaceAll(path.sep, '/').replace(/^\d+\//, '')] = fs.readFileSync(name, 'utf8');
   }
   return result;
 }
@@ -55,7 +55,9 @@ function outputs(directory, result = {}) {
         const diagnostics = ts.getPreEmitDiagnostics(program);
         assert.equal(diagnostics.length, 0, diagnostics.map(d => ts.flattenDiagnosticMessageText(d.messageText, ' ')).join('\n'));
         const nativeOutputs = {};
-        const emitted = program.emit(undefined, (file, text) => {nativeOutputs[path.relative(directory, file)] = text;});
+        const emitted = program.emit(undefined, (file, text) => {
+          nativeOutputs[path.relative(directory, file).replaceAll(path.sep, '/')] = text;
+        });
         assert(!emitted.emitSkipped); assert.equal(emitted.diagnostics.length, 0);
         const native = await execution.execute(nativeOutputs, row.files, row.options);
         const observed = await execution.execute(actual, row.files, row.options);

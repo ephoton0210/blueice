@@ -78,16 +78,7 @@ fn launcher_inventories_a_pending_bluets_module_before_execution() {
         read_server_message(&mut browser).unwrap(),
         ServerMessage::Dom(_)
     ));
-    assert_eq!(
-        debugger_request(
-            &mut debugger,
-            DebuggerRequest::GetExecutionState { program }
-        ),
-        DebuggerReply::ExecutionState {
-            program,
-            state: blueice_ipc::debugger::DebuggerExecutionState::Completed,
-        }
-    );
+    await_terminal_bluets_execution(&mut debugger, program);
 
     fixture.join().unwrap();
     launcher.shutdown();

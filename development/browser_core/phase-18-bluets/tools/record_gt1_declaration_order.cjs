@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const root = path.resolve(__dirname, '../../../..');
+const virtualCompilerHost = require('./virtual_compiler_host.cjs');
 const load = require(path.join(root, 'backend/bluets/tests/fixtures/oracle_support/load_typescript.cjs'));
 const ts = load(process.env.BLUEICE_BLUETSC_ORACLE || 'tsc');
 const directory = path.join(root, 'backend/bluets/tests/fixtures/gt1_declaration_order');
@@ -26,16 +27,12 @@ function program(target, mode, source, sources = new Map()) {
     sources = new Map(sources);
     sources.set(name, source); sources.set(owned, globals);
     const host = ts.createCompilerHost(options), read = host.getSourceFile;
-    const exists = host.fileExists, readFile = host.readFile, directoryExists = host.directoryExists;
-    host.fileExists = file => sources.has(file) || exists(file);
-    host.readFile = file => sources.get(file) ?? readFile(file);
-    host.directoryExists = file => file === base || directoryExists(file);
     host.getSourceFile = (file, version, ...args) => {
-        if (sources.has(file)) return ts.createSourceFile(file, sources.get(file), version, true);
         const key = target+':'+mode+':'+file;
         if (!cache.has(key)) cache.set(key, read(file, version, ...args));
         return cache.get(key);
     };
+    virtualCompilerHost(ts, host, sources);
     let declaration;
     host.writeFile = (file, text) => { if (path.basename(file) === 'entry.d.ts') declaration = text.replaceAll('\r\n','\n'); };
     const p = ts.createProgram(mode === 'none' ? [owned,name] : [name], options, host);

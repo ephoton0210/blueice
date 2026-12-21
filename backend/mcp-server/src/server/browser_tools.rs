@@ -3,6 +3,25 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use super::*;
+use blueice_bluejs::{analyze, run_batch};
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct BluejsCodeParams {
+    /// Classic JavaScript source for BlueJS's standalone batch realm. This
+    /// realm deliberately has no page DOM binding; page scripts use core's
+    /// script IPC connection instead.
+    code: String,
+}
+
+async fn bluejs_blocking<T, F>(f: F) -> Result<T, ErrorData>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    tokio::task::spawn_blocking(f).await.map_err(|error| {
+        ErrorData::internal_error(format!("bluejs task join error: {error}"), None)
+    })
+}
 
 #[tool_router(router = browser_tools_router, vis = "pub(super)")]
 impl BlueIceMcpServer {
@@ -17,6 +36,62 @@ impl BlueIceMcpServer {
             blocking(self.core.clone(), move |conn| conn.console_messages(tab_id)).await?;
         Ok(console_messages_to_result(&messages))
     }
+
+    #[tool(
+        description = "Run classic JavaScript through BlueJS's existing standalone batch evaluator (no page DOM context) and return console output plus the final completion value. Untrusted script output is clearly delimited."
+    )]
+    async fn bluejs_run(
+        &self,
+        Parameters(BluejsCodeParams { code }): Parameters<BluejsCodeParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        match bluejs_blocking(move || run_batch(&code)).await? {
+            Ok(result) => {
+                let text = serde_json::to_string_pretty(&serde_json::json!({
+                    "output": result.output,
+                    "completion": result.completion,
+                }))
+                .unwrap_or_else(|_| "{}".to_string());
+                Ok(CallToolResult::success(vec![Content::text(
+                    crate::wrap_untrusted_page_content(&text),
+                )]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(
+                error.to_string(),
+            )])),
+        }
+    }
+
+    #[tool(
+        description = "Analyze JavaScript without executing it. Returns BlueJS's AST-derived capability families and concrete static call sites; unknown computed callees are reported explicitly rather than guessed."
+    )]
+    async fn bluejs_analyze(
+        &self,
+        Parameters(BluejsCodeParams { code }): Parameters<BluejsCodeParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        match bluejs_blocking(move || analyze(&code)).await? {
+            Ok(summary) => {
+                let capabilities = summary
+                    .capabilities
+                    .into_iter()
+                    .map(|capability| capability.as_str())
+                    .collect::<Vec<_>>();
+                let uses = summary
+                    .uses
+                    .into_iter()
+                    .map(|use_| serde_json::json!({ "capability": use_.capability.as_str(), "callee": use_.callee }))
+                    .collect::<Vec<_>>();
+                let text = serde_json::to_string_pretty(
+                    &serde_json::json!({ "capabilities": capabilities, "uses": uses }),
+                )
+                .unwrap_or_else(|_| "{}".to_string());
+                Ok(CallToolResult::success(vec![Content::text(
+                    crate::wrap_untrusted_page_content(&text),
+                )]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(error.message)])),
+        }
+    }
+
     #[tool(
         description = "Navigate to a URL and return the resulting page representation (an accessibility-tree-shaped snapshot, per phase-1-ai-representation-layer/PLAN.md)"
     )]

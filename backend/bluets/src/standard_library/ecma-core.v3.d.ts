@@ -63,6 +63,7 @@ interface Function {
     apply(this: Function, thisArg: any, argArray?: any): any;
     call(this: Function, thisArg: any, ...args: any[]): any;
     bind(this: Function, thisArg: any, ...args: any[]): any;
+    prototype: any;
 }
 interface FunctionConstructor { new (...args: string[]): Function; (...args: string[]): Function; readonly prototype: Function; }
 declare const Function: FunctionConstructor;

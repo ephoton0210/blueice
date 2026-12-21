@@ -26,7 +26,10 @@ export function serveHtml(html) {
       const { port } = server.address();
       resolve({
         url: `http://127.0.0.1:${port}/`,
-        close: () => new Promise((res) => server.close(() => res())),
+        close: () => new Promise((resolve) => {
+          server.close(() => resolve());
+          server.closeAllConnections();
+        }),
       });
     });
   });

@@ -19,7 +19,7 @@ impl ModuleChecker<'_> {
                 owned = scopes::ScopeModel::new(
                     self.project,
                     self.module,
-                    &self.values,
+                    &self.scope_values(),
                     &self.types,
                     self.ambient,
                     self.library_target,

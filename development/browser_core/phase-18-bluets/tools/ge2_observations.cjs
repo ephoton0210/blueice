@@ -134,9 +134,14 @@ async function run(root, row, supplied, branch) {
   process.stdout.write(JSON.stringify({ result, live }));
 }
 function execute(input, row, outputs) {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bluets-ge2-run-')));
+  const temporary = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bluets-ge2-run-')));
+  const root = path.join(temporary, 'project');
+  const request = path.join(temporary, 'request.json');
   try {
+    fs.mkdirSync(root);
     write(root, sourceFiles(input, row)); write(root, row.runtimeFiles || {}); write(root, outputs);
+    // Keep the request outside the runtime fixture and pass only its path.
+    fs.writeFileSync(request, JSON.stringify(row));
     // Host globals are an explicit noEmitHelpers fixture contract; they are
     // never supplied to a production compiler/runtime or inferred from output.
     const supplied = !!row.options.noEmitHelpers && !row.options.importHelpers;
@@ -144,13 +149,13 @@ function execute(input, row, outputs) {
     if (supplied) scenarios.push({ name: 'missingGlobals', supplied: false, branch: 'commonjs' });
     if (row.runtimeModule === 'UMD') scenarios.push({ name: 'amdBranch', supplied, branch: 'amd' });
     return Object.fromEntries(scenarios.map(scenario => {
-      const result = spawnSync(process.execPath, [__filename, '--run', root, JSON.stringify(row), String(scenario.supplied), scenario.branch],
+      const result = spawnSync(process.execPath, [__filename, '--run', root, request, String(scenario.supplied), scenario.branch],
         { encoding: 'utf8', timeout: 10000, maxBuffer: 2 * 1024 * 1024 });
       if (result.error) throw result.error;
       return [scenario.name, { exit: result.status, stdout: result.stdout, stderr: result.stderr.replaceAll(root, '<root>') }];
     }));
-  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  } finally { fs.rmSync(temporary, { recursive: true, force: true }); }
 }
 module.exports = { owned, write, sourceFiles, inspect, execute };
-if (process.argv[2] === '--run') run(process.argv[3], JSON.parse(process.argv[4]), process.argv[5] === 'true', process.argv[6])
+if (process.argv[2] === '--run') run(process.argv[3], JSON.parse(fs.readFileSync(process.argv[4], 'utf8')), process.argv[5] === 'true', process.argv[6])
   .catch(error => { process.stderr.write(error.name + ': ' + error.message); process.exitCode = 1; });

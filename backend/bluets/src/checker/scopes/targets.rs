@@ -291,3 +291,42 @@ pub(super) fn iteration(tokens: &[Token], start: usize) -> Option<(&[Token], &To
     let operator = top_level(head.get(1..)?, "of").or_else(|| top_level(head.get(1..)?, "in"))? + 1;
     Some((&head[..operator], &head[operator]))
 }
+
+/// Find the contextual `of` separator in a for head, where `of` may also be a value or member name.
+pub(in crate::checker) fn for_of_operator(
+    tokens: &[Token],
+    start: usize,
+    erased: impl Fn(&Token) -> bool,
+) -> Option<usize> {
+    let open = (start + 1..tokens.len()).find(|index| tokens[*index].is("("))?;
+    let end = close(tokens, open)?;
+    let first = open + 1;
+    let binding_name = if matches!(tokens.get(first)?.text.as_str(), "const" | "let" | "var") {
+        first + 1
+    } else {
+        first
+    };
+    let mut depth = 0usize;
+    let mut separator = None;
+    for (index, token) in tokens.iter().enumerate().take(end).skip(first) {
+        if depth == 0 {
+            let member = tokens[index - 1].is(".") || tokens[index - 1].is("?.");
+            if token.is(";")
+                || (separator.is_none()
+                    && !member
+                    && matches!(token.text.as_str(), "in" | "=" | ","))
+            {
+                return None;
+            }
+            if index != binding_name && token.is("of") && !member && !erased(token) {
+                separator.get_or_insert(index);
+            }
+        }
+        match token.text.as_str() {
+            "(" | "[" | "{" => depth += 1,
+            ")" | "]" | "}" => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    separator
+}
