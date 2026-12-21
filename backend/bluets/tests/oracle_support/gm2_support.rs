@@ -37,6 +37,10 @@ impl Drop for Temporary {
     }
 }
 pub fn write(root: &Path, files: &Value) {
+    write_with_staging(root, files, None);
+}
+
+fn write_with_staging(root: &Path, files: &Value, staging: Option<&Path>) {
     for (name, source) in files.as_object().unwrap() {
         assert!(!Path::new(name).is_absolute());
         assert!(!Path::new(name)
@@ -47,12 +51,27 @@ pub fn write(root: &Path, files: &Value) {
             fs::remove_file(file).unwrap();
         } else {
             fs::create_dir_all(file.parent().unwrap()).unwrap();
-            fs::write(file, source.as_str().unwrap()).unwrap();
+            let source = source.as_str().unwrap();
+            if let Some(staging) = staging {
+                fs::write(staging, source).unwrap();
+                fs::rename(staging, file).unwrap();
+            } else {
+                fs::write(file, source).unwrap();
+            }
         }
     }
 }
 pub fn apply(root: &Path, inputs: &mut Value, changes: &Value) {
-    write(root, changes);
+    apply_with_staging(root, inputs, changes, None);
+}
+
+pub fn apply_with_staging(
+    root: &Path,
+    inputs: &mut Value,
+    changes: &Value,
+    staging: Option<&Path>,
+) {
+    write_with_staging(root, changes, staging);
     for (name, source) in changes.as_object().unwrap() {
         if source.is_null() {
             inputs.as_object_mut().unwrap().remove(name);
