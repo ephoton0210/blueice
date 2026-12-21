@@ -22,9 +22,9 @@ jobs:
   # itself must still run: the branch's required "CI gate" check has to
   # report, and a workflow-level paths-ignore would leave it pending forever.
   #
-  # Markdown under the test fixtures or the pinned reference corpora is read
-  # by tests, so it still counts as a code change. Anything unknown (a
-  # manual dispatch, a missing base commit) is treated as a code change.
+  # Test fixtures, pinned reference corpora, and the BlueTS compatibility
+  # inventory are read by tests and still count as code changes. Anything
+  # unknown (a manual dispatch, a missing base commit) runs the full CI.
   changes:
     name: Detect documentation-only change
     runs-on: ubuntu-latest
@@ -58,6 +58,7 @@ jobs:
             while IFS= read -r -d '' file; do
               case "$file" in
                 development/browser_core/testing/fixtures/*|development/browser_core/reference/*) docs_only=false ;;
+                development/browser_core/phase-18-bluets/COMPATIBILITY_INVENTORY.md) docs_only=false ;;
                 *.md) ;;
                 *) docs_only=false ;;
               esac
@@ -109,7 +110,8 @@ jobs:
           - { label: "macOS 26 x86_64 / BlueTS GE5", os: macos-26-intel, workspace_shard: bluets-ge5, cache_key: "macOS 26 x86_64" }
           - { label: "macOS 15 arm64", os: macos-15 }
           - { label: "macOS 15 x86_64", os: macos-15-intel, workspace_shard: workspace }
-          - { label: "macOS 15 x86_64 / BlueTS GE and diagnostics", os: macos-15-intel, workspace_shard: bluets-ge, cache_key: "macOS 15 x86_64" }
+          - { label: "macOS 15 x86_64 / BlueTS GE1–4 and diagnostics", os: macos-15-intel, workspace_shard: bluets-ge1-4, cache_key: "macOS 15 x86_64" }
+          - { label: "macOS 15 x86_64 / BlueTS GE5", os: macos-15-intel, workspace_shard: bluets-ge5, cache_key: "macOS 15 x86_64" }
           # --- Red Hat and SUSE ---
           # GitHub offers no RHEL or SUSE runner, so these run in the
           # vendors' own userland images on an Ubuntu runner of the matching
@@ -222,8 +224,11 @@ jobs:
       # provider update cannot be generated on one OS and silently diverge on
       # another.
       - name: Checkout pinned CLDR JSON provider source
+        id: cldr_checkout
         uses: actions/checkout@v4
-        with:
+        continue-on-error: true
+        timeout-minutes: 7
+        with: &cldr_checkout_inputs
           repository: unicode-org/cldr-json
           ref: 26a79cb42bfcc90def764102aa2af126d9ef3108
           path: development/browser_core/reference/cldr-json
@@ -234,6 +239,11 @@ jobs:
             cldr-json/cldr-core
             cldr-json/cldr-localenames-full/main
             cldr-json/cldr-dates-full/main
+      - name: Retry pinned CLDR JSON provider checkout
+        if: steps.cldr_checkout.outcome == 'failure'
+        uses: actions/checkout@v4
+        timeout-minutes: 7
+        with: *cldr_checkout_inputs
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
