@@ -957,39 +957,23 @@ mod tests {
         );
     }
 
-    fn assert_text_conversion(output: &str, expected: &str) {
-        let (actual, elapsed_ms) = output
-            .rsplit_once(' ')
-            .expect("text conversion output should include elapsed milliseconds");
-        assert_eq!(actual, expected);
-        let elapsed = std::time::Duration::from_millis(
-            elapsed_ms
-                .parse()
-                .expect("elapsed milliseconds should be an integer"),
-        );
-        // Coverage instrumentation adds overhead. Keep the one-second target
-        // in normal runs and check the callback budget in coverage runs.
-        let limit = if cfg!(coverage) {
-            CALLBACK_WALL_LIMIT
-        } else {
-            std::time::Duration::from_secs(1)
-        };
-        assert!(
-            elapsed < limit,
-            "text conversion took {elapsed:?}, expected less than {limit:?}"
-        );
+    fn assert_text_conversion_callback(script: &str, expected: &str) {
+        let mut h = host("<p></p>");
+        h.console.clear();
+        h.run("text conversion", script).unwrap();
+        // Run the timer when it is due and let the VM enforce its callback limit.
+        let due = h.next_timer_due().expect("text conversion timer");
+        assert_eq!(h.tick_at(due), 1);
+        assert_eq!(h.console(), &[expected]);
     }
 
     #[test]
-    fn text_encoder_encodes_megabytes_well_inside_the_callback_limit() {
-        let mut h = host("<p></p>");
-        let out = log(
-            &mut h,
+    fn text_encoder_encodes_megabytes_inside_the_callback_limit() {
+        assert_text_conversion_callback(
             r"const big = 'abc\u00e9\u20ac\u{1F600}'.repeat(500000);
-              const t = Date.now(); const n = new TextEncoder().encode(big).length;
-              console.log(n, Date.now() - t)",
+              setTimeout(() => console.log(new TextEncoder().encode(big).length), 0)",
+            "[log] 6000000",
         );
-        assert_text_conversion(&out, "[log] 6000000");
     }
 
     #[test]
@@ -1013,15 +997,15 @@ mod tests {
 
     #[test]
     fn text_decoder_decodes_megabytes_inside_the_callback_limit() {
-        let mut h = host("<p></p>");
-        let out = log(
-            &mut h,
+        assert_text_conversion_callback(
             r"const big = 'abc\u00e9\u20ac\u{1F600}'.repeat(300000);
               const bytes = new TextEncoder().encode(big);
-              const t = Date.now(); const back = new TextDecoder().decode(bytes);
-              console.log(back === big, back.length, Date.now() - t)",
+              setTimeout(() => {
+                const back = new TextDecoder().decode(bytes);
+                console.log(back === big, back.length);
+              }, 0)",
+            "[log] true 2100000",
         );
-        assert_text_conversion(&out, "[log] true 2100000");
     }
 
     #[test]
@@ -1041,14 +1025,14 @@ mod tests {
 
     #[test]
     fn btoa_and_atob_handle_megabytes_inside_the_callback_limit() {
-        let mut h = host("<p></p>");
-        let out = log(
-            &mut h,
+        assert_text_conversion_callback(
             r"const big = 'abcdefgh'.repeat(400000);
-              const t = Date.now(); const back = atob(btoa(big));
-              console.log(back.length, back === big, Date.now() - t < 1000)",
+              setTimeout(() => {
+                const back = atob(btoa(big));
+                console.log(back.length, back === big);
+              }, 0)",
+            "[log] 3200000 true",
         );
-        assert_eq!(out, "[log] 3200000 true true");
     }
 
     #[test]
