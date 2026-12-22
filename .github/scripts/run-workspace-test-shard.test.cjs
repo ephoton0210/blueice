@@ -19,12 +19,12 @@ test("workspace shards partition Cargo harnesses and preserve their invocation",
     ["blueice-bluets", "ge5_source_maps-0123456789abcdef", ["bluets-ge", "bluets-ge5"]],
     ["blueice-bluets", "ge2_module_helpers-0123456789abcdef", ["bluets-ge", "bluets-ge1-4"]],
     ["blueice-bluets", "diagnostics_matrix-0123456789abcdef", ["bluets-ge", "bluets-ge1-4"]],
-    ["blueice-bluets", "option_combinations_oracle-0123456789abcdef", ["workspace"]],
-    ["another-crate", "ge4_options-0123456789abcdef", ["workspace"]],
+    ["blueice-bluets", "option_combinations_oracle-0123456789abcdef", ["workspace", "workspace-bluets"]],
+    ["another-crate", "ge4_options-0123456789abcdef", ["workspace", "workspace-rest"]],
   ]) {
     const executable = join(cwd, name);
     symlinkSync(process.execPath, executable);
-    for (const shard of ["workspace", "bluets-ge", "bluets-ge1-4", "bluets-ge5"]) {
+    for (const shard of ["workspace", "workspace-bluets", "workspace-rest", "bluets-ge", "bluets-ge1-4", "bluets-ge5"]) {
       const child = spawnSync(process.execPath, [
         runner, shard, executable, "-p",
         "JSON.stringify([process.cwd(), process.env.CARGO_PKG_NAME, process.argv[1]])",
@@ -43,6 +43,8 @@ test("workspace runner returns harness failures and rejects an invalid shard", (
     runner, shard, process.execPath, "-e", "process.exit(17)",
   ], { env: { ...process.env, CARGO_PKG_NAME: "blueice-bluets" }, encoding: "utf8" });
   assert.equal(run("workspace").status, 17);
+  assert.equal(run("workspace-bluets").status, 17);
+  assert.equal(run("workspace-rest").status, 0);
   const invalid = run("unknown");
   assert.equal(invalid.status, 1);
   assert.match(invalid.stderr, /Unknown workspace test shard/);

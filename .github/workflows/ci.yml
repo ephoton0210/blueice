@@ -109,7 +109,8 @@ jobs:
           - { label: "macOS 26 x86_64 / BlueTS GE1–4 and diagnostics", os: macos-26-intel, workspace_shard: bluets-ge1-4, cache_key: "macOS 26 x86_64" }
           - { label: "macOS 26 x86_64 / BlueTS GE5", os: macos-26-intel, workspace_shard: bluets-ge5, cache_key: "macOS 26 x86_64" }
           - { label: "macOS 15 arm64", os: macos-15 }
-          - { label: "macOS 15 x86_64", os: macos-15-intel, workspace_shard: workspace }
+          - { label: "macOS 15 x86_64", os: macos-15-intel, workspace_shard: workspace-rest }
+          - { label: "macOS 15 x86_64 / BlueTS workspace", os: macos-15-intel, workspace_shard: workspace-bluets, cache_key: "macOS 15 x86_64" }
           - { label: "macOS 15 x86_64 / BlueTS GE1–4 and diagnostics", os: macos-15-intel, workspace_shard: bluets-ge1-4, cache_key: "macOS 15 x86_64" }
           - { label: "macOS 15 x86_64 / BlueTS GE5", os: macos-15-intel, workspace_shard: bluets-ge5, cache_key: "macOS 15 x86_64" }
           # --- Red Hat and SUSE ---
@@ -328,7 +329,7 @@ jobs:
             "$GITHUB_WORKSPACE/.github/scripts/run-workspace-test-shard.cjs" "$WORKSPACE_SHARD")
           cargo test --workspace --tests --config "target.x86_64-apple-darwin.runner=$runner" -- --test-threads=2
       - name: Test macOS Intel workspace documentation
-        if: matrix.workspace_shard == 'workspace'
+        if: matrix.workspace_shard == 'workspace' || matrix.workspace_shard == 'workspace-rest'
         run: cargo test --workspace --doc -- --test-threads=2
       - name: Verify Windows symlink exclusion inventory
         if: runner.os == 'Windows'
@@ -338,33 +339,33 @@ jobs:
         run: node development/browser_core/phase-18-bluets/tools/report_windows_symlink_tests.cjs
       # Run the additional checks on one BlueTS shard per Intel runner label.
       - name: NumberFormat Node differential matrix
-        if: matrix.workspace_shard != 'workspace' && matrix.workspace_shard != 'bluets-ge5'
+        if: matrix.workspace_shard != 'bluets-ge5' && !startsWith(matrix.workspace_shard, 'workspace')
         run: >-
           cargo test --workspace --test node_differential
           number_format_matrix_matches_node -- --exact --ignored --test-threads=2
       - name: NumberFormat interval Node differential matrix
-        if: matrix.workspace_shard != 'workspace' && matrix.workspace_shard != 'bluets-ge5'
+        if: matrix.workspace_shard != 'bluets-ge5' && !startsWith(matrix.workspace_shard, 'workspace')
         run: >-
           cargo test --workspace --test node_differential
           number_format_range_matrix_matches_node -- --exact --ignored --test-threads=2
       - name: Intl locale-data Node differential matrix
-        if: matrix.workspace_shard != 'workspace' && matrix.workspace_shard != 'bluets-ge5'
+        if: matrix.workspace_shard != 'bluets-ge5' && !startsWith(matrix.workspace_shard, 'workspace')
         run: >-
           cargo test --workspace --test node_differential
           intl_locale_data_matrix_matches_node -- --exact --ignored --test-threads=2
       - name: Phase 6 human-evidence verifier
-        if: matrix.workspace_shard != 'workspace' && matrix.workspace_shard != 'bluets-ge5'
+        if: matrix.workspace_shard != 'bluets-ge5' && !startsWith(matrix.workspace_shard, 'workspace')
         run: python3 -m unittest discover -s development/browser_core/phase-6-ai-agent-integration-demo -p test_verify_human_evidence.py
       - name: Clippy
-        if: matrix.workspace_shard != 'workspace' && matrix.workspace_shard != 'bluets-ge5'
+        if: matrix.workspace_shard != 'bluets-ge5' && !startsWith(matrix.workspace_shard, 'workspace')
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Rustfmt
-        if: runner.os != 'Windows' && matrix.workspace_shard != 'workspace' && matrix.workspace_shard != 'bluets-ge5'
+        if: runner.os != 'Windows' && matrix.workspace_shard != 'bluets-ge5' && !startsWith(matrix.workspace_shard, 'workspace')
         run: cargo fmt --all -- --check
       # The in-process `candle` backend is behind a cargo feature that no
       # default build enables, so it is built, linted, and tested explicitly.
       - name: candle backend (feature build)
-        if: matrix.workspace_shard != 'workspace' && matrix.workspace_shard != 'bluets-ge5'
+        if: matrix.workspace_shard != 'bluets-ge5' && !startsWith(matrix.workspace_shard, 'workspace')
         run: |
           cargo clippy -p blueice-ai-assistant --features candle --all-targets -- -D warnings
           cargo test -p blueice-ai-assistant --features candle

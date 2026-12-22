@@ -14,6 +14,7 @@ on:
         default: navigation
         options:
           - navigation
+          - workspace
 
 permissions:
   contents: read
@@ -27,11 +28,19 @@ env:
 jobs:
   diagnostic:
     runs-on: macos-26-intel
-    timeout-minutes: 90
+    timeout-minutes: ${{ startsWith(inputs.check, 'workspace') && 360 || 90 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        workspace_shard: ${{ fromJSON(startsWith(inputs.check, 'workspace') && '["workspace","bluets-ge1-4","bluets-ge5"]' || '["navigation"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/development/browser_core/phase-18-bluets/**/*.tar.gz
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -39,13 +48,16 @@ jobs:
         with:
           key: macos-diagnostic
       - name: Verify formatting
+        if: matrix.workspace_shard != 'workspace' && matrix.workspace_shard != 'bluets-ge5'
         run: cargo fmt --all -- --check
       - name: Build downloads prerequisite
         if: ${{ !startsWith(inputs.check, 'workspace') }}
         run: cargo build --locked -p blueice-downloads --bin blueice-downloads
       - name: Build launcher prerequisites
+        if: inputs.check == 'navigation'
         run: cargo build --locked -p blueice-launcher --bins
       - name: Repeat the core navigation regression
+        if: inputs.check == 'navigation'
         shell: bash
         run: |
           set -euo pipefail
@@ -56,4 +68,90 @@ jobs:
               -- --exact --nocapture
           done
       - name: Run the core subprocess suite
+        if: inputs.check == 'navigation'
         run: cargo test --locked -p blueice-engine --test core_binary -- --nocapture --test-threads=2
+      - name: Checkout pinned Test262 corpus
+        if: inputs.check == 'workspace'
+        uses: actions/checkout@v4
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+        with:
+          repository: tc39/test262
+          ref: 72faf8ec1445c55149615e8b35187830783aba1a
+          path: development/browser_core/reference/test262
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        if: inputs.check == 'workspace'
+        with:
+          node-version: 24
+      - name: Fetch the WPT tree-construction corpus
+        if: inputs.check == 'workspace'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none --sparse --depth 1 https://github.com/web-platform-tests/wpt.git development/browser_core/reference/wpt
+          git -C development/browser_core/reference/wpt sparse-checkout set html/syntax/parsing
+      - name: Prepare pinned BlueTS workspace inputs
+        if: startsWith(inputs.check, 'workspace')
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f .github/scripts/ensure-bluets-inventory-source.cjs ]]; then
+            node .github/scripts/ensure-bluets-inventory-source.cjs
+          else
+            # Standalone dispatches may predate the shared checkout helper.
+            receipt="$PWD/development/browser_core/phase-18-bluets/COMPATIBILITY_MEASUREMENT.json"
+            revision="$(node -p 'require(process.argv[1]).runner_base_revision' "$receipt")"
+            source="$(node -p 'require(process.argv[1]).source_revision' "$receipt")"
+            if [[ ! "$revision" =~ ^[0-9a-f]{40}$ || ! "$source" =~ ^backend-tree:[0-9a-f]{40}$ ]]; then
+              echo "::error::invalid BlueTS inventory source pin"
+              exit 1
+            fi
+            # This historical receipt's runner base is the parent of the measured checkout.
+            if [[ "$revision" == b45a2a211470a8cfb738d79d45900de4abff20a7 && \
+                  "$source" == backend-tree:f37bddc3ad3d842b3dcf261e7c6e6fedcca1290e ]]; then
+              revision=0879d4a74cf1895f58fd3a318030ceaa3db01d9f
+            fi
+            git fetch --no-tags --depth=1 --no-write-fetch-head origin "$revision"
+            if [[ "$(git rev-parse --verify "$revision:backend")" != "${source#backend-tree:}" ]]; then
+              echo "::error::the BlueTS measurement revision does not contain the recorded backend tree"
+              exit 1
+            fi
+          fi
+          npm install --no-save --package-lock=false --ignore-scripts \
+            --prefix "$RUNNER_TEMP/bluets-oracles" typescript@5.9.3 acorn@8.15.0
+          node development/browser_core/phase-18-bluets/tools/select_oracle_commands.cjs
+      - name: Build the workspace
+        if: startsWith(inputs.check, 'workspace')
+        run: cargo build --locked --workspace --all-targets
+      - name: Test the workspace shard
+        if: startsWith(inputs.check, 'workspace')
+        shell: bash
+        env:
+          WORKSPACE_SHARD: ${{ matrix.workspace_shard }}
+        run: |
+          set -euo pipefail
+          node --test .github/scripts/run-workspace-test-shard.test.cjs
+          runner=$(node -p 'JSON.stringify([process.execPath, process.argv[1], process.argv[2]])' \
+            "$GITHUB_WORKSPACE/.github/scripts/run-workspace-test-shard.cjs" "$WORKSPACE_SHARD")
+          cargo test --locked --workspace --tests \
+            --config "target.x86_64-apple-darwin.runner=$runner" -- --test-threads=2
+      - name: Test workspace documentation
+        if: matrix.workspace_shard == 'workspace'
+        run: cargo test --locked --workspace --doc -- --test-threads=2
+      - name: Verify the Node differential matrices
+        if: matrix.workspace_shard == 'bluets-ge1-4'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p blueice-bluejs --test node_differential \
+            number_format_matrix_matches_node -- --exact --ignored --test-threads=2
+          cargo test --locked -p blueice-bluejs --test node_differential \
+            number_format_range_matrix_matches_node -- --exact --ignored --test-threads=2
+          cargo test --locked -p blueice-bluejs --test node_differential \
+            intl_locale_data_matrix_matches_node -- --exact --ignored --test-threads=2
+      - name: Clippy
+        if: matrix.workspace_shard == 'bluets-ge1-4'
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
