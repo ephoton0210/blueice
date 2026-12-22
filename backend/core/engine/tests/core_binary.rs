@@ -45,16 +45,24 @@ mod page_execution;
 mod root_control;
 
 fn spawn_private_bluejs_host(label: &str) -> (PathBuf, String, thread::JoinHandle<()>) {
+    spawn_configured_private_bluejs_host(label, |_, _| {})
+}
+
+fn spawn_configured_private_bluejs_host(
+    label: &str,
+    configure: impl FnOnce(&mut blueice_launcher::bluejs_host::BlueJsChildHost, &str) + Send + 'static,
+) -> (PathBuf, String, thread::JoinHandle<()>) {
     // The default macOS temporary directory can exceed the Unix-domain socket
     // pathname limit once this test's descriptive filename is appended.
     let path =
         PathBuf::from("/tmp").join(format!("blueice-oop-{label}-{}.sock", std::process::id()));
-    let token = "0123456789abcdef0123456789abcdef".to_string();
+    let token = "0123456789abcdef".repeat(4);
     let listener = blueice_launcher::bluejs_host::bind_bluejs_host_socket(&path)
         .expect("test child host must bind its private socket");
     let child_token = token.clone();
     let child = thread::spawn(move || {
         let mut host = blueice_launcher::bluejs_host::BlueJsChildHost::default();
+        configure(&mut host, &child_token);
         blueice_launcher::bluejs_host::serve_bluejs_host_listener(listener, child_token, &mut host)
             .expect("test child host must serve its private protocol");
     });

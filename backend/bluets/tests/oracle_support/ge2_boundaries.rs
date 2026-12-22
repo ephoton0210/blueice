@@ -89,9 +89,9 @@ fn canonical_source_import_and_helper_provider_authority() {
     fs::create_dir_all(&outside).unwrap();
     let secret = outside.join("secret.d.ts");
     fs::write(&secret, provider()).unwrap();
-    let before = outputs(&root);
     #[cfg(unix)]
     {
+        let before = outputs(&root);
         let file = root.join("node_modules/tslib/tslib.d.ts");
         fs::remove_file(&file).unwrap();
         std::os::unix::fs::symlink(&secret, &file).unwrap();

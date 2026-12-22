@@ -82,12 +82,6 @@ pub(crate) struct GatekeeperClearance {
 }
 
 impl GatekeeperClearance {
-    /// Hands the reviewed stylesheets to the page being applied.
-    #[cfg(test)]
-    pub(crate) fn into_linked_styles(self) -> crate::stylesheet::LinkedStyles {
-        self.linked_styles
-    }
-
     /// Hands over everything fetched for the page.
     pub(crate) fn into_subresources(self) -> PageSubresources {
         PageSubresources {
@@ -532,7 +526,7 @@ mod tests {
         );
         match check_and_fetch(TabId::from_u64(1), url, &gatekeeper) {
             NavOutcome::Cleared { clearance, .. } => {
-                let sheets = clearance.into_linked_styles();
+                let sheets = clearance.into_subresources().styles;
                 assert_eq!(
                     sheets.get("/site.css").map(String::as_str),
                     Some("p{color:red}")
@@ -590,7 +584,7 @@ mod tests {
         .into();
         match check_and_fetch_with_navigation_rules(TabId::from_u64(1), url, &gatekeeper, rules) {
             NavOutcome::Cleared { clearance, .. } => {
-                assert!(clearance.into_linked_styles().is_empty());
+                assert!(clearance.into_subresources().styles.is_empty());
             }
             _ => panic!("the page itself is not blocked"),
         }

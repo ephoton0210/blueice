@@ -113,9 +113,9 @@ fn sibling_selection_and_explicit_javascript_mapping_keep_native_priority() {
     let root = temporary.project(&case);
     let initial = command(&root);
     success(&initial);
-    let files = String::from_utf8_lossy(&initial.stdout);
-    assert!(files.contains("vendor/math.ts"));
-    assert!(!files.contains("vendor/math.js"));
+    let files = listed_files(&root, &initial.stdout);
+    assert!(files.contains("vendor/math.ts"), "{files:?}");
+    assert!(!files.contains("vendor/math.js"), "{files:?}");
     fs::remove_file(root.join("vendor/math.ts")).unwrap();
     assert!(!command(&root).status.success());
     fs::write(
@@ -127,9 +127,9 @@ fn sibling_selection_and_explicit_javascript_mapping_keep_native_priority() {
     let explicit = temporary.project(&row("paths-explicit-js-sibling"));
     let result = command(&explicit);
     success(&result);
-    let files = String::from_utf8_lossy(&result.stdout);
-    assert!(files.contains("vendor/math.js"));
-    assert!(!files.contains("vendor/math.ts"));
+    let files = listed_files(&explicit, &result.stdout);
+    assert!(files.contains("vendor/math.js"), "{files:?}");
+    assert!(!files.contains("vendor/math.ts"), "{files:?}");
 }
 
 #[test]

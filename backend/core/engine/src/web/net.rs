@@ -288,8 +288,9 @@ pub(crate) fn base64_decode(text: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
+    use std::time::Duration;
 
     /// Serves `replies` in order, one per connection.
     fn serve(replies: Vec<String>) -> (String, std::sync::mpsc::Receiver<String>) {
@@ -301,9 +302,27 @@ mod tests {
                 let Ok((mut stream, _)) = listener.accept() else {
                     break;
                 };
-                let mut buf = [0u8; 4096];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let _ = tx.send(String::from_utf8_lossy(&buf[..n]).to_string());
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut request = String::new();
+                let mut content_length = 0;
+                loop {
+                    let start = request.len();
+                    if reader.read_line(&mut request).unwrap() == 0 || &request[start..] == "\r\n" {
+                        break;
+                    }
+                    if let Some((name, value)) = request[start..].split_once(':') {
+                        if name.eq_ignore_ascii_case("content-length") {
+                            content_length = value.trim().parse().unwrap();
+                        }
+                    }
+                }
+                let mut body = vec![0; content_length];
+                reader.read_exact(&mut body).unwrap();
+                request.push_str(&String::from_utf8_lossy(&body));
+                let _ = tx.send(request);
                 let _ = stream.write_all(reply.as_bytes());
             }
         });
@@ -327,6 +346,32 @@ mod tests {
             origin: origin.into(),
             no_cors: false,
         }
+    }
+
+    #[test]
+    fn the_test_server_reads_a_request_body_sent_after_its_headers() {
+        use std::net::TcpStream;
+        use std::sync::mpsc::RecvTimeoutError;
+
+        let (origin, requests) = serve(vec![ok("", "reply")]);
+        let mut stream = TcpStream::connect(origin.strip_prefix("http://").unwrap()).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let headers = "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1\r\n\r\n";
+        stream.write_all(headers.as_bytes()).unwrap();
+        assert_eq!(
+            requests.recv_timeout(Duration::from_millis(250)),
+            Err(RecvTimeoutError::Timeout)
+        );
+        stream.write_all(b"x").unwrap();
+        assert_eq!(
+            requests.recv_timeout(Duration::from_secs(5)).unwrap(),
+            format!("{headers}x")
+        );
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        assert!(response.ends_with("reply"));
     }
 
     #[test]
@@ -354,10 +399,12 @@ mod tests {
             &job(&format!("{origin}/a"), &origin, "GET", vec![]),
             &|_| true,
         );
-        let NetOutcome::Done { status, body, .. } = outcome else {
-            panic!()
-        };
-        assert_eq!((status, body.as_slice()), (200, &b"hello"[..]));
+        match outcome {
+            NetOutcome::Done { status, body, .. } => {
+                assert_eq!((status, body.as_slice()), (200, &b"hello"[..]));
+            }
+            NetOutcome::Failed(reason) => panic!("{reason}"),
+        }
     }
 
     #[test]
@@ -386,7 +433,9 @@ mod tests {
             ),
             &|_| true,
         );
-        assert!(matches!(outcome, NetOutcome::Done { .. }));
+        if let NetOutcome::Failed(reason) = outcome {
+            panic!("{reason}");
+        }
     }
 
     #[test]

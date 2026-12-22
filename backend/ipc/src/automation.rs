@@ -458,10 +458,12 @@ mod tests {
             AutomationReply::AccessibilityTree {
                 snapshot: crate::AiSnapshot {
                     generation: 1,
+                    frame_source: 1,
                     tab_id: 1,
                     url: Some("https://example.test/".to_string()),
                     scroll_y: 0.0,
                     nodes: vec![],
+                    accessibility: None,
                 },
             },
             AutomationReply::Screenshot {

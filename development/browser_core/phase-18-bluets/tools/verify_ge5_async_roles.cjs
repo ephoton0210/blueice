@@ -13,7 +13,7 @@ const reference = JSON.parse(fs.readFileSync(path.join(directory, 'reference.jso
 const observations = JSON.parse(fs.readFileSync(0, 'utf8'));
 const generators = process.argv.includes('--generators'), expectedCount = generators ? 200 : 100;
 assert.equal(observations.length, expectedCount);
-const compilerSha256 = graph.sha256(fs.readFileSync(path.join(root, 'target/debug/bluetsc')));
+const compilerSha256 = graph.sha256(fs.readFileSync(graph.compilerPath(root)));
 for (const row of observations) {
   assert.equal(row.compilerSha256, compilerSha256, 'observation belongs to the measured compiler');
   assert.equal(row.repeatBuilds, 2, 'both public CLI builds are required');

@@ -93,9 +93,9 @@ fn canonical_source_and_output_authority() {
     let temp = Temporary::new("source-authority");
     let root = temp.project(&case);
     success(&command(&root));
-    let before = outputs(&root);
     #[cfg(unix)]
     {
+        let before = outputs(&root);
         let secret = temp.0.join("ungranted-provider.ts");
         fs::write(&secret, case["files"]["base.ts"].as_str().unwrap()).unwrap();
         fs::remove_file(root.join("base.ts")).unwrap();

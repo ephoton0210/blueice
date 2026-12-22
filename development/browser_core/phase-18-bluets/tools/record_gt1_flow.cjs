@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {spawnSync} = require('node:child_process');
 const root = path.resolve(__dirname, '../../../..');
+const virtualCompilerHost = require('./virtual_compiler_host.cjs');
 const load = require(path.join(root, 'backend/bluets/tests/fixtures/oracle_support/load_typescript.cjs'));
 const ts = load(process.env.BLUEICE_BLUETSC_ORACLE || 'tsc');
 const directory = path.join(root, 'backend/bluets/tests/fixtures/gt1_flow');
@@ -37,16 +38,11 @@ if (process.argv.includes('--outputs')) {
         ]);
         const consumerOptions = {...options, moduleResolution:ts.ModuleResolutionKind.Node10};
         const host = ts.createCompilerHost(consumerOptions), read = host.getSourceFile;
-        const fileExists = host.fileExists, readFile = host.readFile;
-        const directoryExists = host.directoryExists;
-        host.directoryExists = file => file === base || directoryExists(file);
-        host.fileExists = file => sources.has(file) || fileExists(file);
-        host.readFile = file => sources.get(file) ?? readFile(file);
         host.getSourceFile = (file, version, ...args) => {
-            if (sources.has(file)) return ts.createSourceFile(file, sources.get(file), version, true);
             if (!libraries.has(file)) libraries.set(file, read(file, version, ...args));
             return libraries.get(file);
         };
+        virtualCompilerHost(ts, host, sources);
         const diagnostics = ts.getPreEmitDiagnostics(ts.createProgram([consumer], consumerOptions, host));
         if (diagnostics.length) throw new Error(`${row.id}: consumer ${ts.formatDiagnostics(diagnostics, host)}`);
         const source = input.cases.find(item => item.id === row.id);
@@ -64,10 +60,10 @@ const cases = input.cases.map(row => {
     const host = ts.createCompilerHost(options);
     const read = host.getSourceFile;
     host.getSourceFile = (file, version, ...args) => {
-        if (file === name) return ts.createSourceFile(file, row.source, version, true);
         if (!libraries.has(file)) libraries.set(file, read(file, version, ...args));
         return libraries.get(file);
     };
+    virtualCompilerHost(ts, host, [[name, row.source]]);
     let declaration, javascript;
     host.writeFile = (file, text) => {
         if (file.endsWith('.d.ts')) declaration = text;

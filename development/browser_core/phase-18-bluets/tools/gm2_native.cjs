@@ -9,9 +9,28 @@ const assert = require('node:assert/strict');
 const {spawnSync} = require('node:child_process');
 const observe = require('./gm2_observations.cjs');
 
+function withoutWindowsNamespace(filename) {
+  return filename.replace(/^[\\/]{2}\?[\\/]UNC[\\/]/i, '\\\\').replace(/^[\\/]{2}\?[\\/](?=[a-z]:[\\/])/i, '');
+}
+function canonicalProjectRoot(filename) {
+  return withoutWindowsNamespace(fs.realpathSync.native(filename));
+}
+function relativeProjectPath(root, filename) {
+  const windows = /^(?:[a-z]:[\\/]|[\\/]{2})/i.test(root);
+  const paths = windows ? path.win32 : path;
+  if (windows) {
+    root = withoutWindowsNamespace(root);
+    filename = withoutWindowsNamespace(filename);
+  }
+  const relative = paths.relative(root, paths.resolve(root, filename));
+  if (!relative || relative === '..' || relative.startsWith('..' + paths.sep) || paths.isAbsolute(relative)) return null;
+  return relative.replaceAll(paths.sep, '/');
+}
+
 function status(root, item) {
   const text = item.messageText.toString();
-  const quoted = [...text.matchAll(/'([^']+)'/g)].map(match => match[1].replaceAll(root + '/', ''));
+  const fromProject = filename => relativeProjectPath(root, filename) ?? filename;
+  const quoted = [...text.matchAll(/'([^']+)'/g)].map(match => fromProject(match[1]));
   switch (item.code) {
     case 6358: return {kind: 'build', project: quoted[0]};
     case 6351: case 6361: return {kind: 'current', project: quoted[0]};
@@ -20,7 +39,7 @@ function status(root, item) {
     case 6400: return {kind:'pending-timestamps',project:quoted[0]};
     case 6363: case 6362: case 6383: case 6382:
       return {kind: item.code === 6363 || item.code === 6383 ? 'blocked' : 'skip', project: quoted[0],
-        dependency: text.match(/dependency '([^']+)'/)[1].replaceAll(root + '/', ''),
+        dependency: fromProject(text.match(/dependency '([^']+)'/)[1]),
         reason: text.includes('was not built') ? 'not-built' : 'errors'};
     default:
       assert(!/Building project|Skipping build|can't be built|is up to date|Updating output timestamps/.test(text),
@@ -41,7 +60,7 @@ function host(ts, root, diagnostics, events, watch = false, completed) {
   result.createProgram = (...args) => {
     const program = create(...args);
     const files = program.getProgram().getSourceFiles().map(file => file.fileName)
-      .filter(file => file.startsWith(root + '/')).map(file => path.relative(root, file).replaceAll(path.sep, '/'));
+      .map(file => relativeProjectPath(root, file)).filter(file => file !== null);
     result.selected.push(...files);
     return program;
   };
@@ -93,8 +112,8 @@ function cli(ts, root, args) {
   verify(diagnostics);
   return {exit: actual.status,
     diagnostics: diagnostics.map(d => observe.diagnostic(ts, root, d)),
-    selectedInputs: program.getSourceFiles().map(file => path.resolve(root, file.fileName)).filter(file => file.startsWith(root + '/'))
-      .map(file => path.relative(root, file).replaceAll(path.sep, '/')).sort(), shown: null};
+    selectedInputs: program.getSourceFiles().map(file => relativeProjectPath(root, file.fileName))
+      .filter(file => file !== null).sort(), shown: null};
 }
 function statePath(root, workflow) {
   return path.join(root, workflow.stateFile || 'tsconfig.tsbuildinfo');
@@ -105,7 +124,7 @@ function normalizeState(ts, root, workflow) {
   const lib = path.dirname(ts.getDefaultLibFilePath({}));
   value.fileNames = value.fileNames.map(name => {
     const absolute = path.resolve(path.dirname(file), name);
-    return absolute.startsWith(lib + '/') ? '@typescript/lib/' + path.basename(absolute) : name;
+    return relativeProjectPath(lib, absolute) !== null ? '@typescript/lib/' + path.basename(absolute) : name;
   });
   return value;
 }
@@ -137,9 +156,11 @@ function programState(ts, root, workflow) {
   });
   assert(value, workflow.id + ': real native builder could not read build-info');
   const prefix = ts.sys.useCaseSensitiveFileNames ? root : root.toLowerCase();
-  const owned = [...value.state.fileInfos].filter(([name]) => name.startsWith(prefix + '/'));
-  return observe.sorted(Object.fromEntries(owned.map(([name, info]) =>
-    [name.slice(prefix.length + 1).replaceAll(path.sep, '/'), {version: info.version, signature: info.signature ?? null}])));
+  const owned = [...value.state.fileInfos].flatMap(([name, info]) => {
+    const relative = relativeProjectPath(prefix, name);
+    return relative === null ? [] : [[relative, {version: info.version, signature: info.signature ?? null}]];
+  });
+  return observe.sorted(Object.fromEntries(owned));
 }
 function restoreState(ts, root, workflow, value) {
   value = structuredClone(value);
@@ -149,4 +170,5 @@ function restoreState(ts, root, workflow, value) {
     path.relative(path.dirname(file), path.join(lib, path.basename(name))).replaceAll(path.sep, '/') : name);
   observe.write(root, {[path.relative(root, file)]: JSON.stringify(value)});
 }
-module.exports = {status, host, build, cli, statePath, normalizeState, canonicalStateSeeds, programState, restoreState};
+module.exports = {status, host, build, cli, statePath, normalizeState, canonicalStateSeeds, programState, restoreState,
+  canonicalProjectRoot, relativeProjectPath};

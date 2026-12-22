@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {spawnSync} = require('node:child_process');
 const root = path.resolve(__dirname, '../../../..');
+const virtualCompilerHost = require('./virtual_compiler_host.cjs');
 const support = path.join(root, 'backend/bluets/tests/fixtures/oracle_support');
 const ts = require(path.join(support, 'load_typescript.cjs'))(process.env.BLUEICE_BLUETSC_ORACLE || 'tsc');
 const directory = path.join(root, 'backend/bluets/tests/fixtures/gt6_structural');
@@ -19,15 +20,11 @@ function compile(source, sources = new Map(), options = input.options) {
     const native = converted.options, name = path.join(base, 'entry.ts');
     sources = new Map(sources); sources.set(name, source);
     const host = ts.createCompilerHost(native), read = host.getSourceFile;
-    const exists = host.fileExists, readFile = host.readFile, directoryExists = host.directoryExists;
-    host.fileExists = file => sources.has(file) || exists(file);
-    host.readFile = file => sources.get(file) ?? readFile(file);
-    host.directoryExists = file => file === base || directoryExists(file);
     host.getSourceFile = (file, version, ...args) => {
-        if (sources.has(file)) return ts.createSourceFile(file, sources.get(file), version, true);
         if (!libraries.has(file)) libraries.set(file, read(file, version, ...args));
         return libraries.get(file);
     };
+    virtualCompilerHost(ts, host, sources);
     let declaration, javascript;
     host.writeFile = (file, text) => {
         if (path.basename(file) === 'entry.d.ts') declaration = text.replaceAll('\r\n','\n');

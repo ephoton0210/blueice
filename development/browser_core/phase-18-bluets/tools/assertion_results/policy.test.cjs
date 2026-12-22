@@ -35,7 +35,7 @@ test('astral/CRLF prefixes shift authored byte spans by UTF-8 bytes', () => {
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const {validateOracleHostCorrections: validate,projectCheckoutIoTool} = require('./common.cjs');
+const {validateOracleHostCorrections: validate,projectCheckoutIoTool,projectGeneratorSwitchOracleTool} = require('./common.cjs');
 const repo = process.cwd();
 const phase = path.join(repo, 'development/browser_core/phase-18-bluets');
 const contract = JSON.parse(fs.readFileSync(path.join(phase, 'ASSERTION_RESULTS_CONTRACT.json')));
@@ -44,15 +44,22 @@ const tools = new Map(Object.keys(contract.preservation.originalToolHashes).map(
     [name, fs.readFileSync(path.join(phase, 'tools', name))]));
 const copy = value => JSON.parse(JSON.stringify(value));
 const checkout = JSON.parse(fs.readFileSync(path.join(phase,'ERASED_TYPE_REGIONS_CHECKOUT_IO_CORRECTION.json')));
-const check = (metadata = record, actual = tools) => validate(contract, metadata, name =>
-    name === 'ci_inventory_checkout.test.cjs' ? projectCheckoutIoTool(contract,checkout,actual.get(name)) : actual.get(name));
+const generatorSwitchTool = 'verify_ge5_generator_switch_roles.cjs';
+const generatorSwitch = JSON.parse(fs.readFileSync(path.join(phase,'GE5_GENERATOR_SWITCH_ORACLE_HOST_CORRECTION.json')));
+const check = (metadata = record, actual = tools) => validate(contract, metadata, name => {
+    if (name === 'ci_inventory_checkout.test.cjs') return projectCheckoutIoTool(contract,checkout,actual.get(name));
+    if (name === generatorSwitchTool) return projectGeneratorSwitchOracleTool(contract,generatorSwitch,actual.get(name));
+    return actual.get(name);
+});
 const sha = value => crypto.createHash('sha256').update(value).digest('hex');
 
-test('accept exactly two derived repairs and retain constraints on all 621 originals', () => {
+test('accept only recorded repairs and retain constraints on all 621 tools', () => {
     const actual = check();
     assert.equal(Object.keys(actual).length, 621);
-    assert.deepEqual(Object.keys(actual).filter(name => actual[name] !== contract.preservation.originalToolHashes[name]),
-        ['record_gt4_overload_chains.cjs', 'record_gt8_return_context.cjs']);
+    const expected = [...record.changes.map(change => path.basename(change.path)),
+        ...record.windowsPortabilityChanges.map(change => change.tool)].sort();
+    assert.deepEqual(Object.keys(actual).filter(name => actual[name] !== contract.preservation.originalToolHashes[name]).sort(),
+        expected);
 });
 test('reject omitted, duplicate and additional exceptions', () => {
     for (const changes of [[], [record.changes[0]], [...record.changes, record.changes[0]],
@@ -88,10 +95,17 @@ test('reject either recorder left unpatched', () => {
     }
 });
 test('reject edits to the shared host or another original tool', () => {
-    for (const name of ['virtual_compiler_host.cjs', 'account_inventory_rows.py']) {
+    for (const name of ['virtual_compiler_host.cjs', 'account_inventory_rows.py', 'ge2_observations.cjs']) {
         const actual = new Map(tools);
         actual.set(name, Buffer.concat([actual.get(name), Buffer.from('\n')]));
         assert.throws(() => check(record, actual));
+    }
+});
+test('Windows portability records reject foreign, duplicate and mismatched baselines', () => {
+    const changes = record.windowsPortabilityChanges;
+    for (const extra of [changes[0], {...changes[0], tool: 'foreign.cjs'},
+        {...changes[0], tool: 'virtual_compiler_host.cjs'}]) {
+        assert.throws(() => check({...record, windowsPortabilityChanges: [...changes, extra]}));
     }
 });
 test('reject declarations of fixture, expectation, compiler or regression changes', () => {
@@ -119,4 +133,29 @@ test('checkout I/O repair refuses foreign paths, original bytes and semantic exc
         {fixtureChanges:['unexpected']},{nativeExpectedOutputChanges:['unexpected']},
         {compilerChanges:['unexpected']},{regressionRequirementsUnchanged:false}])
         assert.throws(()=>projectCheckoutIoTool(contract,{...checkout,...edit},actual));
+});
+
+test('generator-switch host resource repair preserves the pinned historical authority', () => {
+    const actual = tools.get(generatorSwitchTool);
+    const original = projectGeneratorSwitchOracleTool(contract,generatorSwitch,actual);
+    assert.equal(sha(original),contract.preservation.originalToolHashes[generatorSwitchTool]);
+    assert.equal(sha(actual),generatorSwitch.afterSha256);
+});
+
+test('generator-switch host resource repair rejects extra edits even with a replacement digest', () => {
+    const actual = tools.get(generatorSwitchTool);
+    const extra = Buffer.concat([actual,Buffer.from('\n// extra\n')]);
+    assert.throws(() => projectGeneratorSwitchOracleTool(contract,generatorSwitch,extra));
+    assert.throws(() => projectGeneratorSwitchOracleTool(contract,{...generatorSwitch,afterSha256:sha(extra)},extra));
+    const replacedTool = new Map(tools);
+    replacedTool.set(generatorSwitchTool,extra);
+    assert.throws(() => check(record,replacedTool));
+});
+
+test('generator-switch host resource repair refuses other paths, baselines or semantic exceptions', () => {
+    const actual = tools.get(generatorSwitchTool);
+    for (const edit of [{path:'foreign.cjs'},{beforeText:generatorSwitch.beforeText+'\n'},
+        {fixtureChanges:['unexpected']},{nativeExpectedOutputChanges:['unexpected']},
+        {compilerChanges:['unexpected']},{regressionRequirementsUnchanged:false}])
+        assert.throws(() => projectGeneratorSwitchOracleTool(contract,{...generatorSwitch,...edit},actual));
 });
