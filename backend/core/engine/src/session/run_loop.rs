@@ -46,7 +46,15 @@ pub(super) fn run_session_with_script_runtime<S: Read + Write + ReadTimeout>(
     // the loop falls back to plain blocking reads (no completion-
     // draining poll tick between messages) rather than ending the
     // session outright.
-    let _ = stream.set_read_timeout(Some(POLL_INTERVAL));
+    let read_timeout_set = stream.set_read_timeout(Some(POLL_INTERVAL)).is_ok();
+    trace_navigation(
+        if read_timeout_set {
+            "frontend-poll-enabled"
+        } else {
+            "frontend-poll-unavailable"
+        },
+        tabs.default_tab(),
+    );
     if !perform_handshake(stream)? {
         return Ok(());
     }
@@ -67,6 +75,7 @@ pub(super) fn run_session_with_script_runtime<S: Read + Write + ReadTimeout>(
     let mut extension_popup: Option<(u64, ExtensionPopup, u64)> = None;
 
     let mut requests = requests;
+    let mut last_poll_trace = navigation_trace_enabled().then(Instant::now);
     loop {
         let timeout = page_script_runtime
             .javascript_executor
@@ -2191,8 +2200,16 @@ pub(super) fn run_session_with_script_runtime<S: Read + Write + ReadTimeout>(
                     ClientMessage::Unknown => {}
                 }
             }
-            Err(e) if is_timeout(&e) => {} // no message yet -- fall through to drain completions
-            Err(_) => return Ok(()),       // client disconnected without an explicit Shutdown
+            Err(e) if is_timeout(&e) => {
+                if let Some(last) = last_poll_trace
+                    .as_mut()
+                    .filter(|last| last.elapsed() >= Duration::from_secs(1))
+                {
+                    trace_navigation("frontend-poll-timeout", tabs.default_tab());
+                    *last = Instant::now();
+                }
+            } // no message yet -- fall through to drain completions
+            Err(_) => return Ok(()), // client disconnected without an explicit Shutdown
         }
 
         while let Ok(done) = assistant_rx.try_recv() {

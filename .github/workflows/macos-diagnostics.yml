@@ -15,6 +15,7 @@ on:
         options:
           - navigation
           - workspace
+          - navigation-stages
 
 permissions:
   contents: read
@@ -33,6 +34,8 @@ jobs:
       fail-fast: false
       matrix:
         workspace_shard: ${{ fromJSON(startsWith(inputs.check, 'workspace') && '["workspace","bluets-ge1-4","bluets-ge5"]' || '["navigation"]') }}
+    env:
+      BLUEICE_NAV_DIAGNOSTICS: ${{ inputs.check == 'navigation-stages' && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -54,7 +57,7 @@ jobs:
         if: ${{ !startsWith(inputs.check, 'workspace') }}
         run: cargo build --locked -p blueice-downloads --bin blueice-downloads
       - name: Build launcher prerequisites
-        if: inputs.check == 'navigation'
+        if: inputs.check == 'navigation' || inputs.check == 'navigation-stages'
         run: cargo build --locked -p blueice-launcher --bins
       - name: Repeat the core navigation regression
         if: inputs.check == 'navigation'
@@ -155,3 +158,12 @@ jobs:
       - name: Clippy
         if: matrix.workspace_shard == 'bluets-ge1-4'
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Repeat the core subprocess suite with stage traces
+        if: inputs.check == 'navigation-stages'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 25); do
+            echo "Core stage diagnostic attempt $attempt"
+            cargo test --locked -p blueice-engine --test core_binary -- --nocapture --test-threads=2
+          done

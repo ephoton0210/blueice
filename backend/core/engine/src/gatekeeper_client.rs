@@ -279,6 +279,7 @@ pub(crate) fn check_and_fetch_request(
         }
         request_url.get_or_insert_with(|| current_url.clone());
 
+        crate::session::trace_navigation("url-cleared-fetch-start", tab_id);
         let fetched = match blueice_net::fetch_navigation_request_hop(&navigation.request) {
             Ok(fetched) => fetched,
             Err(e) => {
@@ -309,6 +310,7 @@ pub(crate) fn check_and_fetch_request(
             blueice_net::FetchHop::Download(response) => return NavOutcome::Download { response },
         };
 
+        crate::session::trace_navigation("fetch-end-content-check-start", tab_id);
         if let StageOutcome::Rejected { reason, category } = check_stage(
             gatekeeper_socket,
             &GatekeeperRequest::CheckContent {
@@ -322,6 +324,8 @@ pub(crate) fn check_and_fetch_request(
                 url: fetched.final_url,
             };
         }
+
+        crate::session::trace_navigation("content-cleared", tab_id);
 
         // Stylesheets are subresources of a page that is already cleared:
         // each connection, redirect hops included, passes the same URL
