@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "typescript": "5.9.3",
-  "source_revision": "backend-tree:f37bddc3ad3d842b3dcf261e7c6e6fedcca1290e",
-  "source_graph_sha256": "746733a70c04e76f4668cdc889735e5e772443d4dc2933c22ad566c200156335",
+  "source_revision": "backend-tree:db0772155faec5c7daa13748153e340cd262b152",
+  "source_graph_sha256": "ac0bd4589f560b39c551de2ef612941573794602810617d3a26fee35348bdb08",
   "fixture_directories": 3392,
   "diagnostic_programs": 3182,
   "diagnostic_templates": 221,
@@ -345,7 +345,7 @@
         "contextual_member_results_match_the_complete_native_contract"
       ],
       "inputs": {
-        "backend/bluets/tests/contextual_member_results.rs": "6ffe30566c015e9243c8730ee5a8d9f0c4da8444",
+        "backend/bluets/tests/contextual_member_results.rs": "5503ca1ad82794b4ee00700e73f57f6c91a2afc0",
         "backend/bluets/tests/fixtures/contextual_member_results/ASSERTION_ALIAS_FROZEN.json": "595df93c9dd9dbf0e76c1c74319fa2acdfa558bf",
         "backend/bluets/tests/fixtures/contextual_member_results/ASSERTION_OVERLAP_FROZEN.json": "48be29ee35495d85850a23c54f7207de17ea0872",
         "backend/bluets/tests/fixtures/contextual_member_results/cases.json": "bc8e93713a7d7c75c1725bb136a64f0a0c23d3dd"
@@ -432,7 +432,7 @@
         "pinned_standard_decorators_print_what_typescript_prints"
       ],
       "inputs": {
-        "backend/bluets/tests/decorators_oracle.rs": "d145815398e8de724a8a57d9df7981c05b51ab18"
+        "backend/bluets/tests/decorators_oracle.rs": "3c50812d3de893d00e01a8f2d4488ddb55115ea1"
       }
     },
     {
@@ -533,7 +533,7 @@
         "call_argument_outputs_match_the_complete_native_contract"
       ],
       "inputs": {
-        "backend/bluets/tests/erased_type_regions.rs": "4c114e493b5e3a78344747e58445c06a2d200a83",
+        "backend/bluets/tests/erased_type_regions.rs": "1fab30cb85311b9397100ba257cd64b3b4af0d48",
         "backend/bluets/tests/fixtures/callable_utilities/cases.json": "852aeec04bef16e6c21f47c3d3fafe87b3c2dbf2",
         "backend/bluets/tests/fixtures/callable_utilities/reference.json": "65d31e9f81e6e89bd43d8d51f5799d1b2ab44c2f",
         "backend/bluets/tests/fixtures/erased_type_regions/cases.json": "a860a0126ce102170c32473a48badfd15b2fedcb",
@@ -618,9 +618,9 @@
       "inputs": {
         "backend/bluets/tests/fixtures/gd1_declarations/cases.json": "ce197041b706037d4513b92ca0bb8b83afe5be76",
         "backend/bluets/tests/fixtures/gd1_declarations/reference.json": "463983c467c7bfbcdc9eab477acce532e48b2f2b",
-        "backend/bluets/tests/gd1_declarations.rs": "7f203981053afa779b2c7f1cfc84578ba30f0a5a",
+        "backend/bluets/tests/gd1_declarations.rs": "750da4e72bf6b8a41dc8daa3c00139528004449b",
         "backend/bluets/tests/oracle_support/gd1_boundaries.rs": "f37a6a1ea45a5191de04d00c00eb1a4a592f713c",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -632,10 +632,10 @@
       "inputs": {
         "backend/bluets/tests/fixtures/gd2_declaration_maps/cases.json": "e4ce8d947556d16d0378f66979ac114908bf5bdc",
         "backend/bluets/tests/fixtures/gd2_declaration_maps/reference.json": "9fe17d0128f5a6d1a3f12dce25d88e11c588be6c",
-        "backend/bluets/tests/gd2_declaration_maps.rs": "5c80f3afa84684af77151990d7fe9477ac85e8d9",
+        "backend/bluets/tests/gd2_declaration_maps.rs": "368466573e36f3009e56d4823da7f68eccd92bfb",
         "backend/bluets/tests/oracle_support/gd2_boundaries.rs": "5867253644ffe541671e68b2062cc38c40903aa7",
         "backend/bluets/tests/oracle_support/gd2_maps.rs": "0fc95464ef77ce566f32d897c2ec7be3aca0aded",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -650,7 +650,7 @@
         "backend/bluets/tests/ge1_downlevel.rs": "c348176298730f705459dbfbda49c85435c8ea3e",
         "backend/bluets/tests/oracle_support/ge1_boundaries.rs": "4f811722c5078c99f88fb0e02f747aa7196852af",
         "backend/bluets/tests/oracle_support/ge1_support.rs": "69b9f8562bc21691b996a1908e9fd78492d9b92f",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -663,9 +663,9 @@
         "backend/bluets/tests/fixtures/ge2_module_helpers/cases.json": "ccf3ea6c6fa50cd9ef6e2bebc923866c3154e1e1",
         "backend/bluets/tests/fixtures/ge2_module_helpers/reference.json": "086e1765c5de5a79d7dea0dc80e193e848c87485",
         "backend/bluets/tests/ge2_module_helpers.rs": "6f68ee79262be0d07436db0cb7ac8a2611e40bec",
-        "backend/bluets/tests/oracle_support/ge2_boundaries.rs": "69d5fe3e0d55665b5f673cf08e91ad9dc54cb4d8",
+        "backend/bluets/tests/oracle_support/ge2_boundaries.rs": "f3f6b9fe2353b666a8668585980402da6551ef5c",
         "backend/bluets/tests/oracle_support/ge2_support.rs": "37ba3edb72b37058a5e9de56a4050c3c717f7629",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -678,9 +678,9 @@
         "backend/bluets/tests/fixtures/ge3_decorator_compositions/cases.json": "11109fad80903e62b7080043199bf4e48ff2838d",
         "backend/bluets/tests/fixtures/ge3_decorator_compositions/reference.json": "8d6f355e858f5a243d547a72af467eeed87f152f",
         "backend/bluets/tests/ge3_decorator_compositions.rs": "d270f99913ba567161f3200958f93665e4e794fd",
-        "backend/bluets/tests/oracle_support/ge3_boundaries.rs": "687719704e32d739ac18fa96ca82398d0a3a388b",
+        "backend/bluets/tests/oracle_support/ge3_boundaries.rs": "24bf9d59e023942b07d47cb80d30aef8fc592535",
         "backend/bluets/tests/oracle_support/ge3_support.rs": "a41b35d86796aacfd53826311920a1434cf15833",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -693,9 +693,9 @@
         "backend/bluets/tests/fixtures/ge4_declaration_options/cases.json": "e4158c9b93ef74a3ab23f4f55b36aa371d839e11",
         "backend/bluets/tests/fixtures/ge4_declaration_options/reference.json": "f6821a83a57e9e0447dcc37306fc6d94c8c52db3",
         "backend/bluets/tests/ge4_declaration_options.rs": "cb98817fe3232cf314058c3897fac7a1144d3b88",
-        "backend/bluets/tests/oracle_support/ge4_boundaries.rs": "7de5deddfb3afb3cbf207ac8cbc167e03ab8c2e2",
+        "backend/bluets/tests/oracle_support/ge4_boundaries.rs": "f3e2d52a9b8544bf657bbb59ca9916f2ccfcd6d3",
         "backend/bluets/tests/oracle_support/ge4_support.rs": "98367fd51258c4a8e780daf9efd7b4fe0e428d9e",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -818,7 +818,7 @@
         "backend/bluets/tests/oracle_support/ge5_declarations.rs": "5744ffc450d59df36e2e94220a904f8ac09cd6c9",
         "backend/bluets/tests/oracle_support/ge5_inputs.rs": "f8033a9d6ec17256f624d753f825923520a3a652",
         "backend/bluets/tests/oracle_support/ge5_javascript_maps.rs": "e79f8aa07bb928f6b461c7a1d78455aeb5cd428f",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -837,7 +837,7 @@
         "backend/bluets/tests/oracle_support/ge5_declarations.rs": "5744ffc450d59df36e2e94220a904f8ac09cd6c9",
         "backend/bluets/tests/oracle_support/ge5_inputs.rs": "f8033a9d6ec17256f624d753f825923520a3a652",
         "backend/bluets/tests/oracle_support/ge5_javascript_maps.rs": "e79f8aa07bb928f6b461c7a1d78455aeb5cd428f",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -856,7 +856,7 @@
         "backend/bluets/tests/oracle_support/ge5_declarations.rs": "5744ffc450d59df36e2e94220a904f8ac09cd6c9",
         "backend/bluets/tests/oracle_support/ge5_inputs.rs": "f8033a9d6ec17256f624d753f825923520a3a652",
         "backend/bluets/tests/oracle_support/ge5_javascript_maps.rs": "e79f8aa07bb928f6b461c7a1d78455aeb5cd428f",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -875,7 +875,7 @@
         "backend/bluets/tests/oracle_support/ge5_declarations.rs": "5744ffc450d59df36e2e94220a904f8ac09cd6c9",
         "backend/bluets/tests/oracle_support/ge5_inputs.rs": "f8033a9d6ec17256f624d753f825923520a3a652",
         "backend/bluets/tests/oracle_support/ge5_javascript_maps.rs": "e79f8aa07bb928f6b461c7a1d78455aeb5cd428f",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -892,7 +892,7 @@
         "backend/bluets/tests/oracle_support/ge5_declarations.rs": "5744ffc450d59df36e2e94220a904f8ac09cd6c9",
         "backend/bluets/tests/oracle_support/ge5_inputs.rs": "f8033a9d6ec17256f624d753f825923520a3a652",
         "backend/bluets/tests/oracle_support/ge5_javascript_maps.rs": "e79f8aa07bb928f6b461c7a1d78455aeb5cd428f",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -967,7 +967,7 @@
         "backend/bluets/tests/oracle_support/ge5_declarations.rs": "5744ffc450d59df36e2e94220a904f8ac09cd6c9",
         "backend/bluets/tests/oracle_support/ge5_inputs.rs": "f8033a9d6ec17256f624d753f825923520a3a652",
         "backend/bluets/tests/oracle_support/ge5_javascript_maps.rs": "e79f8aa07bb928f6b461c7a1d78455aeb5cd428f",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -985,7 +985,7 @@
         "backend/bluets/tests/oracle_support/ge5_declarations.rs": "5744ffc450d59df36e2e94220a904f8ac09cd6c9",
         "backend/bluets/tests/oracle_support/ge5_inputs.rs": "f8033a9d6ec17256f624d753f825923520a3a652",
         "backend/bluets/tests/oracle_support/ge5_javascript_maps.rs": "e79f8aa07bb928f6b461c7a1d78455aeb5cd428f",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -1003,7 +1003,7 @@
         "backend/bluets/tests/oracle_support/ge5_inputs.rs": "f8033a9d6ec17256f624d753f825923520a3a652",
         "backend/bluets/tests/oracle_support/ge5_iteration_roles.rs": "528375f19eb156ab72a40dcd398d7e7220c243b7",
         "backend/bluets/tests/oracle_support/ge5_javascript_maps.rs": "e79f8aa07bb928f6b461c7a1d78455aeb5cd428f",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -1029,7 +1029,7 @@
         "backend/bluets/tests/oracle_support/ge5_declarations.rs": "5744ffc450d59df36e2e94220a904f8ac09cd6c9",
         "backend/bluets/tests/oracle_support/ge5_inputs.rs": "f8033a9d6ec17256f624d753f825923520a3a652",
         "backend/bluets/tests/oracle_support/ge5_javascript_maps.rs": "e79f8aa07bb928f6b461c7a1d78455aeb5cd428f",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -1064,7 +1064,7 @@
         "backend/bluets/tests/oracle_support/ge5_declarations.rs": "5744ffc450d59df36e2e94220a904f8ac09cd6c9",
         "backend/bluets/tests/oracle_support/ge5_inputs.rs": "f8033a9d6ec17256f624d753f825923520a3a652",
         "backend/bluets/tests/oracle_support/ge5_javascript_maps.rs": "e79f8aa07bb928f6b461c7a1d78455aeb5cd428f",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -1081,7 +1081,7 @@
         "backend/bluets/tests/oracle_support/ge5_declarations.rs": "5744ffc450d59df36e2e94220a904f8ac09cd6c9",
         "backend/bluets/tests/oracle_support/ge5_inputs.rs": "f8033a9d6ec17256f624d753f825923520a3a652",
         "backend/bluets/tests/oracle_support/ge5_javascript_maps.rs": "e79f8aa07bb928f6b461c7a1d78455aeb5cd428f",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -1098,7 +1098,7 @@
         "backend/bluets/tests/oracle_support/ge5_declarations.rs": "5744ffc450d59df36e2e94220a904f8ac09cd6c9",
         "backend/bluets/tests/oracle_support/ge5_inputs.rs": "f8033a9d6ec17256f624d753f825923520a3a652",
         "backend/bluets/tests/oracle_support/ge5_javascript_maps.rs": "e79f8aa07bb928f6b461c7a1d78455aeb5cd428f",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -1124,7 +1124,7 @@
         "backend/bluets/tests/oracle_support/ge5_declarations.rs": "5744ffc450d59df36e2e94220a904f8ac09cd6c9",
         "backend/bluets/tests/oracle_support/ge5_inputs.rs": "f8033a9d6ec17256f624d753f825923520a3a652",
         "backend/bluets/tests/oracle_support/ge5_javascript_maps.rs": "e79f8aa07bb928f6b461c7a1d78455aeb5cd428f",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -1142,7 +1142,7 @@
         "backend/bluets/tests/oracle_support/ge5_declarations.rs": "5744ffc450d59df36e2e94220a904f8ac09cd6c9",
         "backend/bluets/tests/oracle_support/ge5_inputs.rs": "f8033a9d6ec17256f624d753f825923520a3a652",
         "backend/bluets/tests/oracle_support/ge5_javascript_maps.rs": "e79f8aa07bb928f6b461c7a1d78455aeb5cd428f",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -1160,7 +1160,7 @@
         "backend/bluets/tests/oracle_support/ge5_declarations.rs": "5744ffc450d59df36e2e94220a904f8ac09cd6c9",
         "backend/bluets/tests/oracle_support/ge5_inputs.rs": "f8033a9d6ec17256f624d753f825923520a3a652",
         "backend/bluets/tests/oracle_support/ge5_javascript_maps.rs": "e79f8aa07bb928f6b461c7a1d78455aeb5cd428f",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -1180,7 +1180,7 @@
         "backend/bluets/tests/oracle_support/ge5_inputs.rs": "f8033a9d6ec17256f624d753f825923520a3a652",
         "backend/bluets/tests/oracle_support/ge5_javascript_maps.rs": "e79f8aa07bb928f6b461c7a1d78455aeb5cd428f",
         "backend/bluets/tests/oracle_support/ge5_metadata_classes.rs": "7ca7111c0bf1ab6160a50083b5012002c622055b",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -1198,7 +1198,7 @@
         "backend/bluets/tests/oracle_support/ge5_declarations.rs": "5744ffc450d59df36e2e94220a904f8ac09cd6c9",
         "backend/bluets/tests/oracle_support/ge5_inputs.rs": "f8033a9d6ec17256f624d753f825923520a3a652",
         "backend/bluets/tests/oracle_support/ge5_javascript_maps.rs": "e79f8aa07bb928f6b461c7a1d78455aeb5cd428f",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -1216,7 +1216,7 @@
         "backend/bluets/tests/oracle_support/ge5_declarations.rs": "5744ffc450d59df36e2e94220a904f8ac09cd6c9",
         "backend/bluets/tests/oracle_support/ge5_inputs.rs": "f8033a9d6ec17256f624d753f825923520a3a652",
         "backend/bluets/tests/oracle_support/ge5_javascript_maps.rs": "e79f8aa07bb928f6b461c7a1d78455aeb5cd428f",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -1234,7 +1234,7 @@
         "backend/bluets/tests/oracle_support/ge5_declarations.rs": "5744ffc450d59df36e2e94220a904f8ac09cd6c9",
         "backend/bluets/tests/oracle_support/ge5_inputs.rs": "f8033a9d6ec17256f624d753f825923520a3a652",
         "backend/bluets/tests/oracle_support/ge5_javascript_maps.rs": "e79f8aa07bb928f6b461c7a1d78455aeb5cd428f",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -1252,7 +1252,7 @@
         "backend/bluets/tests/oracle_support/ge5_declarations.rs": "5744ffc450d59df36e2e94220a904f8ac09cd6c9",
         "backend/bluets/tests/oracle_support/ge5_inputs.rs": "f8033a9d6ec17256f624d753f825923520a3a652",
         "backend/bluets/tests/oracle_support/ge5_javascript_maps.rs": "e79f8aa07bb928f6b461c7a1d78455aeb5cd428f",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -1270,7 +1270,7 @@
         "backend/bluets/tests/oracle_support/ge5_declarations.rs": "5744ffc450d59df36e2e94220a904f8ac09cd6c9",
         "backend/bluets/tests/oracle_support/ge5_inputs.rs": "f8033a9d6ec17256f624d753f825923520a3a652",
         "backend/bluets/tests/oracle_support/ge5_javascript_maps.rs": "e79f8aa07bb928f6b461c7a1d78455aeb5cd428f",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -1288,7 +1288,7 @@
         "backend/bluets/tests/oracle_support/ge5_declarations.rs": "5744ffc450d59df36e2e94220a904f8ac09cd6c9",
         "backend/bluets/tests/oracle_support/ge5_inputs.rs": "f8033a9d6ec17256f624d753f825923520a3a652",
         "backend/bluets/tests/oracle_support/ge5_javascript_maps.rs": "e79f8aa07bb928f6b461c7a1d78455aeb5cd428f",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -1306,7 +1306,7 @@
         "backend/bluets/tests/oracle_support/ge5_declarations.rs": "5744ffc450d59df36e2e94220a904f8ac09cd6c9",
         "backend/bluets/tests/oracle_support/ge5_inputs.rs": "f8033a9d6ec17256f624d753f825923520a3a652",
         "backend/bluets/tests/oracle_support/ge5_javascript_maps.rs": "e79f8aa07bb928f6b461c7a1d78455aeb5cd428f",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -1324,7 +1324,7 @@
         "backend/bluets/tests/oracle_support/ge5_declarations.rs": "5744ffc450d59df36e2e94220a904f8ac09cd6c9",
         "backend/bluets/tests/oracle_support/ge5_inputs.rs": "f8033a9d6ec17256f624d753f825923520a3a652",
         "backend/bluets/tests/oracle_support/ge5_javascript_maps.rs": "e79f8aa07bb928f6b461c7a1d78455aeb5cd428f",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -1342,7 +1342,7 @@
         "backend/bluets/tests/oracle_support/ge5_declarations.rs": "5744ffc450d59df36e2e94220a904f8ac09cd6c9",
         "backend/bluets/tests/oracle_support/ge5_inputs.rs": "f8033a9d6ec17256f624d753f825923520a3a652",
         "backend/bluets/tests/oracle_support/ge5_javascript_maps.rs": "e79f8aa07bb928f6b461c7a1d78455aeb5cd428f",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -1360,7 +1360,7 @@
         "backend/bluets/tests/oracle_support/ge5_declarations.rs": "5744ffc450d59df36e2e94220a904f8ac09cd6c9",
         "backend/bluets/tests/oracle_support/ge5_inputs.rs": "f8033a9d6ec17256f624d753f825923520a3a652",
         "backend/bluets/tests/oracle_support/ge5_javascript_maps.rs": "e79f8aa07bb928f6b461c7a1d78455aeb5cd428f",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -1378,7 +1378,7 @@
         "backend/bluets/tests/oracle_support/ge5_inputs.rs": "f8033a9d6ec17256f624d753f825923520a3a652",
         "backend/bluets/tests/oracle_support/ge5_javascript_maps.rs": "e79f8aa07bb928f6b461c7a1d78455aeb5cd428f",
         "backend/bluets/tests/oracle_support/ge5_object_roles.rs": "3d37fc04a8317519959e30f574c809ee09b90f26",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -1409,7 +1409,7 @@
         "backend/bluets/tests/oracle_support/ge5_inputs.rs": "f8033a9d6ec17256f624d753f825923520a3a652",
         "backend/bluets/tests/oracle_support/ge5_javascript_maps.rs": "e79f8aa07bb928f6b461c7a1d78455aeb5cd428f",
         "backend/bluets/tests/oracle_support/ge5_preserved_decorator_roles.rs": "e010275f5513f0fb91319474c0104a2dcb35ffae",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -1462,7 +1462,7 @@
         "backend/bluets/tests/oracle_support/ge5_module_roles.rs": "db4b105d434e73c4ffb13c1253402dc4f6ada1f8",
         "backend/bluets/tests/oracle_support/ge5_native_defects.rs": "75ae2434b09237a2c2128c8eb4175086f2f978ad",
         "backend/bluets/tests/oracle_support/ge5_node_roles.rs": "5276aacdf94bc677f734d0d44fbc4a13ce1be4f7",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -1502,9 +1502,9 @@
       "inputs": {
         "backend/bluets/tests/fixtures/gm1_resolver_compositions/cases.json": "3fc298ea72f480564f148d748ede6c81f31422cc",
         "backend/bluets/tests/fixtures/gm1_resolver_compositions/reference.json": "549e93a34a8843b70321a260a98d31f50fd76df6",
-        "backend/bluets/tests/gm1_resolver_compositions.rs": "2b5a3ad2a4d8e805fc6b043f2a89144e74a52ce4",
-        "backend/bluets/tests/oracle_support/gm1_boundaries.rs": "97297568c42eee2745a606c73426a4bb54edb68a",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/gm1_resolver_compositions.rs": "d7c68aff70cdf01543541d40eae5f1763549dac4",
+        "backend/bluets/tests/oracle_support/gm1_boundaries.rs": "3460163f41f0b4f07c69ea92fea8b118cf3a0fc6",
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -1519,10 +1519,10 @@
         "backend/bluets/tests/fixtures/gm2_build_interop/reference.json": "908a30e8fd153bf46bdca76a486821f76d5f7006",
         "backend/bluets/tests/gm2_build_interop.rs": "80708698405cb1b445ad1cc20613064f8ba22091",
         "backend/bluets/tests/oracle_support/gm2_boundaries.rs": "f587f9781f92052ba69fafbb0c7a7f0160de0769",
-        "backend/bluets/tests/oracle_support/gm2_support.rs": "9d3a87a2450232267bb8fe4ce4efa2c71b30b085",
-        "backend/bluets/tests/oracle_support/gm2_watch.rs": "e86a2a1321b83d5582c17130a09adb4fcf27176e",
+        "backend/bluets/tests/oracle_support/gm2_support.rs": "b69975cc596e0ae9a764f8a876704722dac19324",
+        "backend/bluets/tests/oracle_support/gm2_watch.rs": "a4f30348f3d77cc03cb73c925fe43fdd50d3b5cc",
         "backend/bluets/tests/oracle_support/gm2_workflows.rs": "1898248ba731ce130eb5b055b89b27750f6eb302",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -1571,7 +1571,7 @@
         "backend/bluets/tests/fixtures/gt1_flow/cases.json": "2a47a75770e26fcf083d045464d70fdba6b92d21",
         "backend/bluets/tests/fixtures/gt1_flow/reference.json": "cfc00877d8e02b39d465d78e1422cf1ca52e74df",
         "backend/bluets/tests/fixtures/gt1_flow/stage1-order.json": "1c0d0334815af5b6ad0e91a36bdfb0c5757182cf",
-        "backend/bluets/tests/gt1_flow.rs": "1784bba36cc24a0154a3c63198ebe538886557e2",
+        "backend/bluets/tests/gt1_flow.rs": "8b658031129a9984f129388aa20d0d1cb50abfeb",
         "backend/bluets/tests/oracle_support/union_order.rs": "b127e1866b7211916754341465d5e3f251635ed0"
       }
     },
@@ -1680,7 +1680,7 @@
         "backend/bluets/tests/fixtures/gt9_classes/reference.json": "0a72240064e06c59008550cadebaddf2410f53d1",
         "backend/bluets/tests/gt9_classes.rs": "fc293e4ecddf5f52b3142487ce8e0585f897cd17",
         "backend/bluets/tests/oracle_support/gt9_boundaries.rs": "3615baff869dfd722146b972727260a27c300d67",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff"
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb"
       }
     },
     {
@@ -2109,7 +2109,7 @@
       ],
       "inputs": {
         "backend/bluets/tests/fixtures/project_build_corrupt_state/build-corrupt-state-matrix.tsv": "567f683ac73b02d489cbd54d346f9abf2e2fc2e7",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff",
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb",
         "backend/bluets/tests/project_build_corrupt_state.rs": "d5dca33cc1f37d9c3466cdd598665ec55127a0e4"
       }
     },
@@ -2120,7 +2120,7 @@
       ],
       "inputs": {
         "backend/bluets/tests/fixtures/project_build_equivalence/build-equivalence-matrix.tsv": "55df1d95b29ed701c404042f58b0d3b6009dacb6",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff",
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb",
         "backend/bluets/tests/project_build_equivalence.rs": "5d457de50e156c7483caec9c08c5d200a950c0bb"
       }
     },
@@ -2131,7 +2131,7 @@
       ],
       "inputs": {
         "backend/bluets/tests/fixtures/project_build_errors/build-error-matrix.tsv": "fba9ebee7b92968ad9178c7052bf5f81c2e87315",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff",
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb",
         "backend/bluets/tests/project_build_errors.rs": "2b27cc58425793634a8e3529d0225eca3652571f"
       }
     },
@@ -2143,7 +2143,7 @@
       ],
       "inputs": {
         "backend/bluets/tests/fixtures/project_build_freshness/build-freshness-matrix.tsv": "3405785f59a06aeea8db47acd59abd3c3e2ff2b6",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff",
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb",
         "backend/bluets/tests/oracle_support/symlink_support.rs": "34e78860731d94f9a9cee54fab417fbb2044e017",
         "backend/bluets/tests/project_build_freshness.rs": "e4fc18ce925f526b1bc28de6af20fe9e216d08c4"
       }
@@ -2156,7 +2156,7 @@
       ],
       "inputs": {
         "backend/bluets/tests/fixtures/project_build_invalidation/build-invalidation-matrix.tsv": "079516098ab72eaceb31d6bcd8176388dea2b09a",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff",
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb",
         "backend/bluets/tests/oracle_support/symlink_support.rs": "34e78860731d94f9a9cee54fab417fbb2044e017",
         "backend/bluets/tests/project_build_invalidation.rs": "628aba82beeb5cbf3a3a49f61e823e0dfadd6bbc"
       }
@@ -2180,7 +2180,7 @@
       ],
       "inputs": {
         "backend/bluets/tests/fixtures/project_build_watch/build-watch-matrix.tsv": "f1f9ec7d1e56dc500e042a2d634575ac640237c2",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff",
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb",
         "backend/bluets/tests/project_build_watch.rs": "01b02b6f62bf08123fd7e2601465fa10a67230fb"
       }
     },
@@ -2191,7 +2191,7 @@
       ],
       "inputs": {
         "backend/bluets/tests/fixtures/project_cache_key/cache-key-matrix.tsv": "c662250d5002637104b5750b0d868ed8b1139572",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff",
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb",
         "backend/bluets/tests/project_cache_key.rs": "d87a104fb50fed5cab7809fb9a4911aedeb49b8a"
       }
     },
@@ -2215,7 +2215,7 @@
       ],
       "inputs": {
         "backend/bluets/tests/fixtures/project_reference_owner_gate/owner-gate-matrix.tsv": "7e1c5d740de3e74dcc363fab15b51b20033e36af",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff",
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb",
         "backend/bluets/tests/oracle_support/symlink_support.rs": "34e78860731d94f9a9cee54fab417fbb2044e017",
         "backend/bluets/tests/project_reference_owner_gate.rs": "b666c477f9c0df1a65d468953eaeb1ee016d8362"
       }
@@ -2230,7 +2230,7 @@
       ],
       "inputs": {
         "backend/bluets/tests/fixtures/project_referenced_declarations/rebuild-matrix.tsv": "9442d5ff88f4ff38c33542acc990a9bc6439811f",
-        "backend/bluets/tests/oracle_support/project_paths.rs": "581e64bffa2b922d157545b59980ceffefb05aff",
+        "backend/bluets/tests/oracle_support/project_paths.rs": "3a5968c2379163fe48502ff694a8984d50b907cb",
         "backend/bluets/tests/oracle_support/symlink_support.rs": "34e78860731d94f9a9cee54fab417fbb2044e017",
         "backend/bluets/tests/project_referenced_declarations.rs": "01f846bee6096b30e6012a4a5bbcbcc9d05bceb1"
       }

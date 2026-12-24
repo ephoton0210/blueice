@@ -868,11 +868,8 @@ fn the_manager_reports_when_it_is_idle_and_refuses_work_after_shutting_down() {
         !manager.is_idle(),
         "a queued or running transfer is not idle"
     );
-    wait_until(|| manager.get(id).unwrap().state == TransferState::Completed);
-    assert!(
-        manager.is_idle(),
-        "a finished transfer leaves the process free to be torn down"
-    );
+    wait_until(|| manager.is_idle());
+    assert_eq!(manager.get(id).unwrap().state, TransferState::Completed);
 
     manager.shutdown();
     let refused = manager

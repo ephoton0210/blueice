@@ -8,7 +8,7 @@ const ts = require(support + '/load_typescript.cjs')(process.env.BLUEICE_BLUETSC
 const acorn = require(support + '/load_acorn.cjs')(process.env.BLUEICE_ACORN_ORACLE || 'acorn');
 const recorderBytes = fs.readFileSync(__filename);
 const relativeFixturePath = require(support + '/fixture_paths.cjs'), hash = x => crypto.createHash('sha256').update(x).digest('hex'), stable = x => JSON.stringify(x, (_, v) => v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b))) : v);
-const { executionScript } = require('./gc3_protocol.cjs');
+const { executionError, executionScript, redactCaptureRoot } = require('./gc3_protocol.cjs');
 function relative(name) { assert.equal(typeof name, 'string'); assert(name && name.split('/').every(p => p && p !== '.' && p !== '..') && !path.isAbsolute(name) && !/[\\:]/.test(name), 'bounded relative registry path ' + name); return name; }
 function record(registryPath, output) {
     assert.equal(ts.version, '5.9.3');
@@ -82,7 +82,7 @@ function record(registryPath, output) {
             const configPath = path.join(directory, 'tsconfig.json');
             fs.writeFileSync(configPath, JSON.stringify({ compilerOptions: options, files: roots }, null, 2) + '\n');
             const parsed = ts.parseJsonSourceFileConfigFileContent(ts.readJsonConfigFile(configPath, ts.sys.readFile), ts.sys, directory, {}, configPath), host = ts.createCompilerHost(parsed.options), original = host.getSourceFile, outputs = {}, writers = {};
-            host.getSourceFile = (filename, ...args) => { if (path.dirname(filename) !== library)
+            host.getSourceFile = (filename, ...args) => { if (path.relative(library, path.dirname(filename)) !== '')
                 return original(filename, ...args); const key = filename + JSON.stringify(args[0]); if (!libraryCache.has(key))
                 libraryCache.set(key, original(filename, ...args)); return libraryCache.get(key); };
             host.writeFile = (filename, text, bom, onError, sourceFiles) => { const name = relativeFixturePath(directory, filename); assert(name, 'Native output remains inside case'); relative(name); assert(!Object.hasOwn(form.files, name), 'Native artifact cannot overwrite authored support input'); outputs[name] = (bom ? '\ufeff' : '') + text; writers[name] = (sourceFiles || []).map(s => relativeFixturePath(directory, s.fileName)).filter(Boolean); fs.mkdirSync(path.dirname(filename), { recursive: true }); fs.writeFileSync(filename, outputs[name]); };
@@ -90,8 +90,8 @@ function record(registryPath, output) {
             for (const d of emitted.diagnostics)
                 if (!all.some(old => old.code === d.code && old.start === d.start && old.file === d.file))
                     all.push(d);
-            const diagnosticFile = filename => relativeFixturePath(directory, filename) || (path.dirname(filename) === library ? '<typescript-lib>/' + path.basename(filename) : filename);
-            const convert = d => ({ code: d.code, category: ts.DiagnosticCategory[d.category], file: d.file ? diagnosticFile(d.file.fileName) : null, start: d.start ?? null, length: d.length ?? null, message: ts.flattenDiagnosticMessageText(d.messageText, '\n').replaceAll(directory, '<root>'), related: (d.relatedInformation || []).map(convert) }), diagnostics = all.map(convert), selectedInputs = program.getSourceFiles().map(s => relativeFixturePath(directory, s.fileName)).filter(Boolean).sort(), libraryInputs = Object.fromEntries(program.getSourceFiles().filter(s => path.dirname(s.fileName) === library).map(s => [path.basename(s.fileName), hash(s.text)]));
+            const diagnosticFile = filename => relativeFixturePath(directory, filename) || (path.relative(library, path.dirname(filename)) === '' ? '<typescript-lib>/' + path.basename(filename) : filename);
+            const convert = d => ({ code: d.code, category: ts.DiagnosticCategory[d.category], file: d.file ? diagnosticFile(d.file.fileName) : null, start: d.start ?? null, length: d.length ?? null, message: redactCaptureRoot(ts.flattenDiagnosticMessageText(d.messageText, '\n'), [directory, fs.realpathSync.native(directory)]), related: (d.relatedInformation || []).map(convert) }), diagnostics = all.map(convert), selectedInputs = program.getSourceFiles().map(s => relativeFixturePath(directory, s.fileName)).filter(Boolean).sort(), libraryInputs = Object.fromEntries(program.getSourceFiles().filter(s => path.relative(library, path.dirname(s.fileName)) === '').map(s => [path.basename(s.fileName), hash(s.text)]));
             const syntax = [];
             for (const [name, text] of Object.entries(outputs)) {
                 if (!/\.(?:js|mjs|cjs|jsx)$/.test(name))
@@ -130,7 +130,7 @@ function record(registryPath, output) {
                 delete env.NODE_PATH;
                 delete env.NODE_OPTIONS;
                 const run = cp.spawnSync(process.execPath, ['-e', script, filename], { cwd: directory, env, encoding: 'utf8', timeout: 15000, maxBuffer: 16 * 1024 * 1024 });
-                execution = { entry, format: esm ? 'ESM' : 'CommonJS', command: [process.execPath, '-e', script, '<root>/' + entry], exit: run.status, signal: run.signal, error: run.error ? String(run.error) : null, stdout: (run.stdout || '').replaceAll(directory, '<root>'), stderr: (run.stderr || '').replaceAll(directory, '<root>'), physicalJavaScriptSha256: hash(fs.readFileSync(filename)) };
+                execution = { entry, format: esm ? 'ESM' : 'CommonJS', command: [process.execPath, '-e', script, '<root>/' + entry], exit: run.status, signal: run.signal, error: run.error ? String(run.error) : null, stdout: (run.stdout || '').replaceAll(directory, '<root>'), stderr: executionError(run.stderr, [directory, fs.realpathSync.native(directory)]), physicalJavaScriptSha256: hash(fs.readFileSync(filename)) };
             }
             const row = { id, form: form.id, family: form.family, configuration: configuration.id, identity, entry: form.entry, resolvedEntry, roots, options, emitMode: configuration.emitMode, sources: Object.fromEntries(Object.entries(form.files).map(([n, t]) => [n, hash(t)])), verdict: diagnostics.some(d => d.category === 'Error') ? 'reject' : 'accept', diagnostics, emitSkipped: emitted.emitSkipped, selectedInputs, libraryInputs, files: Object.keys(outputs).sort(), outputs, outputSha256: Object.fromEntries(Object.entries(outputs).map(([n, t]) => [n, hash(t)])), syntax, execution, preservedSyntax, directory: path.relative(output, directory) };
             cases.push(row);

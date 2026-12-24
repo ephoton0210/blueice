@@ -47,7 +47,7 @@ fn wait_for(path: &Path, timeout: Duration) -> bool {
 /// retry (bind vs. listen race) is needed.
 fn connect(path: &Path) -> std::io::Result<UnixStream> {
     let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
+    let stream = loop {
         match UnixStream::connect(path) {
             Err(error)
                 if matches!(
@@ -57,9 +57,11 @@ fn connect(path: &Path) -> std::io::Result<UnixStream> {
             {
                 thread::sleep(Duration::from_millis(10));
             }
-            result => return result,
+            result => break result?,
         }
-    }
+    };
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    Ok(stream)
 }
 
 /// `blueice-core` is a sibling workspace binary, not this crate's own

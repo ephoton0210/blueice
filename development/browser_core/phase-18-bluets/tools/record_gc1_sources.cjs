@@ -6,6 +6,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {spawnSync} = require('node:child_process');
+const virtualCompilerHost = require('./virtual_compiler_host.cjs');
 const root = path.resolve(__dirname, '../../../..');
 const load = require(path.join(root, 'backend/bluets/tests/fixtures/oracle_support/load_typescript.cjs'));
 const ts = load(process.env.BLUEICE_BLUETSC_ORACLE || 'tsc');
@@ -19,10 +20,10 @@ const cases = input.cases.map(row => {
     const host = ts.createCompilerHost(options);
     const read = host.getSourceFile;
     host.getSourceFile = (file, version, ...args) => {
-        if (file === name) return ts.createSourceFile(file, row.source, version, true);
         if (!libraryCache.has(file)) libraryCache.set(file, read(file, version, ...args));
         return libraryCache.get(file);
     };
+    virtualCompilerHost(ts, host, [[name, row.source]]);
     let javascript;
     host.writeFile = (file, text) => { if (file.endsWith('.js')) javascript = text; };
     const program = ts.createProgram([name], options, host);

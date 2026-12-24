@@ -26,16 +26,20 @@ function executables(messages, inventory) {
 
 // Cargo emits both the normal bin and a bin unit-test harness. Only the former
 // is the compiler used by public CLI oracles; target.test describes capability.
-function compilerGuard(messages, expected) {
-  if (expected === undefined) return null;
-  if (!/^[a-f0-9]{64}$/.test(expected)) throw Error('invalid expected compiler SHA-256');
+function compilerExecutable(messages) {
   const paths = new Set(messages.filter(message =>
     message.reason === 'compiler-artifact' && message.target?.name === 'bluetsc' &&
     Array.isArray(message.target.kind) && message.target.kind.includes('bin') &&
     message.profile?.test === false && typeof message.executable === 'string')
     .map(message => path.resolve(message.executable)));
   if (paths.size !== 1) throw Error('expected exactly one normal bluetsc Cargo executable; found ' + paths.size);
-  const executable = [...paths][0];
+  return [...paths][0];
+}
+
+function compilerGuard(messages, expected) {
+  if (expected === undefined) return null;
+  if (!/^[a-f0-9]{64}$/.test(expected)) throw Error('invalid expected compiler SHA-256');
+  const executable = compilerExecutable(messages);
   const check = () => {
     const actual = crypto.createHash('sha256').update(fs.readFileSync(executable)).digest('hex');
     if (actual !== expected) throw Error(`compiler SHA-256 changed: ${executable}; expected ${expected}; got ${actual}`);
@@ -260,7 +264,7 @@ function parseArguments(args) {
   return {output: args[1], staged, jobs};
 }
 
-module.exports = { executables, compilerGuard, testNames, summary, toolHashes, suiteJobs, runSuites, parseArguments };
+module.exports = { executables, compilerExecutable, compilerGuard, testNames, summary, toolHashes, suiteJobs, runSuites, parseArguments };
 
 if (require.main === module) {
   try {

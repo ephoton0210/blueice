@@ -20,6 +20,32 @@ fn observations() -> (Value, Value) {
 }
 
 #[test]
+fn a_property_alias_stays_narrowed_after_updating_the_referenced_object() {
+    for annotation in ["metadata?: { count: number }", "metadata: Metadata<false>"] {
+        let source = format!(
+            "type Metadata<T> = T extends true ? {{ count: number }} : {{ count: number }} | undefined;\n\
+             export function record(context: {{ {annotation} }}) {{\n\
+               const metadata = context.metadata;\n\
+               if (metadata) {{\n\
+                 metadata.count = 42;\n\
+                 const count: number = metadata.count;\n\
+               }}\n\
+             }}"
+        );
+        let compilation = compile(
+            "entry.ts",
+            &MapLoader::from([ModuleSource::new("entry.ts", source)]),
+            CompilerOptions::default(),
+        );
+        assert!(
+            !compilation.has_errors(),
+            "{annotation}: {:#?}",
+            compilation.diagnostics
+        );
+    }
+}
+
+#[test]
 fn first_stage_retains_raw_native_and_bluets_order_observations() {
     let raw: Value =
         serde_json::from_str(include_str!("fixtures/gt1_flow/stage1-order.json")).unwrap();

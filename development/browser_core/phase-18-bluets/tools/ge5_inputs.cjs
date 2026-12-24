@@ -54,4 +54,9 @@ function write(base, files) {
     fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, text);
   }
 }
-module.exports = { parents, coordinate, resolve, write, sha256 };
+function compilerPath(root, env = process.env, platform = process.platform) {
+  return env.BLUEICE_GE5_CLI_BINARY || path.join(root, 'target', 'debug',
+    platform === 'win32' ? 'bluetsc.exe' : 'bluetsc');
+}
+
+module.exports = { parents, coordinate, resolve, write, sha256, compilerPath };

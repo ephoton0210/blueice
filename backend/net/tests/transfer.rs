@@ -843,7 +843,7 @@ fn repeatedly_stalled_reads_are_bounded_instead_of_accumulating_threads_forever(
     let dest = rig.dest("f.bin");
     let options = DownloadOptions {
         max_connections: 1,
-        stall_timeout: Duration::from_millis(100),
+        stall_timeout: Duration::from_millis(250),
         max_retries: 100,
         retry_backoff_base: Duration::from_millis(1),
         retry_backoff_max: Duration::from_millis(2),
@@ -858,7 +858,9 @@ fn repeatedly_stalled_reads_are_bounded_instead_of_accumulating_threads_forever(
     rig.server.serve("/f.bin", Resource::new(body(4 * MIB)));
     let (probed, clearance) = rig.review("/f.bin", &dest, &options);
     rig.server.update("/f.bin", |resource| {
-        resource.stall_after = Some(50 * KIB);
+        // Send headers only so each revoked worker is blocked waiting for
+        // body data, even when the client hasn't been scheduled promptly.
+        resource.stall_after = Some(0);
         resource.stall_times = 3;
         resource.stall_hold = Duration::from_secs(8);
     });
@@ -874,7 +876,7 @@ fn repeatedly_stalled_reads_are_bounded_instead_of_accumulating_threads_forever(
     )
     .unwrap();
     let failed = transfer
-        .wait_timeout(Duration::from_secs(2))
+        .wait_timeout(Duration::from_secs(4))
         .expect("the abandoned-worker limit must fail rather than wait for stuck reads");
 
     assert_eq!(failed.state, TransferState::Failed, "{failed:?}");

@@ -5,6 +5,17 @@
 use super::*;
 
 fn connect_ui_frontend(path: &Path, timeout: Duration) -> std::io::Result<UnixStream> {
+    connect_ui_frontend_with_retry(path, timeout, || {
+        thread::sleep(Duration::from_millis(10));
+        Ok(())
+    })
+}
+
+fn connect_ui_frontend_with_retry(
+    path: &Path,
+    timeout: Duration,
+    mut before_retry: impl FnMut() -> std::io::Result<()>,
+) -> std::io::Result<UnixStream> {
     let deadline = Instant::now() + timeout;
     loop {
         match UnixStream::connect(path) {
@@ -15,7 +26,7 @@ fn connect_ui_frontend(path: &Path, timeout: Duration) -> std::io::Result<UnixSt
                     std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
                 ) && Instant::now() < deadline =>
             {
-                thread::sleep(Duration::from_millis(10));
+                before_retry()?;
             }
             Err(error) => return Err(error),
         }
@@ -67,52 +78,35 @@ fn frontend_connection_waits_for_a_socket_to_become_listening() {
     let socket = unique_socket_path("ui-readiness");
     let _ = std::fs::remove_file(&socket);
     drop(UnixListener::bind(&socket).unwrap());
-    let endpoint = socket.clone();
-    let worker = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(50));
-        let result = (|| -> std::io::Result<()> {
-            std::fs::remove_file(&endpoint)?;
-            let listener = UnixListener::bind(&endpoint)?;
-            listener.set_nonblocking(true)?;
-            let deadline = Instant::now() + Duration::from_secs(5);
-            let mut stream = loop {
-                match listener.accept() {
-                    Ok((stream, _)) => break stream,
-                    Err(error)
-                        if error.kind() == std::io::ErrorKind::WouldBlock
-                            && Instant::now() < deadline =>
-                    {
-                        thread::sleep(Duration::from_millis(5));
-                    }
-                    Err(error) => return Err(error),
-                }
-            };
-            stream.set_nonblocking(false)?;
-            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-            stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-            let mut request = [0];
-            stream.read_exact(&mut request)?;
-            assert_eq!(request, [7]);
-            stream.write_all(&[8])
-        })();
-        let _ = std::fs::remove_file(endpoint);
-        result
-    });
-    let result = connect_ui_frontend(&socket, Duration::from_secs(5)).and_then(|mut stream| {
-        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-        stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-        stream.write_all(&[7])?;
-        let mut reply = [0];
-        stream.read_exact(&mut reply)?;
-        assert_eq!(reply, [8]);
+    // Install the listener only after a real connection attempt rejected the
+    // stale socket. The successful retry queues a connection before accept.
+    let mut listener = None;
+    let result = connect_ui_frontend_with_retry(&socket, Duration::from_secs(5), || {
+        std::fs::remove_file(&socket)?;
+        listener = Some(UnixListener::bind(&socket)?);
         Ok(())
+    })
+    .and_then(|mut frontend| {
+        let listener = listener.ok_or_else(|| std::io::Error::other("frontend did not retry"))?;
+        listener.set_nonblocking(true)?;
+        let (mut server, _) = listener.accept()?;
+        server.set_nonblocking(false)?;
+        server.set_read_timeout(Some(Duration::from_secs(5)))?;
+        server.set_write_timeout(Some(Duration::from_secs(5)))?;
+        frontend.set_read_timeout(Some(Duration::from_secs(5)))?;
+        frontend.set_write_timeout(Some(Duration::from_secs(5)))?;
+
+        frontend.write_all(&[7])?;
+        let mut request = [0];
+        server.read_exact(&mut request)?;
+        server.write_all(&[8])?;
+        let mut reply = [0];
+        frontend.read_exact(&mut reply)?;
+        Ok((request, reply))
     });
-    let server = worker.join().unwrap();
-    assert!(
-        result.is_ok(),
-        "frontend readiness: {result:?}; server: {server:?}"
-    );
-    server.unwrap();
+    let cleanup = std::fs::remove_file(&socket);
+    assert_eq!(result.expect("frontend and server exchange"), ([7], [8]));
+    cleanup.unwrap();
     assert!(!socket.exists());
 }
 

@@ -29,7 +29,8 @@ function selected(base) {
         const info = JSON.parse(fs.readFileSync(file, 'utf8'));
         for (const name of info.fileNames || []) {
           const absolute = path.resolve(directory, name);
-          if (absolute.startsWith(base + '/')) inputs.add(path.relative(base, absolute).replaceAll(path.sep, '/'));
+          const relative = native.relativeProjectPath(base, absolute);
+          if (relative !== null) inputs.add(relative);
         }
       }
     }
@@ -142,8 +143,9 @@ function nativeStep() {
   const request = JSON.parse(fs.readFileSync(0, 'utf8'));
   const workflow = input.state.find(row => row.id === request.workflow);
   assert(workflow);
-  const base = fs.realpathSync(request.root);
-  assert(base.startsWith(fs.realpathSync(os.tmpdir()) + path.sep), 'native consumer must use a temporary project');
+  const base = native.canonicalProjectRoot(request.root);
+  assert(native.relativeProjectPath(native.canonicalProjectRoot(os.tmpdir()), base) !== null,
+    'native consumer must use a temporary project');
   const consumedState = native.programState(ts, base, workflow);
   const result = native.build(ts, base, false);
   console.log(JSON.stringify({...result, consumedState, programState: native.programState(ts, base, workflow)}));
