@@ -105,7 +105,8 @@ jobs:
           - { label: "macOS 26 arm64", os: macos-26 }
           # The full Intel suite exceeds the six-hour hosted runner limit.
           # Intel jobs share a workspace build and run complementary tests.
-          - { label: "macOS 26 x86_64", os: macos-26-intel, workspace_shard: workspace }
+          - { label: "macOS 26 x86_64", os: macos-26-intel, workspace_shard: workspace-rest }
+          - { label: "macOS 26 x86_64 / BlueTS workspace", os: macos-26-intel, workspace_shard: workspace-bluets, cache_key: "macOS 26 x86_64" }
           - { label: "macOS 26 x86_64 / BlueTS GE1–4 and diagnostics", os: macos-26-intel, workspace_shard: bluets-ge1-4, cache_key: "macOS 26 x86_64" }
           - { label: "macOS 26 x86_64 / BlueTS GE5", os: macos-26-intel, workspace_shard: bluets-ge5, cache_key: "macOS 26 x86_64" }
           - { label: "macOS 15 arm64", os: macos-15 }

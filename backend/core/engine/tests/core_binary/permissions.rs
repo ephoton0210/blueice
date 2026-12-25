@@ -544,8 +544,8 @@ fn private_parent_revoke_removes_published_ui_and_network_rules_before_acknowled
         .stdout(Stdio::piped())
         .spawn()
         .expect("failed to spawn core with optional published effects");
-    assert!(wait_for(&core_socket, Duration::from_secs(15)));
-    let mut frontend = UnixStream::connect(&core_socket).unwrap();
+    let mut frontend = connect_with_retry(&core_socket, Duration::from_secs(15))
+        .expect("core never accepted a frontend connection");
     frontend
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();

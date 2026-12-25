@@ -16,6 +16,7 @@ on:
           - navigation
           - workspace
           - navigation-stages
+          - workspace-stages
 
 permissions:
   contents: read
@@ -35,7 +36,7 @@ jobs:
       matrix:
         workspace_shard: ${{ fromJSON(startsWith(inputs.check, 'workspace') && '["workspace","bluets-ge1-4","bluets-ge5"]' || '["navigation"]') }}
     env:
-      BLUEICE_NAV_DIAGNOSTICS: ${{ inputs.check == 'navigation-stages' && '1' || '0' }}
+      BLUEICE_NAV_DIAGNOSTICS: ${{ endsWith(inputs.check, '-stages') && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -74,7 +75,7 @@ jobs:
         if: inputs.check == 'navigation'
         run: cargo test --locked -p blueice-engine --test core_binary -- --nocapture --test-threads=2
       - name: Checkout pinned Test262 corpus
-        if: inputs.check == 'workspace'
+        if: startsWith(inputs.check, 'workspace')
         uses: actions/checkout@v4
         env:
           GIT_CONFIG_COUNT: "1"
@@ -86,11 +87,49 @@ jobs:
           path: development/browser_core/reference/test262
           persist-credentials: false
       - uses: actions/setup-node@v4
-        if: inputs.check == 'workspace'
+        if: startsWith(inputs.check, 'workspace')
         with:
           node-version: 24
+      - name: Checkout pinned CLDR JSON provider source
+        if: startsWith(inputs.check, 'workspace')
+        uses: actions/checkout@v4
+        with:
+          repository: unicode-org/cldr-json
+          ref: 26a79cb42bfcc90def764102aa2af126d9ef3108
+          path: development/browser_core/reference/cldr-json
+          persist-credentials: false
+          # The packages live under the repository's own `cldr-json/`
+          # directory, which is also the root the generators are given.
+          sparse-checkout: |
+            cldr-json/cldr-bcp47/bcp47
+            cldr-json/cldr-core
+            cldr-json/cldr-localenames-full/main
+            cldr-json/cldr-dates-full/main
+      - name: Verify pinned CLDR provider is reproducible
+        if: startsWith(inputs.check, 'workspace')
+        shell: bash
+        run: |
+          cldr=development/browser_core/reference/cldr-json
+          tools=backend/ecma402/tools
+          data=backend/ecma402/src/locale_data
+          node $tools/generate_cldr_display_names.mjs \
+            $cldr/cldr-json $cldr/display_names_data.verify.b64
+          node $tools/compare_cldr_payloads.mjs \
+            $data/display_names_data.b64 $cldr/display_names_data.verify.b64
+          node $tools/generate_cldr_date_time_formats.mjs \
+            $cldr/cldr-json \
+            $cldr/date_time_formats_data.verify.b64 \
+            $cldr/date_time_append_items_data.verify.b64
+          node $tools/compare_cldr_payloads.mjs \
+            $data/date_time_formats_data.b64 $cldr/date_time_formats_data.verify.b64
+          node $tools/compare_cldr_payloads.mjs \
+            $data/date_time_append_items_data.b64 $cldr/date_time_append_items_data.verify.b64
+          node $tools/generate_cldr_locale_information.mjs \
+            $cldr/cldr-json $cldr/locale_information_data.verify.b64
+          node $tools/compare_cldr_payloads.mjs \
+            $data/locale_information_data.b64 $cldr/locale_information_data.verify.b64
       - name: Fetch the WPT tree-construction corpus
-        if: inputs.check == 'workspace'
+        if: startsWith(inputs.check, 'workspace')
         shell: bash
         run: |
           set -euo pipefail
