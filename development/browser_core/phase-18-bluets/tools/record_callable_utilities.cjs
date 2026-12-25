@@ -8,6 +8,8 @@ const fs = require('node:fs'), path = require('node:path'), os = require('node:o
 const {spawnSync} = require('node:child_process');
 const {createHash} = require('node:crypto');
 const repo = path.resolve(__dirname, '../../../..');
+const relativeFixturePath = require(path.join(repo,
+    'backend/bluets/tests/fixtures/oracle_support/fixture_paths.cjs'));
 const resolve = require(path.join(repo, 'backend/bluets/tests/fixtures/oracle_support/resolve_package.cjs'));
 const implementation = resolve(process.env.BLUEICE_BLUETSC_ORACLE, 'typescript', 'lib/typescript.js');
 const ts = require(implementation); assert.equal(ts.version, '5.9.3');
@@ -43,7 +45,8 @@ function compile(root, files, options, emit) {
   const errors = ts.sortAndDeduplicateDiagnostics(ts.getPreEmitDiagnostics(program));
   if (emit && errors.length === 0) program.emit();
   return {accepts: errors.length === 0, diagnostics: errors.map(d => diagnostic(d, root)), output,
-    selectedInputs: program.getSourceFiles().map(file => path.relative(root, file.fileName).replaceAll('\\', '/')).filter(name => !name.startsWith('../')).sort()};
+    selectedInputs: program.getSourceFiles().map(file => relativeFixturePath(root, file.fileName))
+    .filter(name => name !== null).sort()};
 }
 try {
   const cases = [];

@@ -11,6 +11,7 @@ const {spawnSync} = require('node:child_process');
 const {pathToFileURL} = require('node:url');
 const crypto = require('node:crypto');
 const {owned, write, imports} = require('./gm1_observations.cjs');
+const redactRoot = require('../../../../backend/bluets/tests/fixtures/oracle_support/redact_root.cjs');
 
 const sorted = value => Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)));
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
@@ -40,7 +41,7 @@ function collect(root, inputs) {
 function diagnostic(ts, root, item) {
   return {
     code: item.code,
-    message: ts.flattenDiagnosticMessageText(item.messageText, '\n').replaceAll(root, '<root>'),
+    message: redactRoot(ts.flattenDiagnosticMessageText(item.messageText, '\n'), root),
     module: item.file ? path.relative(root, path.resolve(root, item.file.fileName)).replaceAll(path.sep, '/') : null,
     start: item.start ?? null, length: item.length ?? null,
     related: (item.relatedInformation || []).map(value => diagnostic(ts, root, value)),

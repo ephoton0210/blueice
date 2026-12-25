@@ -11,7 +11,7 @@ mod more_types;
 mod operators;
 
 impl ModuleChecker<'_> {
-    fn scope_values(&self) -> BTreeMap<String, Type> {
+    pub(in crate::checker::module) fn scope_values(&self) -> BTreeMap<String, Type> {
         let mut values = self.values.clone();
         for (name, signatures) in &self.functions {
             if !matches!(values.get(name), Some(Type::Intersection(parts)) if parts.iter().any(|part| matches!(part, Type::Record(_))))

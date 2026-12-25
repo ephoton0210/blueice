@@ -5,6 +5,7 @@
 //! Postfix receiver ranges preserve precedence and nested argument boundaries.
 
 use super::{explicit_generic_call_close, split_call_arguments, Token, TokenKind};
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 pub(super) struct MemberCall<'a> {
@@ -72,11 +73,26 @@ pub(super) fn indexed_call_parts(
 fn postfix_starts(tokens: &[Token], is_generic: impl Fn(usize) -> bool) -> Vec<usize> {
     let mut starts = vec![0; tokens.len()];
     let mut parents = Vec::new();
+    let mut loop_operators = BTreeSet::new();
     let mut start = 0;
     let mut index = 0;
     while index < tokens.len() {
         let token = &tokens[index];
         starts[index] = start;
+        if token.is("for")
+            && !index
+                .checked_sub(1)
+                .is_some_and(|previous| tokens[previous].is(".") || tokens[previous].is("?."))
+            && tokens
+                .get(index + 1)
+                .is_some_and(|next| next.is("(") || next.is("await"))
+        {
+            if let Some(operator) =
+                super::scopes::targets::for_of_operator(tokens, index, |_| false)
+            {
+                loop_operators.insert(operator);
+            }
+        }
         if token.kind == TokenKind::Identifier && is_generic(token.start) {
             if let Some(close) = explicit_generic_call_close(tokens, index) {
                 starts[index..=close].fill(start);
@@ -104,7 +120,7 @@ fn postfix_starts(tokens: &[Token], is_generic: impl Fn(usize) -> bool) -> Vec<u
                     start = index + 1;
                 }
             }
-            _ if boundary(tokens, index) => start = index + 1,
+            _ if loop_operators.remove(&index) || boundary(tokens, index) => start = index + 1,
             _ => {}
         }
         index += 1;

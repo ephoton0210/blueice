@@ -17,7 +17,7 @@ assert.equal(process.argv[2], 'legacy-whole');
 const observations = JSON.parse(fs.readFileSync(0, 'utf8'));
 const selected = input.cases.flatMap((row, index) => row.form === 'ge2_module_helpers/legacy-parameter-decorator' ? [index] : []);
 assert.deepEqual(observations.map(row => row.index), selected); assert.equal(selected.length, 363);
-const compilerSha256 = graph.sha256(fs.readFileSync(path.join(root, 'target/debug/bluetsc'))), verified = [], failures = [], executions = [];
+const compilerSha256 = graph.sha256(fs.readFileSync(graph.compilerPath(root))), verified = [], failures = [], executions = [];
 const probeOnly = process.env.BLUEICE_GE5_ROLE_PROBE_ONLY === '1';
 for (const row of observations) {
   const specification = input.cases[row.index], original = graph.resolve(input, specification, parents), expected = reference.cases[row.index];

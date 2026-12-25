@@ -577,9 +577,9 @@ fn a_face_can_tell_whether_it_slants_by_axis() {
 
 #[test]
 fn a_page_faces_metrics_are_unrounded_and_follow_its_size_adjust() {
-    // Roboto is registered once for the whole test binary, so use a face of this test's own: the
-    // bold file, which no other test here sets a size-adjust on.
-    let id = web::register(WOFF2_BOLD).expect("a face");
+    // The registry deduplicates fonts by content. Use a fixture exclusive to this test because
+    // it changes the face's size-adjust while other tests measure text in parallel.
+    let id = web::register(include_bytes!("../assets/DejaVuSans-BoldOblique.ttf")).expect("a face");
     let (a, d) = ascent_descent_in(16.0, false, false, Some(id));
     assert!(web::is_page_face(id));
     assert!(

@@ -700,6 +700,10 @@ fn the_browsing_tools_still_work_over_the_same_protocol_alongside_the_download_t
         "a navigation core refuses is reported, not swallowed"
     );
 
+    let no_effect = mcp.call("click", json!({"node_id": 0}));
+    assert!(!no_effect.is_error, "{}", no_effect.text);
+    assert_eq!(no_effect.json()["snapshot"]["url"], expected.as_str());
+
     // Clicking a link follows it, exactly as a human click would.
     let clicked = mcp.call("click", json!({"node_id": link}));
     assert!(!clicked.is_error, "{}", clicked.text);

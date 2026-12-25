@@ -294,17 +294,12 @@ pub(super) fn wrap(
                 });
                 let end = bindings::class_end(&tokens, index)
                     .ok_or_else(|| unsupported(module, "System class body was not retained"))?;
+                // The retained class becomes an assignment, whose terminator
+                // carries the end of the original declaration.
                 edits.push(TextEdit {
                     start: tokens[end].end,
                     end: tokens[end].end,
                     replacement: format!("{};", relocations::source_anchor(tokens[end].end)),
-                });
-                // The retained class declaration becomes an assignment.
-                // Its closing brace no longer separates the next statement.
-                edits.push(TextEdit {
-                    start: tokens[end].end,
-                    end: tokens[end].end,
-                    replacement: ";".into(),
                 });
             }
         }

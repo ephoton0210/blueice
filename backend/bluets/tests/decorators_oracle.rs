@@ -83,7 +83,8 @@ class C2 {
   static { rec("static block this===C2: " + (this === C2)); }
   v: number = 2;
 }
-rec("C2 " + C2.name + " " + anyOf(C2).added + " " + anyOf(C2).kind + " " + new C2().extra);
+// The replacement's additional property exists at runtime outside C2's declared type.
+rec("C2 " + C2.name + " " + anyOf(C2).added + " " + anyOf(C2).kind + " " + anyOf(new C2()).extra);
 class Keep { static s: number = 1; static self: any = this; static { rec("keep static block " + this.name); } v: number = 2; }
 @tag("keep") class Kept { static s: number = 1; static self: any = this; static { rec("kept static block this===Kept " + (this === Kept)); } v: number = 3; }
 rec("Kept " + Kept.name + " " + (Kept.self === Kept) + " " + new Kept().v);
