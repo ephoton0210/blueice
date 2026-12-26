@@ -17,7 +17,7 @@ const forms = new Set(['class-expression-named', 'class-expression-anonymous', '
 assert.deepEqual(observations.map(row => row.index), input.cases.flatMap((row, index) => forms.has(row.form)
   && graph.resolve(input, row, parents).options.module === 'CommonJS' ? [index] : []));
 assert.equal(observations.length, 57);
-const compilerSha256 = graph.sha256(fs.readFileSync(path.join(root, 'target/debug/bluetsc')));
+const compilerSha256 = graph.sha256(fs.readFileSync(graph.compilerPath(root)));
 const start = (view, node) => node.getStart(view.source);
 function compare(native, actual, original, options) {
   assert.deepEqual(actual.decoded.metadata, native.decoded.metadata);

@@ -8,6 +8,8 @@ const fs = require('node:fs'), path = require('node:path'), os = require('node:o
 const {spawnSync} = require('node:child_process');
 const {createHash} = require('node:crypto');
 const repo = path.resolve(__dirname, '../../../..');
+const relativeFixturePath = require(path.join(repo,
+    'backend/bluets/tests/fixtures/oracle_support/fixture_paths.cjs'));
 const resolve = require(path.join(repo, 'backend/bluets/tests/fixtures/oracle_support/resolve_package.cjs'));
 const implementation = resolve(process.env.BLUEICE_BLUETSC_ORACLE, 'typescript', 'lib/typescript.js');
 const ts = require(implementation), acorn = require(resolve(process.env.BLUEICE_ACORN_ORACLE, 'acorn', 'dist/acorn.js'));
@@ -59,7 +61,8 @@ function consumer(cwd, options, source, declarations) {
   };
   const roots = ['consumer.ts', ...Object.keys(declarations)].sort();
   const program = ts.createProgram(roots.map(name => path.join(cwd, name)), {...options, noEmit: true}, host);
-  const files = program.getSourceFiles().map(file => path.relative(cwd, file.fileName).replaceAll('\\', '/')).filter(name => !name.startsWith('../')).sort();
+  const files = program.getSourceFiles().map(file => relativeFixturePath(cwd, file.fileName))
+    .filter(name => name !== null).sort();
   assert.deepEqual(files, roots, 'consumer did not select only the emitted declarations');
   const diagnostics = ts.sortAndDeduplicateDiagnostics(ts.getPreEmitDiagnostics(program)).map(d => diagnostic(d, cwd));
   return {accepts: diagnostics.length === 0, diagnostics};

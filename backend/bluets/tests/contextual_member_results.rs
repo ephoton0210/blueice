@@ -124,13 +124,23 @@ fn constrained_assertion_budget_exhaustion_refuses_without_artifacts() {
     }
 }
 
+fn contextual_member_verifier() -> Command {
+    let mut command = Command::new("node");
+    // macOS can report /var as part of the temporary path. The native CLI
+    // requires real directory components for its private owner state.
+    if cfg!(unix) {
+        command.env("TMPDIR", std::env::temp_dir().canonicalize().unwrap());
+    }
+    command
+}
+
 #[test]
 fn constrained_assertions_preserve_widened_literal_and_union_overlap() {
     let compiler = std::env::var_os("BLUEICE_CONTEXTUAL_MEMBER_COMPILER")
         .unwrap_or_else(|| env!("CARGO_BIN_EXE_bluetsc").into());
     let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../development/browser_core/phase-18-bluets/tools/verify_assertion_overlap.cjs");
-    let output = Command::new("node")
+    let output = contextual_member_verifier()
         .arg(script)
         .arg(compiler)
         .arg(include_str!(
@@ -157,7 +167,7 @@ fn contextual_member_results_match_the_complete_native_contract() {
     let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
         "../../development/browser_core/phase-18-bluets/tools/verify_contextual_member_results.cjs",
     );
-    let output = Command::new("node")
+    let output = contextual_member_verifier()
         .arg(script)
         .arg(compiler)
         .output()

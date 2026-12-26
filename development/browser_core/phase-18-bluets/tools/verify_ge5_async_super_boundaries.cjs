@@ -7,7 +7,7 @@ const root = path.resolve(__dirname, '../../../..'), graph = require('./ge5_inpu
 const {stream} = require('./ge5_role_stream.cjs');
 const input = require(path.join(root, 'backend/bluets/tests/fixtures/ge5_source_maps/cases.json')), reference = require(path.join(root, 'backend/bluets/tests/fixtures/ge5_source_maps/reference.json')), parents = graph.parents(root, input);
 const ts = require(path.join(root, 'backend/bluets/tests/fixtures/oracle_support/load_typescript.cjs'))(process.env.BLUEICE_BLUETSC_ORACLE || 'tsc');
-const observations = JSON.parse(fs.readFileSync(0, 'utf8')), compilerSha256 = graph.sha256(fs.readFileSync(path.join(root, 'target/debug/bluetsc')));
+const observations = JSON.parse(fs.readFileSync(0, 'utf8')), compilerSha256 = graph.sha256(fs.readFileSync(graph.compilerPath(root)));
 const targets = observations.every(row => row.options.target === 'ES5') ? ['ES5'] : ['ES2015', 'ES2016'];
 assert.deepEqual(observations.map(row => row.index), input.cases.flatMap((row, index) => row.form === 'ge1_downlevel/async-super-method' && targets.includes(graph.resolve(input, row, parents).options.target) ? [index] : []));
 const verified = [], failures = [];

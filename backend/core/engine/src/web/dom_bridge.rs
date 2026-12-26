@@ -87,6 +87,7 @@ pub(crate) trait RemoteQueries {
     /// A node's decoded picture.
     fn image(&self, node: NodeId) -> Option<std::sync::Arc<blueice_image::RasterImage>>;
     /// The page laid out again: what was asked before may have a new answer.
+    #[cfg(unix)]
     fn forget(&self);
 }
 

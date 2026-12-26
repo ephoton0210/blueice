@@ -35,7 +35,7 @@ impl ScopeModel<'_> {
                 }
                 Declaration::Variable(variable) => self.variable(variable, scope),
                 Declaration::Function(function) => {
-                    let result = function.return_type.clone().or_else(|| {
+                    let bound = || {
                         (scope == 0)
                             .then(|| {
                                 self.scopes[0]
@@ -44,18 +44,16 @@ impl ScopeModel<'_> {
                                     .map(|binding| binding.declared_type.clone())
                             })
                             .flatten()
-                    });
-                    self.value(
-                        scope,
-                        &function.name,
-                        0,
-                        false,
-                        false,
-                        overloads
-                            .get(&function.name)
-                            .cloned()
-                            .unwrap_or_else(|| function_type(&function.parameters, &result)),
-                    );
+                    };
+                    // Module bindings already contain the complete callable type.
+                    let value = overloads
+                        .get(&function.name)
+                        .cloned()
+                        .or_else(bound)
+                        .unwrap_or_else(|| {
+                            function_type(&function.parameters, &function.return_type)
+                        });
+                    self.value(scope, &function.name, 0, false, false, value);
                     self.binding_kind(scope, &function.name, BindingKind::Function);
                     self.function(function, scope);
                 }

@@ -18,7 +18,7 @@ const group='literal-replacement-order',counts=new Map([['literal-methods',67],[
 const observations = JSON.parse(fs.readFileSync(0, 'utf8'));
 const selected = input.cases.flatMap((row, index) => row.form === 'ge3_decorator_compositions/'+group ? [index] : []);
 assert.deepEqual(observations.map(row => row.index), selected); assert.equal(selected.length, counts.get(group));
-const compilerSha256 = graph.sha256(fs.readFileSync(process.env.BLUEICE_GE5_CLI_PATH||path.join(root, 'target/debug/bluetsc'))), verified = [], failures = [], executions = [];
+const compilerSha256 = graph.sha256(fs.readFileSync(process.env.BLUEICE_GE5_CLI_PATH||graph.compilerPath(root))), verified = [], failures = [], executions = [];
 const probeOnly = process.env.BLUEICE_GE5_ROLE_PROBE_ONLY === '1';
 for (const row of observations) {
   const specification = input.cases[row.index], original = graph.resolve(input, specification, parents), expected = reference.cases[row.index];
@@ -47,7 +47,7 @@ for (const row of observations) {
     executions.push({index: row.index, id: row.id, ...require('./ge5_decorator_literal_execution.cjs').run(ts,acorn,parent,original,outputs,row.outputs,parentReference.cases.find(record=>record.id===parent.id))});
   } catch (error) { failures.push({index: row.index, id: row.id, runtime: true, error: error.message, stack: error.stack}); }
 }
-const noMap=probeOnly?null:require('./verify_ge5_replacement_nomap.cjs').verify(process.env.BLUEICE_GE5_CLI_PATH||path.join(root,'target/debug/bluetsc'),observations);if(noMap?.failures.length)failures.push(...noMap.failures.map(f=>({...f,noMap:true})));
+const noMap=probeOnly?null:require('./verify_ge5_replacement_nomap.cjs').verify(process.env.BLUEICE_GE5_CLI_PATH||graph.compilerPath(root),observations);if(noMap?.failures.length)failures.push(...noMap.failures.map(f=>({...f,noMap:true})));
 const report = {noMap,family: 'ge3_decorator_compositions/'+group, configurations: observations.length,
   maps: verified.length + failures.filter(row => row.map).length, verified, failures, executions, compilerSha256, repeatBuilds: 2,
   completeFamily: !probeOnly && !failures.length, probeOnly,

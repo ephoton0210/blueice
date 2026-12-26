@@ -4,24 +4,28 @@
 
 // Every frozen generator product closes complete artifacts, roles and execution.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path');
+const {spawnSync} = require('node:child_process'), {tmpdir} = require('node:os');
 const graph = require('./ge5_inputs.cjs'), authority = require('./ge5_native_authority.cjs');
 const {stream} = require('./ge5_role_stream.cjs'), contract = require('./ge5_generator_switch_roles.cjs');
 const root = path.resolve(__dirname, '../../../..'), fixture = path.join(root, 'backend/bluets/tests/fixtures/ge5_source_maps');
-const inputBytes = fs.readFileSync(path.join(fixture, 'cases.json')), referenceBytes = fs.readFileSync(path.join(fixture, 'reference.json'));
-assert.equal(graph.sha256(inputBytes), '5b736263464566250127ae12beddc7dae3c488f48fcec018261c198ccc59e12e');
-assert.equal(graph.sha256(referenceBytes), '166af4ea3dd8b1af12aeb0c76c9f3f4a7f8b47aab0971bb2e93e72d01ded32f3');
-const input = JSON.parse(inputBytes), reference = JSON.parse(referenceBytes), parents = graph.parents(root, input);
-const ts = require(path.join(root, 'backend/bluets/tests/fixtures/oracle_support/load_typescript.cjs'))(process.env.BLUEICE_BLUETSC_ORACLE || 'tsc');
-const acorn = require(path.join(root, 'backend/bluets/tests/fixtures/oracle_support/load_acorn.cjs'))();
-const rows = process.argv[2]
-  ? require('./ge5_callable_observe.cjs').collect(path.resolve(process.argv[2]), process.argv[3], 'ge2_module_helpers/generator-switch-delegation', 363)
-  : JSON.parse(fs.readFileSync(0, 'utf8'));
-assert.deepEqual(rows.map(row => row.index), input.cases.flatMap((row, index) => row.form === 'ge2_module_helpers/generator-switch-delegation' ? [index] : []));
-if (process.env.BLUEICE_GE5_ROLE_OBSERVATION_DIRECTORY) {
-  fs.mkdirSync(process.env.BLUEICE_GE5_ROLE_OBSERVATION_DIRECTORY, {recursive: true});
-  fs.writeFileSync(path.join(process.env.BLUEICE_GE5_ROLE_OBSERVATION_DIRECTORY, 'generator-switch-delegation.json'), JSON.stringify(rows) + '\n');
+const batchSize = 33;
+const batchArgument = '--verify-batch';
+
+function readFixture(name, hash) {
+  const bytes = fs.readFileSync(path.join(fixture, name));
+  assert.equal(graph.sha256(bytes), hash);
+  return JSON.parse(bytes);
 }
-(async () => {
+
+function readCases() {
+  return readFixture('cases.json', '5b736263464566250127ae12beddc7dae3c488f48fcec018261c198ccc59e12e');
+}
+
+async function verify(rows) {
+  const input = readCases(), parents = graph.parents(root, input);
+  const reference = readFixture('reference.json', '166af4ea3dd8b1af12aeb0c76c9f3f4a7f8b47aab0971bb2e93e72d01ded32f3');
+  const ts = require(path.join(root, 'backend/bluets/tests/fixtures/oracle_support/load_typescript.cjs'))(process.env.BLUEICE_BLUETSC_ORACLE || 'tsc');
+  const acorn = require(path.join(root, 'backend/bluets/tests/fixtures/oracle_support/load_acorn.cjs'))();
   const verified = [], failures = [];
   for (const row of rows) {
     const original = graph.resolve(input, input.cases[row.index], parents), expected = reference.cases[row.index];
@@ -44,7 +48,51 @@ if (process.env.BLUEICE_GE5_ROLE_OBSERVATION_DIRECTORY) {
       verified.push({id: row.id, map: name, controls, runtime, borrowed, allCharactersClassified: true,
         actualJavaScriptSha256: graph.sha256(code), actualMapSha256: graph.sha256(raw)});
     } catch (error) {failures.push({id: row.id, map: name, error: error.message, stack: error.stack});}
-    if ((verified.length + failures.length) % 33 === 0) console.error('generator-switch complete products ' + (verified.length + failures.length) + '/363; failures=' + failures.length);
+  }
+  return {verified, failures};
+}
+
+function verifyBatch(rows) {
+  // A separate V8 process reclaims all VM resources before the next batch.
+  const directory = fs.mkdtempSync(path.join(tmpdir(), 'ge5-generator-switch-'));
+  const input = path.join(directory, 'input.json'), output = path.join(directory, 'output.json');
+  try {
+    fs.writeFileSync(input, JSON.stringify(rows));
+    const result = spawnSync(process.execPath, [
+      '--experimental-vm-modules', '--max-old-space-size=640', __filename, batchArgument, input, output,
+    ], {stdio: ['ignore', 'ignore', 'inherit']});
+    if (result.error) throw result.error;
+    assert.equal(result.status, 0, `generator-switch batch failed (${result.signal || result.status})`);
+    return JSON.parse(fs.readFileSync(output, 'utf8'));
+  } finally {
+    fs.rmSync(directory, {recursive: true, force: true});
+  }
+}
+
+async function main() {
+  if (process.argv[2] === batchArgument) {
+    const rows = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+    assert(rows.length > 0 && rows.length <= batchSize);
+    fs.writeFileSync(process.argv[4], JSON.stringify(await verify(rows)));
+    return;
+  }
+  const input = readCases();
+  const rows = process.argv[2]
+    ? require('./ge5_callable_observe.cjs').collect(path.resolve(process.argv[2]), process.argv[3], 'ge2_module_helpers/generator-switch-delegation', 363)
+    : JSON.parse(fs.readFileSync(0, 'utf8'));
+  assert.deepEqual(rows.map(row => row.index), input.cases.flatMap((row, index) => row.form === 'ge2_module_helpers/generator-switch-delegation' ? [index] : []));
+  if (process.env.BLUEICE_GE5_ROLE_OBSERVATION_DIRECTORY) {
+    fs.mkdirSync(process.env.BLUEICE_GE5_ROLE_OBSERVATION_DIRECTORY, {recursive: true});
+    fs.writeFileSync(path.join(process.env.BLUEICE_GE5_ROLE_OBSERVATION_DIRECTORY, 'generator-switch-delegation.json'), JSON.stringify(rows) + '\n');
+  }
+  const verified = [], failures = [];
+  for (let start = 0; start < rows.length; start += batchSize) {
+    const batch = rows.slice(start, start + batchSize), result = verifyBatch(batch);
+    const checkedIds = [...result.verified, ...result.failures].map(({id}) => id);
+    assert.deepEqual(checkedIds.sort(), batch.map(({id}) => id).sort());
+    verified.push(...result.verified);
+    failures.push(...result.failures);
+    console.error('generator-switch complete products ' + (verified.length + failures.length) + '/363; failures=' + failures.length);
   }
   const report = {form: 'generator-switch-delegation', configurations: rows.length, maps: verified.length + failures.length,
     repeatBuilds: 2, compilerSha256: rows[0].compilerSha256, completeFamily: failures.length === 0, verified, failures};
@@ -54,4 +102,6 @@ if (process.env.BLUEICE_GE5_ROLE_OBSERVATION_DIRECTORY) {
     fs.writeFileSync(path.join(process.env.BLUEICE_GE5_ROLE_REPORT_DIRECTORY, 'generator-switch-delegation.json'), JSON.stringify(report, null, 2) + '\n');
   }
   console.log(JSON.stringify(report, null, 2)); if (failures.length) process.exitCode = 1;
-})().catch(error => {console.error(error); process.exitCode = 1;});
+}
+
+main().catch(error => {console.error(error); process.exitCode = 1;});

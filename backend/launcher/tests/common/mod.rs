@@ -142,9 +142,31 @@ impl Rig {
     }
 
     pub fn cutover(&self) -> ControlReply {
-        let mut control = UnixStream::connect(&self.control).unwrap();
+        let mut control = self.control_client();
         write_control_request(&mut control, &ControlRequest::Cutover).unwrap();
         read_control_reply(&mut control).unwrap()
+    }
+
+    pub fn control_client(&self) -> UnixStream {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        // The pathname may become visible just before the socket begins listening.
+        loop {
+            match UnixStream::connect(&self.control) {
+                Ok(stream) => return stream,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+                    ) && Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(20));
+                }
+                Err(error) => panic!(
+                    "failed to connect to the launcher control socket at {}: {error}",
+                    self.control.display()
+                ),
+            }
+        }
     }
 
     pub fn client(&self) -> UnixStream {

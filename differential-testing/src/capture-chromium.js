@@ -32,9 +32,10 @@ function sanitizeForFilesystem(name) {
 
 async function captureFixture(browser, fixture) {
   const server = await serveHtml(htmlForFixture(fixture));
-  let page;
+  let context;
   try {
-    page = await browser.newPage();
+    context = await browser.createBrowserContext();
+    const page = await context.newPage();
     await page.setViewport(VIEWPORT);
     await page.goto(server.url, { waitUntil: "load" });
 
@@ -50,8 +51,11 @@ async function captureFixture(browser, fixture) {
     console.error(`[${fixture.name}] capture error: ${err.message}`);
     return false;
   } finally {
-    if (page) await page.close();
-    await server.close();
+    try {
+      await context?.close();
+    } finally {
+      await server.close();
+    }
   }
 }
 

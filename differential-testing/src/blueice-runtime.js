@@ -80,7 +80,7 @@ async function start(path, processName, socketPath) {
 }
 
 async function stopProcessGroup(child) {
-  if (!child?.pid || child.exitCode !== null) return;
+  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
   try {
     process.kill(-child.pid, "SIGTERM");
   } catch (error) {
