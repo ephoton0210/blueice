@@ -214,7 +214,7 @@ fn script_font(c: char) -> Option<&'static fontdue::Font> {
         .iter()
         .enumerate()
         .find(|(_, f)| f.ranges.iter().any(|&(lo, hi)| lo <= code && code <= hi))?;
-    Some(load_font(&SCRIPT_FONTS[index], face.bytes))
+    Some(load_font(&SCRIPT_FONTS[index], face.names[0], face.bytes))
 }
 
 struct FontSet {
@@ -238,18 +238,35 @@ fn fonts() -> &'static FontSet {
 
 fn load_font(
     slot: &'static OnceLock<fontdue::Font>,
+    name: &str,
     bytes: &'static [u8],
 ) -> &'static fontdue::Font {
     slot.get_or_init(|| {
         #[cfg(test)]
         cold_start::record_parsed_font(bytes);
-        fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default())
-            .expect("bundled font must parse")
+        let started =
+            (std::env::var("BLUEICE_FONT_DIAGNOSTICS").as_deref() == Ok("1")).then(|| {
+                eprintln!(
+                    "font-stage pid={} font={name} stage=parse-start",
+                    std::process::id()
+                );
+                std::time::Instant::now()
+            });
+        let font = fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default())
+            .expect("bundled font must parse");
+        if let Some(started) = started {
+            eprintln!(
+                "font-stage pid={} font={name} elapsed_ms={} stage=parse-end",
+                std::process::id(),
+                started.elapsed().as_millis()
+            );
+        }
+        font
     })
 }
 
 fn cjk_fallback() -> &'static fontdue::Font {
-    load_font(&fonts().cjk_fallback, FONT_CJK_FALLBACK)
+    load_font(&fonts().cjk_fallback, "cjk-fallback", FONT_CJK_FALLBACK)
 }
 
 /// The bundled font matching this bold/italic combination -- ignores
@@ -305,13 +322,13 @@ pub(crate) fn bundled_bytes_of(font: &'static fontdue::Font) -> Option<&'static 
 
 pub fn font_for(bold: bool, italic: bool) -> &'static fontdue::Font {
     let set = fonts();
-    let (slot, bytes) = match (bold, italic) {
-        (false, false) => (&set.regular, FONT_REGULAR),
-        (true, false) => (&set.bold, FONT_BOLD),
-        (false, true) => (&set.italic, FONT_ITALIC),
-        (true, true) => (&set.bold_italic, FONT_BOLD_ITALIC),
+    let (slot, name, bytes) = match (bold, italic) {
+        (false, false) => (&set.regular, "regular", FONT_REGULAR),
+        (true, false) => (&set.bold, "bold", FONT_BOLD),
+        (false, true) => (&set.italic, "italic", FONT_ITALIC),
+        (true, true) => (&set.bold_italic, "bold-italic", FONT_BOLD_ITALIC),
     };
-    load_font(slot, bytes)
+    load_font(slot, name, bytes)
 }
 
 /// The font to draw `c` with at this weight/style: the matching DejaVu
