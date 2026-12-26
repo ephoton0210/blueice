@@ -638,6 +638,7 @@ jobs:
           development/browser_core/phase-18-bluets/tools/gc3_policy.test.cjs
           development/browser_core/phase-18-bluets/tools/ge2_observations.test.cjs
           development/browser_core/phase-18-bluets/tools/gm2_state_paths.test.cjs
+          development/browser_core/phase-18-bluets/tools/gm2_watch.test.cjs
           development/browser_core/phase-18-bluets/tools/virtual_compiler_host.test.cjs
           development/browser_core/phase-18-bluets/tools/select_oracle_commands.test.cjs
           .github/scripts/measure-compatibility-cases.test.cjs
