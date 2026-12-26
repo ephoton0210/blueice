@@ -35,7 +35,8 @@ test('astral/CRLF prefixes shift authored byte spans by UTF-8 bytes', () => {
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const {validateOracleHostCorrections: validate,projectCheckoutIoTool,projectGeneratorSwitchOracleTool} = require('./common.cjs');
+const {validateOracleHostCorrections: validate,projectCheckoutIoTool,projectGeneratorSwitchOracleTool,
+    projectGm2WatchOracleTool} = require('./common.cjs');
 const repo = process.cwd();
 const phase = path.join(repo, 'development/browser_core/phase-18-bluets');
 const contract = JSON.parse(fs.readFileSync(path.join(phase, 'ASSERTION_RESULTS_CONTRACT.json')));
@@ -46,9 +47,12 @@ const copy = value => JSON.parse(JSON.stringify(value));
 const checkout = JSON.parse(fs.readFileSync(path.join(phase,'ERASED_TYPE_REGIONS_CHECKOUT_IO_CORRECTION.json')));
 const generatorSwitchTool = 'verify_ge5_generator_switch_roles.cjs';
 const generatorSwitch = JSON.parse(fs.readFileSync(path.join(phase,'GE5_GENERATOR_SWITCH_ORACLE_HOST_CORRECTION.json')));
+const gm2WatchTool = 'gm2_watch.cjs';
+const gm2Watch = JSON.parse(fs.readFileSync(path.join(phase,'GM2_WATCH_ORACLE_HOST_CORRECTION.json')));
 const check = (metadata = record, actual = tools) => validate(contract, metadata, name => {
     if (name === 'ci_inventory_checkout.test.cjs') return projectCheckoutIoTool(contract,checkout,actual.get(name));
     if (name === generatorSwitchTool) return projectGeneratorSwitchOracleTool(contract,generatorSwitch,actual.get(name));
+    if (name === gm2WatchTool) return projectGm2WatchOracleTool(contract,gm2Watch,actual.get(name));
     return actual.get(name);
 });
 const sha = value => crypto.createHash('sha256').update(value).digest('hex');
@@ -158,4 +162,31 @@ test('generator-switch host resource repair refuses other paths, baselines or se
         {fixtureChanges:['unexpected']},{nativeExpectedOutputChanges:['unexpected']},
         {compilerChanges:['unexpected']},{regressionRequirementsUnchanged:false}])
         assert.throws(() => projectGeneratorSwitchOracleTool(contract,{...generatorSwitch,...edit},actual));
+});
+
+test('GM2 watch host repair preserves the pinned historical tool bytes', () => {
+    const actual = tools.get(gm2WatchTool);
+    const original = projectGm2WatchOracleTool(contract,gm2Watch,actual);
+    assert.equal(sha(original),contract.preservation.originalToolHashes[gm2WatchTool]);
+    assert.equal(sha(actual),gm2Watch.afterSha256);
+});
+
+test('GM2 watch host repair rejects extra edits even with a replacement digest', () => {
+    const actual = tools.get(gm2WatchTool);
+    const extra = Buffer.concat([actual,Buffer.from('\n// extra\n')]);
+    assert.throws(() => projectGm2WatchOracleTool(contract,gm2Watch,extra));
+    assert.throws(() => projectGm2WatchOracleTool(contract,{...gm2Watch,afterSha256:sha(extra)},extra));
+    const replacedTool = new Map(tools);
+    replacedTool.set(gm2WatchTool,extra);
+    assert.throws(() => check(record,replacedTool));
+});
+
+test('GM2 watch host repair refuses other paths, baselines or semantic exceptions', () => {
+    const actual = tools.get(gm2WatchTool);
+    for (const edit of [{schemaVersion:2},{path:'foreign.cjs'},{kind:'unrelated'},
+        {baseContractSha256:'0'.repeat(64)},{beforeText:gm2Watch.beforeText+'\n'},
+        {fixtureChanges:['unexpected']},{nativeExpectedOutputChanges:['unexpected']},
+        {compilerChanges:['unexpected']},{regressionRequirementsUnchanged:false}])
+        assert.throws(() => projectGm2WatchOracleTool(contract,{...gm2Watch,...edit},actual));
+    assert.throws(() => projectGm2WatchOracleTool(contract,gm2Watch,Buffer.from(gm2Watch.beforeText)));
 });
