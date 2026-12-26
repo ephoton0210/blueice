@@ -67,6 +67,22 @@ function projectGeneratorSwitchOracleTool(contract, correction, actual) {
     return Buffer.from(correction.beforeText);
 }
 
+function projectGm2WatchOracleTool(contract, correction, actual) {
+    const name = 'gm2_watch.cjs';
+    assert.equal(correction.schemaVersion, 1);
+    assert.equal(correction.path, 'development/browser_core/phase-18-bluets/tools/' + name);
+    assert.equal(correction.baseContractSha256, '962d5b8062eddf41fba8d5ee74c98b2ab80d9d5f8f87e59a4554161b9200e461');
+    assert.equal(correction.kind, 'bounded-gm2-watch-oracle-host-correction');
+    assert.equal(correction.beforeSha256, contract.preservation.originalToolHashes[name]);
+    assert.equal(sha(correction.beforeText), correction.beforeSha256);
+    assert.equal(correction.afterSha256, '784249866d0456462510e7c2ef2fbd23a2f99414ffede18a31c1a5459e06602f');
+    assert.equal(sha(actual), correction.afterSha256, 'exact bounded GM2 watch oracle');
+    for (const key of ['fixtureChanges','nativeExpectedOutputChanges','compilerChanges'])
+        assert.deepEqual(correction[key], []);
+    assert.equal(correction.regressionRequirementsUnchanged, true);
+    return Buffer.from(correction.beforeText);
+}
+
 function validateOracleHostCorrections(contract, record, readTool) {
     const prefix = 'development/browser_core/phase-18-bluets/tools/';
     const names = ['record_gt4_overload_chains.cjs', 'record_gt8_return_context.cjs'];
@@ -133,10 +149,12 @@ function oracleHostCorrections(contract) {
     const checkoutPath = path.join(phase,'ERASED_TYPE_REGIONS_CHECKOUT_IO_CORRECTION.json');
     const checkout = fs.existsSync(checkoutPath) ? JSON.parse(fs.readFileSync(checkoutPath)) : null;
     const generatorSwitch = JSON.parse(fs.readFileSync(path.join(phase, 'GE5_GENERATOR_SWITCH_ORACLE_HOST_CORRECTION.json')));
+    const gm2Watch = JSON.parse(fs.readFileSync(path.join(phase, 'GM2_WATCH_ORACLE_HOST_CORRECTION.json')));
     validateOracleHostCorrections(contract, JSON.parse(bytes), name => {
         const actual = fs.readFileSync(path.join(phase,'tools',name));
         if (checkout && name === 'ci_inventory_checkout.test.cjs') return projectCheckoutIoTool(contract,checkout,actual);
         if (name === 'verify_ge5_generator_switch_roles.cjs') return projectGeneratorSwitchOracleTool(contract,generatorSwitch,actual);
+        if (name === 'gm2_watch.cjs') return projectGm2WatchOracleTool(contract,gm2Watch,actual);
         return actual;
     });
     return digest;
@@ -229,4 +247,5 @@ function toolHashes() {
         'assertion_results/policy.test.cjs'].map(name => [name,sha(fs.readFileSync(path.join(phase,'tools',name)))]));
 }
 
-module.exports = {...base, fixture, phase, read, authorities, capture, completeMap, toolHashes, validateOracleHostCorrections, projectCheckoutIoTool, projectGeneratorSwitchOracleTool};
+module.exports = {...base, fixture, phase, read, authorities, capture, completeMap, toolHashes, validateOracleHostCorrections, projectCheckoutIoTool, projectGeneratorSwitchOracleTool,
+    projectGm2WatchOracleTool};

@@ -30,12 +30,16 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
+      test_plan: ${{ steps.affected.outputs.test_plan }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           sparse-checkout-cone-mode: false
-          sparse-checkout: /.github/workflows/ci.yml
+          sparse-checkout: |
+            /.github/workflows/ci.yml
+            /.github/scripts/ci-test-selection.cjs
+            /.github/scripts/ci-test-selection.test.cjs
       - name: Classify the changed files
         id: diff
         env:
@@ -57,6 +61,8 @@ jobs:
             docs_only=true
             while IFS= read -r -d '' file; do
               case "$file" in
+                backend/*/tests/*|backend/bluejs/test262/*) docs_only=false ;;
+                backend/bluets/src/*|backend/bluets-bluejs/src/*) docs_only=false ;;
                 development/browser_core/testing/fixtures/*|development/browser_core/reference/*) docs_only=false ;;
                 development/browser_core/phase-18-bluets/COMPATIBILITY_INVENTORY.md) docs_only=false ;;
                 *.md) ;;
@@ -68,6 +74,30 @@ jobs:
           git diff --no-renames --name-only "${base:-HEAD}" "$GITHUB_SHA" -- 2>/dev/null || true
           echo "docs_only=$docs_only"
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v4
+        if: steps.diff.outputs.docs_only != 'true'
+        with:
+          node-version: 24
+      - name: Verify test selection
+        if: steps.diff.outputs.docs_only != 'true'
+        run: node --test .github/scripts/ci-test-selection.test.cjs
+      - uses: dtolnay/rust-toolchain@stable
+        if: github.event_name == 'pull_request' && steps.diff.outputs.docs_only != 'true'
+      - name: Select affected workspace packages
+        id: affected
+        if: github.event_name == 'pull_request' && steps.diff.outputs.docs_only != 'true'
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if ! git sparse-checkout add '/Cargo.toml' '/Cargo.lock' '/.cargo/' \
+            '/backend/**/Cargo.toml' '/backend/**/src/lib.rs' '/backend/**/src/main.rs' \
+            '/backend/**/src/bin/' '/backend/**/tests/*.rs' '/backend/**/examples/*.rs' \
+            '/backend/**/benches/*.rs'; then
+            echo '::notice::Workspace metadata checkout unavailable; run the full test suite.'
+            echo 'test_plan=' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          node .github/scripts/ci-test-selection.cjs select
 
   build-test:
     name: Build, test, lint (${{ matrix.label }})
@@ -77,6 +107,8 @@ jobs:
     # Empty for a native runner; otherwise the job's steps run inside this
     # image on the (Ubuntu) runner host.
     container: ${{ matrix.container }}
+    env:
+      BLUEICE_CI_TEST_PLAN: ${{ needs.changes.outputs.test_plan }}
     strategy:
       fail-fast: false
       matrix:
@@ -314,11 +346,13 @@ jobs:
       - name: Report macOS build disk space
         if: runner.os == 'macOS'
         run: df -Pk . "$RUNNER_TEMP"
+      # Cross-process tests need sibling executables even when selecting only
+      # some packages for the test invocation.
       - name: Build
         run: cargo build --workspace --all-targets
       - name: Test
         if: matrix.workspace_shard == ''
-        run: cargo test --workspace -- --test-threads=2
+        run: node .github/scripts/ci-test-selection.cjs test -- --test-threads=2
       - name: Test macOS Intel workspace shard
         if: matrix.workspace_shard != ''
         shell: bash
@@ -328,10 +362,11 @@ jobs:
           node --test .github/scripts/run-workspace-test-shard.test.cjs
           runner=$(node -p 'JSON.stringify([process.execPath, process.argv[1], process.argv[2]])' \
             "$GITHUB_WORKSPACE/.github/scripts/run-workspace-test-shard.cjs" "$WORKSPACE_SHARD")
-          cargo test --workspace --tests --config "target.x86_64-apple-darwin.runner=$runner" -- --test-threads=2
+          node .github/scripts/ci-test-selection.cjs test --tests \
+            --config "target.x86_64-apple-darwin.runner=$runner" -- --test-threads=2
       - name: Test macOS Intel workspace documentation
         if: matrix.workspace_shard == 'workspace' || matrix.workspace_shard == 'workspace-rest'
-        run: cargo test --workspace --doc -- --test-threads=2
+        run: node .github/scripts/ci-test-selection.cjs test --doc -- --test-threads=2
       - name: Verify Windows symlink exclusion inventory
         if: runner.os == 'Windows'
         run: node --test development/browser_core/phase-18-bluets/tools/report_windows_symlink_tests.test.cjs
@@ -384,22 +419,21 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Rustfmt failed for $($package.name)" }
           }
 
-  coverage:
-    name: ${{ matrix.name }}
+  coverage-shards:
+    name: Coverage tests (${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: Coverage, scope: workspace }
-          - { name: BlueJS coverage, scope: bluejs }
-    env:
+        shard: [coverage-bluets, coverage-rest]
+    env: &workspace-coverage-env
       CARGO_LLVM_COV_TARGET_DIR: ${{ github.workspace }}/target/llvm-cov-target
+      RUST_TEST_THREADS: "2"
     steps:
-      - name: Reserve disk space for workspace coverage
-        if: matrix.scope == 'workspace'
+      - &reserve-coverage-disk
+        name: Reserve disk space for workspace coverage
         run: |
           df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
           # Reserve space for the instrumented executables and profiles by
@@ -407,114 +441,61 @@ jobs:
           sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc \
             /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
           df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
-      - uses: actions/checkout@v4
-        if: matrix.scope == 'workspace'
+      - &checkout-workspace-coverage
+        uses: actions/checkout@v4
         with:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /*
             !/development/browser_core/phase-18-bluets/**/*.tar.gz
-      - uses: actions/checkout@v4
-        if: matrix.scope == 'bluejs'
-      # `cargo llvm-cov --workspace` compiles BlueJS integration tests whose
-      # fixtures are embedded with `include_str!`; use the same immutable
-      # corpus as the cross-platform build-and-test job.
-      # A Windows runner defaults to core.autocrlf=true, which would rewrite
-      # Test262's LF-only fixtures (e.g. the Function toString
-      # line-terminator-normalisation-LF case) to CRLF and change their meaning.
-      - name: Keep Test262 line endings byte-exact
+      - &setup-workspace-coverage
+        uses: ./.github/actions/setup-coverage
+        with:
+          workspace: 'true'
+      - &cache-workspace-coverage
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: workspace-coverage
+          cache-targets: false
+      - name: Profile workspace test shard
         shell: bash
-        run: git config --global core.autocrlf false
-      - name: Checkout pinned Test262 corpus
-        uses: actions/checkout@v4
         env:
-          GIT_CONFIG_COUNT: "1"
-          GIT_CONFIG_KEY_0: core.autocrlf
-          GIT_CONFIG_VALUE_0: "false"
+          COVERAGE_SHARD: ${{ matrix.shard }}
+        run: |
+          node --test .github/scripts/run-workspace-test-shard.test.cjs
+          bash .github/scripts/workspace-coverage.sh run "$COVERAGE_SHARD" "$RUNNER_TEMP/workspace-coverage"
+      - name: Upload shard profiles and manifests
+        uses: actions/upload-artifact@v4
         with:
-          repository: tc39/test262
-          ref: 72faf8ec1445c55149615e8b35187830783aba1a
-          path: development/browser_core/reference/test262
-      - name: Verify Test262 line-terminator fixture bytes
+          # Keep the name stable so a successful shard can be reused when
+          # GitHub reruns only failed jobs for the same workflow run.
+          name: ${{ matrix.shard }}
+          path: ${{ runner.temp }}/workspace-coverage
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 7
+
+  coverage:
+    name: Coverage
+    needs: [changes, coverage-shards]
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    env: *workspace-coverage-env
+    steps:
+      - *reserve-coverage-disk
+      - *checkout-workspace-coverage
+      - *setup-workspace-coverage
+      - *cache-workspace-coverage
+      - name: Download workspace coverage profiles
+        uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-*
+          path: ${{ runner.temp }}/workspace-coverage
+      - name: Verify profiles and enforce workspace coverage
         shell: bash
-        run: |
-          corpus=development/browser_core/reference/test262
-          for ending in LF CR CR-LF; do
-            fixture="test/built-ins/Function/prototype/toString/line-terminator-normalisation-${ending}.js"
-            expected=$(git -C "$corpus" rev-parse "HEAD:$fixture")
-            actual=$(git -C "$corpus" hash-object --no-filters "$fixture")
-            if [ "$actual" != "$expected" ]; then
-              echo "::error::Test262 checkout changed source bytes: $fixture"
-              exit 1
-            fi
-          done
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: llvm-tools-preview
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - name: Fetch the recorded BlueTS inventory source
-        run: node .github/scripts/ensure-bluets-inventory-source.cjs
-      - name: Install pinned TypeScript and Acorn oracles
-        run: >-
-          npm install --no-save --package-lock=false --ignore-scripts
-          --prefix "${{ runner.temp }}/bluets-oracles"
-          typescript@5.9.3 acorn@8.15.0
-      - name: Select pinned oracle commands
-        run: node development/browser_core/phase-18-bluets/tools/select_oracle_commands.cjs
-      - uses: taiki-e/install-action@cargo-llvm-cov
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.scope }}
-      # See development/browser_core/testing/TEST_PLAN.md for the policy
-      # this enforces. Four files are excluded, all for the same reason:
-      # a real (non-stub) process entry point whose own logic is already
-      # unit-tested elsewhere, leaving only GUI/OS wiring that can't run
-      # headlessly in CI. `extension/src/main.rs` is the placeholder
-      # process; `blueice-frontend`'s `main.rs` is the real winit/
-      # softbuffer reference frontend -- its pure helpers (pixel format
-      # conversion, socket-path/binary-path resolution) are unit tested
-      # in that same file, but the windowed event loop itself needs a
-      # real display and was verified manually instead (see Phase 4's
-      # PLAN.md). `blueice-core`'s own binary (`engine/src/bin/blueice-
-      # core.rs`) is NOT excluded, on purpose: unlike a window, a Unix
-      # socket server has no display dependency, so
-      # `engine/tests/core_binary.rs` drives the actual compiled binary
-      # as a subprocess and gets real coverage of it in CI.
-      # `mcp-server`'s main and server modules are the corresponding MCP
-      # process/stdio and rmcp macro glue. Their behavior requires a real MCP
-      # wire client and is verified manually; the testable sequencing and
-      # process logic lives in its lib.rs and remains covered.
-      # A deliberately killed instrumented subprocess can leave an invalid
-      # raw profile. Keep valid profiles, their warnings, and both line gates.
-      - name: Generate coverage and enforce threshold
-        if: matrix.scope == 'workspace'
-        env:
-          # Instrumented browser tests compete for the shared runner CPU.
-          RUST_TEST_THREADS: "2"
-          # Merge subprocess counters into four files per instrumented binary.
-          # BlueTSC is invoked repeatedly by the workspace's integration tests.
-          LLVM_PROFILE_FILE_NAME: "blueice-%4m.profraw"
-        run: |
-          set -o pipefail
-          df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
-          # The GE5 oracles and Cargo tests must read the same instrumented CLI.
-          export BLUEICE_GE5_CLI_BINARY="$CARGO_LLVM_COV_TARGET_DIR/debug/bluetsc"
-          cargo llvm-cov --workspace \
-            --ignore-filename-regex 'extension/src/main\.rs$|frontend-reference/src/main\.rs$|mcp-server/src/main\.rs$|mcp-server/src/server\.rs$|ai-assistant/src/bin/blueice-ai-assistant\.rs$' \
-            --failure-mode all \
-            --fail-under-lines 90 \
-            --summary-only -- --test-threads=2 \
-            | tee coverage-summary.txt
-      - name: Enforce BlueJS 88 percent line coverage
-        if: matrix.scope == 'bluejs'
-        run: |
-          # Measure BlueJS independently of workspace instrumentation.
-          cargo llvm-cov clean --workspace
-          cargo llvm-cov -p blueice-bluejs --failure-mode all --fail-under-lines 88 --summary-only -- --test-threads=2
+        run: bash .github/scripts/workspace-coverage.sh report "$RUNNER_TEMP/workspace-coverage"
       - name: Publish summary
-        if: always() && matrix.scope == 'workspace'
+        if: always()
         run: |
           {
             if [ -s coverage-summary.txt ]; then
@@ -531,6 +512,25 @@ jobs:
             fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  coverage-bluejs:
+    name: BlueJS coverage
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    env:
+      CARGO_LLVM_COV_TARGET_DIR: ${{ github.workspace }}/target/llvm-cov-target
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-coverage
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: bluejs
+      - name: Enforce BlueJS 88 percent line coverage
+        run: |
+          # Measure BlueJS independently of workspace instrumentation.
+          cargo llvm-cov clean --workspace
+          cargo llvm-cov -p blueice-bluejs --failure-mode all --fail-under-lines 88 --summary-only -- --test-threads=2
 
   typescript-oracle:
     name: BlueTSC TypeScript compatibility oracles (${{ matrix.os }}, ${{ matrix.shard }})
@@ -603,6 +603,7 @@ jobs:
           development/browser_core/phase-18-bluets/tools/gc3_policy.test.cjs
           development/browser_core/phase-18-bluets/tools/ge2_observations.test.cjs
           development/browser_core/phase-18-bluets/tools/gm2_state_paths.test.cjs
+          development/browser_core/phase-18-bluets/tools/gm2_watch.test.cjs
           development/browser_core/phase-18-bluets/tools/virtual_compiler_host.test.cjs
           development/browser_core/phase-18-bluets/tools/select_oracle_commands.test.cjs
           .github/scripts/measure-compatibility-cases.test.cjs
@@ -701,7 +702,7 @@ jobs:
   ci-gate:
     name: CI gate
     if: always()
-    needs: [changes, build-test, coverage, typescript-oracle, chromium-differential]
+    needs: [changes, build-test, coverage-shards, coverage, coverage-bluejs, typescript-oracle, chromium-differential]
     runs-on: ubuntu-latest
     steps:
       - name: Require every CI job to have succeeded
