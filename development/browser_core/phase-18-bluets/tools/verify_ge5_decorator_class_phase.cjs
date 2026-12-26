@@ -13,7 +13,7 @@ const prefix = "import { peek } from './observer.js';\nconst events: any[] = [];
 const body = "export class C { tag: string = 'old'; static field: string = external('field'); static block: string = ''; static [external('key')](): number { return 3; } static { C.block = external('block'); } @member method(): number { return 1; } @member static other(): number { return 2; } }\nevents.push(['after', typeof C, typeof peek(), peek() === C, new C().tag]); export const result: any[] = events;\n";
 const observer = "import { C } from './main.js';\nexport function peek(): any { return C; }\n";
 const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bluets-ge5-decorator-class-phase-')));
-const compiler = path.join(root, 'target/debug/bluetsc'), compilerSha256 = graph.sha256(fs.readFileSync(compiler));
+const compiler = graph.compilerPath(root), compilerSha256 = graph.sha256(fs.readFileSync(compiler));
 const rows = [], failures = [], probe = process.argv.includes('--probe');
 function outputs(base) {
   const result = {};

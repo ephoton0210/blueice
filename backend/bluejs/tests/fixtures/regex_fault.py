@@ -8,6 +8,7 @@ import json
 import os
 import struct
 import sys
+import time
 
 mode = os.environ["BLUEJS_FAULT_MODE"]
 
@@ -36,7 +37,11 @@ while True:
     if not length:
         break
     request = json.loads(sys.stdin.buffer.read(struct.unpack("<I", length)[0]))
-    if mode == "malformed":
+    if mode == "slow_compile":
+        if request["source"] == [ord("a")]:
+            time.sleep(1)
+        send(b'"Compiled"')
+    elif mode == "malformed":
         send(b"{}")
     elif mode == "truncated_reply":
         sys.stdout.buffer.write(struct.pack("<I", 4) + b"x")

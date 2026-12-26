@@ -1428,6 +1428,14 @@ pub struct Vm {
 }
 
 impl Vm {
+    pub(crate) fn format_batch_completion(&mut self, value: &Value) -> String {
+        match self.coerce_string(value) {
+            Ok(text) => String::from_utf16_lossy(text.as_code_units()),
+            Err(_) if matches!(value, Value::Object(_)) => "[object Object]".to_owned(),
+            Err(_) => format!("{value:?}"),
+        }
+    }
+
     /// Installs the owner-selected browser File API in this realm.
     pub fn install_web_file_api(&mut self) -> Result<(), RuntimeError> {
         self.install_web_files()?;

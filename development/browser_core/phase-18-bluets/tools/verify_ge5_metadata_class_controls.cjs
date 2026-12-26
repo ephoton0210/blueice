@@ -10,7 +10,7 @@ assert(['callable','classes','alias','local-alias','interface','primitive','null
 assert.equal(graph.sha256(fs.readFileSync(path.join(fixture,'cases.json'))),'5b736263464566250127ae12beddc7dae3c488f48fcec018261c198ccc59e12e');
 assert.equal(graph.sha256(fs.readFileSync(path.join(fixture,'reference.json'))),'166af4ea3dd8b1af12aeb0c76c9f3f4a7f8b47aab0971bb2e93e72d01ded32f3');
 async function main() {
-  const rows=JSON.parse(fs.readFileSync(0,'utf8')),selected=input.cases.flatMap((row,index)=>forms.includes(row.form)?[index]:[]),compilerSha256=graph.sha256(fs.readFileSync(path.join(root,'target/debug/bluetsc')));
+  const rows=JSON.parse(fs.readFileSync(0,'utf8')),selected=input.cases.flatMap((row,index)=>forms.includes(row.form)?[index]:[]),compilerSha256=graph.sha256(fs.readFileSync(graph.compilerPath(root)));
   assert.deepEqual(rows.map(row=>row.index),selected);assert.equal(rows.length,configurations);
   const directory=process.env.BLUEICE_GE5_ROLE_REPORT_DIRECTORY,progress=directory&&path.join(directory,reportName+'-progress.jsonl');if(directory)fs.mkdirSync(directory,{recursive:true});if(progress)fs.writeFileSync(progress,'');
   const results=await Promise.all(Array.from({length:4},(_,worker)=>new Promise((resolve,reject)=>{

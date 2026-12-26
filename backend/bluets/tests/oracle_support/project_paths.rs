@@ -51,6 +51,28 @@ pub(super) fn relative_to(root: &Path, path: &str) -> String {
     path.trim_start_matches("./").to_string()
 }
 
+/// Redacts scratch paths quoted by TypeScript while keeping their in-project suffixes.
+pub(super) fn redact_diagnostic(root: &Path, message: &str) -> String {
+    let raw = root.to_string_lossy();
+    let normalized = normalize(&raw);
+    let mut redacted = String::with_capacity(message.len());
+    for part in message.split_inclusive(['\'', '"']) {
+        let path = part.trim_end_matches(['\'', '"']);
+        let candidate = normalize(path);
+        if let Some(relative) = strip_root(&candidate, &normalized) {
+            redacted.push_str("<root>");
+            if !relative.is_empty() {
+                redacted.push('/');
+                redacted.push_str(relative);
+            }
+            redacted.push_str(&part[path.len()..]);
+        } else {
+            redacted.push_str(&part.replace(raw.as_ref(), "<root>"));
+        }
+    }
+    redacted
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -74,6 +96,25 @@ mod tests {
         assert_eq!(
             relative_to(root, "C:/Elsewhere/x.json"),
             "C:/Elsewhere/x.json"
+        );
+    }
+
+    #[test]
+    fn redacts_quoted_diagnostics_with_verbatim_roots_and_mixed_slashes() {
+        let root = Path::new(r"\\?\C:\Temp\fixture");
+        assert_eq!(
+            redact_diagnostic(
+                root,
+                r#"Type 'import("//?/C:/Temp/fixture/base").Mode' and file 'C:\Temp\fixture\node_modules\pkg\index.js'."#,
+            ),
+            r#"Type 'import("<root>/base").Mode' and file '<root>/node_modules/pkg/index.js'."#
+        );
+        assert_eq!(
+            redact_diagnostic(
+                root,
+                r"Unknown import './value' from 'C:\Temp\fixture-2\main.ts'."
+            ),
+            r"Unknown import './value' from 'C:\Temp\fixture-2\main.ts'."
         );
     }
 

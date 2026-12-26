@@ -5,6 +5,9 @@
 //! A document's scripts in a process of their own, driven through the page's
 //! public interface with the real `blueice-core` binary as the child.
 
+// The page-script child transport uses Unix-domain sockets.
+#![cfg(unix)]
+
 use blueice_engine::Page;
 use blueice_paint::PaintCommand;
 use std::path::PathBuf;

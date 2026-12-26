@@ -22,6 +22,37 @@ impl ModuleLoader for OwnerLoader {
 }
 
 #[test]
+fn imported_class_constructor_preserves_its_direct_any_base_index() {
+    let entry = "memory:///main.ts";
+    let base_source = "declare const Base: any; export class Dynamic extends Base {\n\
+                       static own: number = 1;\n\
+                       static read(): string { return this.extra; }\n\
+                       }";
+    let source = "import { Dynamic } from './base.js'; class Derived extends Dynamic {}\n\
+                  export const inherited: string = Dynamic.extra;\n\
+                  export const declared: string = Dynamic.own;\n\
+                  export const descendant = Derived.extra;";
+    let loader = OwnerLoader(MapLoader::from([
+        ModuleSource::new(entry, source),
+        ModuleSource::new("memory:///base.ts", base_source),
+    ]));
+    let result = compile(entry, &loader, CompilerOptions::default());
+    assert_eq!(result.diagnostics.len(), 2, "{:?}", result.diagnostics);
+    let diagnostics = result
+        .diagnostics
+        .iter()
+        .filter_map(|diagnostic| diagnostic.typescript.as_ref())
+        .map(|diagnostic| (diagnostic.code, diagnostic.position.as_ref().unwrap().line))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        diagnostics,
+        [(2322, 3), (2339, 4)],
+        "{:?}",
+        result.diagnostics
+    );
+}
+
+#[test]
 fn imported_base_class_uses_the_program_inheritance_abi_and_retires_it_incrementally() {
     let entry = "memory:///main.ts";
     let base = "memory:///base.ts";

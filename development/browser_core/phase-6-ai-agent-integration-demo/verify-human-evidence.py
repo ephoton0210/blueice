@@ -10,20 +10,19 @@ inspect that image and type its visible badge; the independent screenshot and
 the resulting report remain available for a separate visual audit.
 """
 
-from __future__ import annotations
-
 import hashlib
 import json
 from pathlib import Path
 import re
 import sys
+from typing import List, Tuple
 
 
 BADGE = re.compile(r"SRC:([0-9a-fA-F]{16}) TAB:([0-9]+) GEN:([0-9]+)")
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
-def frame(data: dict) -> tuple[int, int, int]:
+def frame(data: dict) -> Tuple[int, int, int]:
     values = tuple(data[key] for key in ("frame_source", "tab_id", "generation"))
     if any(type(value) is not int or value < 0 for value in values):
         raise ValueError("frame identity must contain nonnegative integers")
@@ -32,7 +31,7 @@ def frame(data: dict) -> tuple[int, int, int]:
     return values
 
 
-def highlighted_evidence(transcript: Path) -> tuple[tuple[int, int, int], Path, list[Path]]:
+def highlighted_evidence(transcript: Path) -> Tuple[Tuple[int, int, int], Path, List[Path]]:
     highlighted = None
     after_highlight = []
     all_mcp_pngs = []
@@ -60,7 +59,7 @@ def highlighted_evidence(transcript: Path) -> tuple[tuple[int, int, int], Path, 
     return highlighted, path, all_mcp_pngs
 
 
-def badge_for(identity: tuple[int, int, int]) -> str:
+def badge_for(identity: Tuple[int, int, int]) -> str:
     source, tab, generation = identity
     return f"SRC:{source:016X} TAB:{tab} GEN:{generation}"
 
@@ -110,7 +109,7 @@ def verify(transcript: Path, human_png: Path, observed: str, report: Path) -> di
     return result
 
 
-def main(argv: list[str]) -> int:
+def main(argv: List[str]) -> int:
     if len(argv) != 5:
         print(
             "usage: verify-human-evidence.py <run.jsonl> <human-window.png> '<SRC:... TAB:... GEN:...>' <new-report.json>",

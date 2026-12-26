@@ -34,10 +34,13 @@ impl FaultLaunchDir {
         ));
         std::fs::create_dir(&path).unwrap();
         let normal_launcher = Path::new(env!("CARGO_BIN_EXE_blueice-launcher"));
-        let normal_core = normal_launcher.parent().unwrap().join("blueice-core");
-        assert!(normal_core.is_file(), "the real core sibling must be built");
+        let binary_dir = normal_launcher.parent().unwrap();
         std::fs::copy(normal_launcher, path.join("blueice-launcher")).unwrap();
-        std::fs::copy(normal_core, path.join("blueice-core")).unwrap();
+        for name in ["blueice-core", "blueice-ai-gatekeeper"] {
+            let sibling = binary_dir.join(name);
+            assert!(sibling.is_file(), "the real {name} sibling must be built");
+            std::fs::copy(sibling, path.join(name)).unwrap();
+        }
         let wrapper = path.join("blueice-bluejs-host");
         std::fs::write(
             &wrapper,

@@ -262,7 +262,9 @@ impl ScopeModel<'_> {
                     .is_some_and(|token| token.is("(") || token.is("await"))
             {
                 self.iteration_mutation(tokens, index, current);
-                if let Some(operator) = self.for_of_operator(tokens, index) {
+                if let Some(operator) =
+                    targets::for_of_operator(tokens, index, |token| self.erased(token))
+                {
                     loop_operators.insert(operator);
                 }
                 let end = loop_end(tokens, index).map_or(token.end, |end| tokens[end].end);
@@ -461,37 +463,6 @@ impl ScopeModel<'_> {
                 self.expression_token(tokens, index, current)
             };
         }
-    }
-
-    /// `of` is also a valid identifier. Only the first separator at the top
-    /// level of a for-of head is syntax; RHS uses still resolve as values.
-    fn for_of_operator(&self, tokens: &[Token], start: usize) -> Option<usize> {
-        let open = (start + 1..tokens.len()).find(|index| tokens[*index].is("("))?;
-        let close = matching_end(tokens, open, "(", ")")?;
-        let first = open + 1;
-        let binding_name = if matches!(tokens.get(first)?.text.as_str(), "const" | "let" | "var") {
-            first + 1
-        } else {
-            first
-        };
-        let mut depth = 0usize;
-        let mut separator = None;
-        for (index, token) in tokens.iter().enumerate().take(close).skip(first) {
-            if depth == 0 {
-                if token.is(";") || (separator.is_none() && token.is("in")) {
-                    return None;
-                }
-                if index != binding_name && token.is("of") && !self.erased(token) {
-                    separator.get_or_insert(index);
-                }
-            }
-            match token.text.as_str() {
-                "(" | "[" | "{" => depth += 1,
-                ")" | "]" | "}" => depth = depth.saturating_sub(1),
-                _ => {}
-            }
-        }
-        separator
     }
 }
 

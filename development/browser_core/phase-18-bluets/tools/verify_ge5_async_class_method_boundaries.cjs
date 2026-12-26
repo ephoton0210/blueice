@@ -9,7 +9,7 @@ const {stream, compareTokens} = require('./ge5_role_stream.cjs');
 const fixture = path.join(root, 'backend/bluets/tests/fixtures/ge5_source_maps');
 const input = JSON.parse(fs.readFileSync(path.join(fixture, 'cases.json'))), reference = JSON.parse(fs.readFileSync(path.join(fixture, 'reference.json'))), parents = graph.parents(root, input);
 const ts = require(path.join(root, 'backend/bluets/tests/fixtures/oracle_support/load_typescript.cjs'))(process.env.BLUEICE_BLUETSC_ORACLE || 'tsc');
-const observations = JSON.parse(fs.readFileSync(0, 'utf8')), compilerSha256 = graph.sha256(fs.readFileSync(path.join(root, 'target/debug/bluetsc')));
+const observations = JSON.parse(fs.readFileSync(0, 'utf8')), compilerSha256 = graph.sha256(fs.readFileSync(graph.compilerPath(root)));
 assert.deepEqual(observations.map(row => row.index), input.cases.flatMap((row, index) => row.form === 'ge1_downlevel/async-class-method'
   && ['ES2015', 'ES2016'].includes(graph.resolve(input, row, parents).options.target) ? [index] : []));
 assert.equal(observations.length, 16);

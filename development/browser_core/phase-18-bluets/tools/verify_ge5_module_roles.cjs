@@ -14,7 +14,7 @@ const input = JSON.parse(inputBytes), reference = JSON.parse(referenceBytes), pa
 const ts = require(path.join(root,'backend/bluets/tests/fixtures/oracle_support/load_typescript.cjs'))(process.env.BLUEICE_BLUETSC_ORACLE || 'tsc');
 const observations = JSON.parse(fs.readFileSync(0,'utf8')), selected = input.cases.flatMap((row,index) => row.form === 'ge2_module_helpers/optional-nullish' ? [index] : []);
 assert.deepEqual(observations.map(row => row.index),selected); assert.equal(selected.length,363);
-const compilerSha256 = graph.sha256(fs.readFileSync(path.join(root,'target/debug/bluetsc'))), verified = [], failures = [], mutations=[];
+const compilerSha256 = graph.sha256(fs.readFileSync(graph.compilerPath(root))), verified = [], failures = [], mutations=[];
 (async()=>{
 for (const row of observations) {
   const original = graph.resolve(input,input.cases[row.index],parents), expected = reference.cases[row.index];

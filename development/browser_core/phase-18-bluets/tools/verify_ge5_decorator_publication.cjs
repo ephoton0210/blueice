@@ -12,7 +12,7 @@ const compile = require('./ge5_native_compile.cjs')(ts), maps = require('./ge5_m
 const source = "import { peek } from './observer.js';\nconst events: any[] = [];\nfunction member(target: any, name: string): void { events.push(['member', typeof peek()]); }\nfunction replace(value: any): any { events.push(['before', peek() === value, typeof peek()]); function Replacement(this: any) { this.tag = 'new'; } return Replacement; }\n@replace export class C { tag: string = 'old'; @member method(): number { return 1; } }\nevents.push(['after', peek() === C, new C().tag]); export const result: any[] = events;\n";
 const observer = "import { C } from './main.js';\nexport function peek(): any { return C; }\n";
 const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bluets-ge5-decorator-publication-')));
-const compiler = path.join(root, 'target/debug/bluetsc'), compilerSha256 = graph.sha256(fs.readFileSync(compiler));
+const compiler = graph.compilerPath(root), compilerSha256 = graph.sha256(fs.readFileSync(compiler));
 const rows = [], failures = [];
 function outputs(base) {
   const result = {};
