@@ -18,6 +18,8 @@ on:
           - navigation-stages
           - workspace-stages
           - root-continuation
+          - workspace-stages-macos15
+          - macos15-cold-fonts
 
 permissions:
   contents: read
@@ -30,14 +32,15 @@ env:
 
 jobs:
   diagnostic:
-    runs-on: macos-26-intel
+    runs-on: ${{ contains(inputs.check, 'macos15') && 'macos-15-intel' || 'macos-26-intel' }}
     timeout-minutes: ${{ startsWith(inputs.check, 'workspace') && 360 || 90 }}
     strategy:
       fail-fast: false
       matrix:
         workspace_shard: ${{ fromJSON(startsWith(inputs.check, 'workspace') && '["workspace","bluets-ge1-4","bluets-ge5"]' || '["navigation"]') }}
     env:
-      BLUEICE_NAV_DIAGNOSTICS: ${{ endsWith(inputs.check, '-stages') && '1' || '0' }}
+      BLUEICE_NAV_DIAGNOSTICS: ${{ (contains(inputs.check, '-stages') || contains(inputs.check, 'macos15')) && '1' || '0' }}
+      BLUEICE_FONT_DIAGNOSTICS: ${{ contains(inputs.check, 'macos15') && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -52,6 +55,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: macos-diagnostic
+      - name: Use bundled fonts on macOS 15
+        if: contains(inputs.check, 'macos15')
+        run: echo "BLUEICE_NO_SYSTEM_FONTS=1" >> "$GITHUB_ENV"
       - name: Verify formatting
         if: matrix.workspace_shard != 'workspace' && matrix.workspace_shard != 'bluets-ge5'
         run: cargo fmt --all -- --check
@@ -59,7 +65,7 @@ jobs:
         if: ${{ !startsWith(inputs.check, 'workspace') }}
         run: cargo build --locked -p blueice-downloads --bin blueice-downloads
       - name: Build launcher prerequisites
-        if: inputs.check == 'navigation' || inputs.check == 'navigation-stages' || inputs.check == 'root-continuation'
+        if: inputs.check == 'navigation' || inputs.check == 'navigation-stages' || inputs.check == 'root-continuation' || inputs.check == 'macos15-cold-fonts'
         run: cargo build --locked -p blueice-launcher --bins
       - name: Repeat the selected core regression
         if: inputs.check == 'navigation' || inputs.check == 'root-continuation'
@@ -81,7 +87,7 @@ jobs:
             cargo test --locked -p blueice-engine --test core_binary "$test_name" -- --exact --nocapture
           done
       - name: Run the core subprocess suite
-        if: inputs.check == 'navigation' || inputs.check == 'root-continuation'
+        if: inputs.check == 'navigation' || inputs.check == 'root-continuation' || inputs.check == 'macos15-cold-fonts'
         run: cargo test --locked -p blueice-engine --test core_binary -- --nocapture --test-threads=2
       - name: Checkout pinned Test262 corpus
         if: startsWith(inputs.check, 'workspace')
@@ -193,7 +199,7 @@ jobs:
         if: matrix.workspace_shard == 'workspace'
         run: cargo test --locked --workspace --doc -- --test-threads=2
       - name: Verify the Node differential matrices
-        if: matrix.workspace_shard == 'bluets-ge1-4'
+        if: matrix.workspace_shard == 'bluets-ge' || matrix.workspace_shard == 'bluets-ge1-4'
         shell: bash
         run: |
           set -euo pipefail
@@ -204,7 +210,7 @@ jobs:
           cargo test --locked -p blueice-bluejs --test node_differential \
             intl_locale_data_matrix_matches_node -- --exact --ignored --test-threads=2
       - name: Clippy
-        if: matrix.workspace_shard == 'bluets-ge1-4'
+        if: matrix.workspace_shard == 'bluets-ge' || matrix.workspace_shard == 'bluets-ge1-4'
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Repeat the core subprocess suite with stage traces
         if: inputs.check == 'navigation-stages'
