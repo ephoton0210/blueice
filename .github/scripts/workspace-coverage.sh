@@ -38,7 +38,7 @@ run_shard() {
     *) echo "::error::Unknown coverage shard: $shard"; exit 1 ;;
   esac
 
-  mkdir -p "$artifact/profiles"
+  mkdir -p "$artifact"
   cargo llvm-cov clean
   export BLUEICE_COVERAGE_TEST_INVENTORY="$artifact/harnesses.tsv"
   : > "$BLUEICE_COVERAGE_TEST_INVENTORY"
@@ -62,14 +62,13 @@ run_shard() {
   LC_ALL=C sort -o "$artifact/harnesses.tsv" "$artifact/harnesses.tsv"
   cut -f3 "$artifact/harnesses.tsv" | awk -v shard="$shard" '$0 == shard { found=1 } END { exit !found }'
   write_build_manifest "$artifact"
-  cp "$coverage_dir"/blueice-"$shard"-*.profraw "$artifact/profiles/"
+  # Some tests deliberately terminate a child before it finishes writing.
+  # Index the readable data here so only one profile needs to be uploaded.
+  "$llvm_profdata" merge --sparse --failure-mode=all --num-threads=2 \
+    -o "$artifact/profile.profdata" "$coverage_dir"/blueice-"$shard"-*.profraw
   (
-    cd "$artifact/profiles"
-    # Some tests deliberately terminate a child before it finishes writing.
-    # Allow damaged files, but require each shard to contain readable data.
-    "$llvm_profdata" merge --sparse --failure-mode=all --num-threads=2 \
-      -o "$RUNNER_TEMP/$shard.profdata" ./*.profraw
-    sha256sum ./*.profraw > "$artifact/profiles.sha256"
+    cd "$artifact"
+    sha256sum profile.profdata > profile.sha256
   )
 }
 
@@ -86,8 +85,8 @@ report_workspace() {
     local artifact="$artifacts/$shard"
     cut -f3 "$artifact/harnesses.tsv" | awk -v shard="$shard" '$0 == shard { found=1 } END { exit !found }'
     (
-      cd "$artifact/profiles"
-      sha256sum ./blueice-"$shard"-*.profraw | cmp - "$artifact/profiles.sha256"
+      cd "$artifact"
+      sha256sum profile.profdata | cmp - profile.sha256
     )
   done
 
@@ -97,22 +96,32 @@ report_workspace() {
     # show-env rewrites the target directory variable, so keep the original
     # path to match the paths embedded by Cargo into the shard binaries.
     eval "$(cargo llvm-cov show-env --sh)"
+    export LLVM_PROFILE_FILE="$reference/build-%m.profraw"
     cargo test --workspace --locked --tests --target-dir "$coverage_dir" --no-run
   )
   write_build_manifest "$reference"
   cmp "$reference/build.txt" "$bluets/build.txt"
   cmp "$reference/binaries.sha256" "$bluets/binaries.sha256"
-  for shard in coverage-bluets coverage-rest; do
-    cp "$artifacts/$shard/profiles"/blueice-"$shard"-*.profraw "$coverage_dir/"
-  done
+  # cargo-llvm-cov 0.9.4 uses the existing workspace-named indexed profile
+  # when the target directory has no raw profiles.
+  if [[ -n "$(find "$coverage_dir" -maxdepth 1 -name '*.profraw' -print -quit)" ]]; then
+    echo '::error::Unexpected raw profiles in the clean coverage report build'
+    exit 1
+  fi
+  local workspace_manifest workspace_root
+  workspace_manifest=$(cargo locate-project --workspace --message-format plain)
+  workspace_root=${workspace_manifest%/*}
+  "$llvm_profdata" merge --sparse --failure-mode=any --num-threads=2 \
+    -o "$coverage_dir/${workspace_root##*/}.profdata" \
+    "$bluets/profile.profdata" "$rest/profile.profdata"
 
   # See development/browser_core/testing/TEST_PLAN.md. These process entry
   # points wire OS, GUI, or IPC functions whose pure logic is tested in the
   # library. The headless blueice-core binary remains covered by real
   # subprocess tests.
-  LLVM_PROFDATA_FLAGS="--num-threads=2" cargo llvm-cov --workspace --locked --no-run \
+  cargo llvm-cov --workspace --locked --no-run \
     --ignore-filename-regex 'extension/src/main\.rs$|frontend-reference/src/main\.rs$|mcp-server/src/main\.rs$|mcp-server/src/server\.rs$|ai-assistant/src/bin/blueice-ai-assistant\.rs$' \
-    --failure-mode all --fail-under-lines 90 --summary-only | tee coverage-summary.txt
+    --fail-under-lines 90 --summary-only | tee coverage-summary.txt
 }
 
 case "${1:-}" in
