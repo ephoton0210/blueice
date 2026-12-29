@@ -1,0 +1,72 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+name: Set up Rust coverage
+description: Fetch byte-exact coverage fixtures and install Rust, LLVM, and BlueTS oracles
+inputs:
+  workspace:
+    description: Use the repository Rust toolchain and a pinned coverage tool
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    # Test262 fixtures are embedded with include_str!. A global autocrlf
+    # setting must not change the original fixture bytes.
+    - name: Keep Test262 line endings byte-exact
+      shell: bash
+      run: git config --global core.autocrlf false
+    - name: Checkout pinned Test262 corpus
+      uses: actions/checkout@v4
+      env:
+        GIT_CONFIG_COUNT: "1"
+        GIT_CONFIG_KEY_0: core.autocrlf
+        GIT_CONFIG_VALUE_0: "false"
+      with:
+        repository: tc39/test262
+        ref: 72faf8ec1445c55149615e8b35187830783aba1a
+        path: development/browser_core/reference/test262
+    - name: Verify Test262 line-terminator fixture bytes
+      shell: bash
+      run: |
+        corpus=development/browser_core/reference/test262
+        for ending in LF CR CR-LF; do
+          fixture="test/built-ins/Function/prototype/toString/line-terminator-normalisation-${ending}.js"
+          expected=$(git -C "$corpus" rev-parse "HEAD:$fixture")
+          actual=$(git -C "$corpus" hash-object --no-filters "$fixture")
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::Test262 checkout changed source bytes: $fixture"
+            exit 1
+          fi
+        done
+    - name: Install LLVM for the repository Rust toolchain
+      if: inputs.workspace == 'true'
+      shell: bash
+      run: |
+        rustc -vV
+        rustup component add llvm-tools-preview
+    - uses: dtolnay/rust-toolchain@stable
+      if: inputs.workspace != 'true'
+      with:
+        components: llvm-tools-preview
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 24
+    - name: Fetch the recorded BlueTS inventory source
+      shell: bash
+      run: node .github/scripts/ensure-bluets-inventory-source.cjs
+    - name: Install pinned TypeScript and Acorn oracles
+      shell: bash
+      run: >-
+        npm install --no-save --package-lock=false --ignore-scripts
+        --prefix "$RUNNER_TEMP/bluets-oracles"
+        typescript@5.9.3 acorn@8.15.0
+    - name: Select pinned oracle commands
+      shell: bash
+      run: node development/browser_core/phase-18-bluets/tools/select_oracle_commands.cjs
+    - uses: taiki-e/install-action@v2
+      if: inputs.workspace == 'true'
+      with:
+        tool: cargo-llvm-cov@0.9.4
+    - uses: taiki-e/install-action@cargo-llvm-cov
+      if: inputs.workspace != 'true'

@@ -147,7 +147,7 @@ Tool: [`cargo-llvm-cov`](https://github.com/taiki-e/cargo-llvm-cov) (LLVM source
 - **When an excluded file gains a way to test it for real, removing it from the ignore-filename-regex list is part of that work's own Definition of Done** — this already happened once outside the original stub-crate list: `blueice-core`'s binary was never excluded to begin with, specifically because `Command`-spawning it as a subprocess was recognized as actionable rather than reached for the exclusion. Phase 3 did the equivalent (losing stub status entirely) for `html`, `css`, `layout`, `paint`, and `engine`; `extension`'s turn is Phase 9.
 - Coverage is necessary, not sufficient: a function hit by one happy-path test can show 100% line coverage while missing every edge case. Treat the percentage as a floor that catches accidentally-untested code, not a target to chase for its own sake — reason about what a crate's tests actually need to cover (per the pyramid above) independent of the number.
 
-Run it locally the same way CI does:
+Run a workspace coverage measurement locally.
 
 ```sh
 cargo llvm-cov --workspace \
@@ -180,12 +180,12 @@ CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0 \
 
 `.github/workflows/ci.yml` runs on every push and pull request to `main`:
 
-- **`build-test`**: `cargo build --workspace --all-targets`, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`.
-- **`coverage`**: the `cargo-llvm-cov` command above, with its summary written to the job's step summary so the numbers are visible directly on the run page, not buried in a log.
+- **`build-test`**: builds all workspace targets and runs workspace Clippy. A pull request that changes only regular Rust source or test files under known Cargo packages runs tests for those packages and their transitive consumers. The plan also includes consumers that launch a sibling executable or read another package’s test sources. Intel jobs apply the same package plan to their existing shards and doctests. Shared settings, manifests, deletions and changes with uncertain ownership use the full workspace suite. Pushes to `main` and manual dispatches run the full suite for code changes. The workflow prints the package plan, and workspace coverage, TypeScript oracles and Chromium differential testing retain their existing scope.
+- **`coverage-shards` and `coverage`**: run the full instrumented workspace suite in two parallel jobs, one for BlueTS and one for the remaining packages. The report verifies the builds and test inventories, merges their profiles, and enforces 90% workspace line coverage. It publishes the result in the job summary. **`coverage-bluejs`** measures BlueJS separately and enforces its 88% floor.
 - **`bluejs-differential`** (not added yet — part of Phase 13): will need Node.js in the CI environment (`actions/setup-node`) to run the differential corpus against `bluejs`, with correctness gating the build and performance numbers published to the job summary the same way coverage is.
 - **`chromium-differential`**: installs the locked Node dependencies and Chrome for Testing, builds all BlueIce targets, runs the helper tests and full capture/compare/trend pipeline, writes its screenshot/DOM trend to the job summary, and uploads the report/diff artifacts. Similarity does not gate the build, per "not exact parity" in "Chromium differential testing" above.
 
-This is the interface: GitHub's own Checks UI shows pass/fail per commit and per PR with no extra dashboard to build or maintain; the coverage job's summary shows real numbers on every run; the README badge links straight to the latest run so current status is visible from the project's front page. A human can also just run the same two commands locally (`cargo test --workspace`, the `cargo llvm-cov` command above) to get the identical result CI would.
+This is the interface: GitHub's own Checks UI shows pass/fail per commit and per PR with no extra dashboard to build or maintain; the coverage job's summary shows real numbers on every run; the README badge links straight to the latest run so current status is visible from the project's front page. Run `cargo test --workspace` and the `cargo llvm-cov` command above for full local validation. To reproduce the ordinary Rust tests for an affected PR, pass `-p <package>` for each package listed in its CI test plan.
 
 ## UI testing strategy
 

@@ -3,12 +3,14 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 const { spawnSync } = require("node:child_process");
+const { appendFileSync } = require("node:fs");
 const { basename } = require("node:path");
 
 const [shard, executable, ...args] = process.argv.slice(2);
 const workspaceShards = ["workspace", "workspace-bluets", "workspace-rest"];
 const geShards = ["bluets-ge", "bluets-ge1-4", "bluets-ge5"];
-if (![...workspaceShards, ...geShards].includes(shard)) {
+const coverageShards = ["coverage-bluets", "coverage-rest"];
+if (![...workspaceShards, ...geShards, ...coverageShards].includes(shard)) {
   console.error(`Unknown workspace test shard: ${shard}`);
   process.exit(1);
 }
@@ -23,6 +25,13 @@ if (process.env.CARGO_PKG_NAME === "blueice-bluets") {
   assigned = "workspace-bluets";
   if (/^(ge[1-5]_.+|diagnostics_matrix)$/.test(target)) {
     assigned = target.startsWith("ge5_") ? "bluets-ge5" : "bluets-ge1-4";
+  }
+}
+if (coverageShards.includes(shard)) {
+  assigned = process.env.CARGO_PKG_NAME === "blueice-bluets" ? "coverage-bluets" : "coverage-rest";
+  const inventory = process.env.BLUEICE_COVERAGE_TEST_INVENTORY;
+  if (inventory) {
+    appendFileSync(inventory, `${process.env.CARGO_PKG_NAME}\t${basename(executable)}\t${assigned}\n`);
   }
 }
 const legacyWorkspace = shard === "workspace" && workspaceShards.includes(assigned);
