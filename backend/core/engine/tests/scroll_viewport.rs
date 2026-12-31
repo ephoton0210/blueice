@@ -27,6 +27,33 @@ fn tall_page() -> String {
 }
 
 #[test]
+fn viewport_height_root_scrolls_to_overflowing_content() {
+    let mut page = Page::new(400.0, 200.0);
+    page.load_html_str(
+        "<style>html,body{height:100%;margin:0}</style><main style='height:650px'></main><a href='/more' style='display:block;height:50px;background:#008000'>More</a>",
+        Some("https://example.test/".into()),
+    );
+    page.scroll_by(1000.0);
+    assert_eq!(page.scroll_y(), 500.0);
+    assert_eq!(page.render_visible().get_pixel(20, 175), [0, 128, 0, 255]);
+    assert_eq!(
+        page.click(20.0, 175.0).as_deref(),
+        Some("https://example.test/more")
+    );
+}
+
+#[test]
+fn clipping_and_fixed_position_do_not_extend_the_document_scroll_range() {
+    let mut page = Page::new(400.0, 200.0);
+    page.load_html_str(
+        "<body style='margin:0'><main style='height:50px;overflow:hidden'><div style='height:650px'></div></main><aside style='position:fixed;top:500px;height:30px'>Fixed</aside></body>",
+        None,
+    );
+    page.scroll_by(1000.0);
+    assert_eq!(page.scroll_y(), 0.0);
+}
+
+#[test]
 fn a_scrolled_view_equals_the_same_band_of_the_whole_page() {
     let mut page = Page::new(800.0, 500.0);
     page.load_html_str(&tall_page(), Some("https://example.test/".into()));

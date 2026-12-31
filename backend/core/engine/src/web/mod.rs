@@ -27,8 +27,8 @@ pub(crate) mod wire;
 pub(crate) mod worker;
 
 use blueice_bluejs::{
-    compile, compile_module, parse, parse_module, Bytecode, HostFunctionError, HostValue, Vm,
-    VmConfig,
+    compile, compile_module, parse, parse_module, Bytecode, HostFunctionError, HostValue, Value,
+    Vm, VmConfig,
 };
 use dom_bridge::{DomState, Reply};
 use std::cell::RefCell;
@@ -179,12 +179,16 @@ impl WebHost {
     /// throws ends only itself; the reason is returned (and kept in the
     /// console).
     pub fn run(&mut self, name: &str, source: &str) -> Result<(), String> {
+        self.run_value(name, source).map(|_| ())
+    }
+
+    fn run_value(&mut self, name: &str, source: &str) -> Result<Value, String> {
         let program = parse(source).map_err(|e| format!("{name}: {e:?}"))?;
         let code = compile(&program).map_err(|e| format!("{name}: {e:?}"))?;
         let result = self.vm.execute_script(&code);
         let _ = self.vm.run_host_microtask_checkpoint();
         self.collect_console();
-        result.map(|_| ()).map_err(|e| {
+        result.map_err(|e| {
             let message = format!("{name}: {e}");
             self.note(&message);
             message

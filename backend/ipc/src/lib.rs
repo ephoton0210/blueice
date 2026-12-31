@@ -280,6 +280,10 @@ pub enum ClientMessage {
     Scroll {
         delta_y: f64,
     },
+    /// Move the document scrollbar to an absolute CSS pixel offset.
+    ScrollTo {
+        y: f64,
+    },
     /// Inserts text at the end of the focused native text input. This is a
     /// deliberately narrow human-input path: the core identifies the focused
     /// input itself and refuses to turn keyboard events into arbitrary DOM

@@ -173,10 +173,13 @@ struct ViewportState: Decodable, Sendable {
     let cssHeight: Double
     let pixelWidth: Int
     let pixelHeight: Int
+    let scrollY: Double?
+    let maxScrollY: Double?
     enum CodingKeys: String, CodingKey {
         case tabID = "tab_id", frameSource = "frame_source", frameGeneration = "frame_generation"
         case width, height, deviceScale = "device_scale", backingScale = "backing_scale", zoom, cssWidth = "css_width", cssHeight = "css_height"
         case pixelWidth = "pixel_width", pixelHeight = "pixel_height"
+        case scrollY = "scroll_y", maxScrollY = "max_scroll_y"
     }
     var valid: Bool {
         tabID > 0 && [width, height, deviceScale, zoom, cssWidth, cssHeight].allSatisfy(\.isFinite)
@@ -185,6 +188,11 @@ struct ViewportState: Decodable, Sendable {
             && (0.25...5).contains(zoom) && abs(cssWidth * zoom - width) < 1e-6 && abs(cssHeight * zoom - height) < 1e-6
             && (1...4096).contains(pixelWidth) && (1...4096).contains(pixelHeight)
             && Double(pixelWidth) == ceil(width * deviceScale) && Double(pixelHeight) == ceil(height * deviceScale)
+            && scrollGeometryValid
+    }
+    private var scrollGeometryValid: Bool {
+        if let scrollY, let maxScrollY { return scrollY.isFinite && maxScrollY.isFinite && scrollY >= 0 && scrollY <= maxScrollY }
+        return scrollY == nil && maxScrollY == nil
     }
 }
 

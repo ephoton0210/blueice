@@ -5,6 +5,101 @@
 use super::*;
 
 #[test]
+fn reviewed_web_navigation_paints_before_startup_and_dispatches_pointer_clicks() {
+    use blueice_ipc::{ClientMessage, ServerMessage};
+
+    let _guard = core_process_test_guard();
+    let gatekeeper = clearing_gatekeeper("web-click-gk");
+    let (address, server) = serve_html_once(
+        r#"<html style="background:blue"><body style="margin:0">
+        <a id="activate" href="/unexpected" style="display:block;width:150px;height:40px">Activate</a>
+        <div style="position:absolute;top:0;left:0;width:150px;height:40px;pointer-events:none"><span>Glass</span></div>
+        <div style="position:absolute;top:0;left:0;width:150px;height:40px;visibility:hidden">Hidden</div>
+        <script>
+        document.documentElement.style.backgroundColor = 'lime';
+        document.addEventListener('click', event => {
+            event.preventDefault();
+            if (event.target.id === 'activate' && event.isTrusted &&
+                event.clientX === 20 && event.clientY === 20) {
+                event.target.textContent = 'Handled';
+            }
+        }, true);
+        </script></body></html>"#,
+    );
+    let socket_path = unique_socket_path("web-click");
+    let frames = std::env::temp_dir().join(format!("bi-web-click-frames-{}", std::process::id()));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_blueice-core"))
+        .args([
+            "--socket",
+            socket_path.to_str().unwrap(),
+            "--frame-dir",
+            frames.to_str().unwrap(),
+            "--gatekeeper-socket",
+            gatekeeper.to_str().unwrap(),
+            "--width",
+            "200",
+            "--height",
+            "100",
+            "--web-scripts",
+            "--async-scripts",
+            "--script-process",
+        ])
+        .spawn()
+        .unwrap();
+    let mut stream = connect_with_retry(&socket_path, Duration::from_secs(15)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(15)))
+        .unwrap();
+    blueice_ipc::client_handshake(&mut stream).unwrap();
+
+    let url = format!("http://{address}/");
+    blueice_ipc::write_client_message(&mut stream, &ClientMessage::Navigate { url: url.clone() })
+        .unwrap();
+    assert_eq!(
+        blueice_ipc::read_server_message(&mut stream).unwrap(),
+        ServerMessage::Navigated { url },
+    );
+    let ServerMessage::FrameReady { shm_path, .. } =
+        blueice_ipc::read_server_message(&mut stream).unwrap()
+    else {
+        panic!("the reviewed navigation must publish an initial frame");
+    };
+    let initial = std::fs::read(shm_path).unwrap();
+    blueice_ipc::write_client_message_with_id(
+        &mut stream,
+        Some(91),
+        &ClientMessage::Click { x: 20.0, y: 20.0 },
+    )
+    .unwrap();
+    let after_click = loop {
+        let (id, reply) = blueice_ipc::read_server_message_with_id(&mut stream).unwrap();
+        if id == Some(91) {
+            break reply;
+        }
+    };
+    let dom = read_tab_dom(&mut stream, 1, 92);
+    blueice_ipc::write_client_message(&mut stream, &ClientMessage::Shutdown).unwrap();
+    assert!(child.wait().unwrap().success());
+    server.join().unwrap();
+    std::fs::remove_file(gatekeeper).unwrap();
+
+    assert_eq!(
+        &initial[..4],
+        &[0, 0, 255, 255],
+        "the first frame precedes startup"
+    );
+    assert!(
+        matches!(after_click, ServerMessage::FrameReady { .. }),
+        "{after_click:?}"
+    );
+    assert!(
+        dom.lines()
+            .any(|line| line.trim_start_matches(['|', ' ']) == "\"Handled\""),
+        "{dom}"
+    );
+}
+
+#[test]
 fn real_subprocess_executes_an_opted_in_inline_bluets_profile_and_reports_source_free_outcomes() {
     // This proves the process seam, rather than just the in-process runner:
     // parsed classic/module declarations travel through real HTTP navigation,

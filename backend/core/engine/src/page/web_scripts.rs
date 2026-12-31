@@ -172,7 +172,7 @@ impl Page {
     /// anything reading the representation see it in the same render pass as any other scroll.
     /// The scripts hear of it as a scroll event on the next tick, like a wheel scroll.
     fn scroll_from_script(&mut self, y: f64) {
-        let max_scroll = (self.fragment.height - self.viewport_height).max(0.0);
+        let max_scroll = self.max_scroll_y();
         let y = y.clamp(0.0, max_scroll);
         if (y - self.scroll_y).abs() < f64::EPSILON {
             return;
@@ -284,9 +284,9 @@ impl Page {
     /// handed over and waits for it, then takes them back; a changed DOM is
     /// restyled and laid out and marked for publication. Returns the external
     /// scripts the turn asked to load.
-    fn web_turn_once(&mut self, turn: Turn) -> (Vec<(NodeId, String)>, bool) {
+    fn web_turn_once(&mut self, turn: Turn) -> (Vec<(NodeId, String)>, bool, bool) {
         let Some(mut worker) = self.web.take() else {
-            return (Vec::new(), false);
+            return (Vec::new(), false, false);
         };
         // A background turn still running must be taken first.
         let view = PageView {
@@ -300,7 +300,7 @@ impl Page {
             earlier_result = self.finish_turn(done, false);
         }
         let Some(mut worker) = self.web.take() else {
-            return earlier_result;
+            return (earlier_result.0, earlier_result.1, false);
         };
         worker.sync_document(&self.doc);
         let handoff = {
@@ -318,16 +318,21 @@ impl Page {
         self.web = Some(worker);
         match done {
             Some(done) => {
+                let default_prevented = done.default_prevented;
                 let (mut requests, relayed) = self.finish_turn(done, true);
                 let mut earlier_requests = earlier_result.0;
                 earlier_requests.append(&mut requests);
-                (earlier_requests, relayed || earlier_result.1)
+                (
+                    earlier_requests,
+                    relayed || earlier_result.1,
+                    default_prevented,
+                )
             }
             None => {
                 // The scripts' thread or process is gone; the page goes on without them.
                 self.web = None;
                 self.web_scripts_lost = true;
-                earlier_result
+                (earlier_result.0, earlier_result.1, false)
             }
         }
     }
@@ -493,9 +498,28 @@ impl Page {
     /// One turn, then the scripts it inserted: each fetched under the same
     /// review as any request and run (or failed) as its own turn. A bounded
     /// number of rounds, so scripts that insert scripts cannot run forever.
-    fn web_turn(&mut self, turn: Turn) {
-        let (pending, changed) = self.web_turn_once(turn);
+    fn web_turn(&mut self, turn: Turn) -> bool {
+        let (pending, changed, default_prevented) = self.web_turn_once(turn);
         self.web_followups(pending, changed);
+        default_prevented
+    }
+
+    pub(crate) fn dispatch_web_click(
+        &mut self,
+        node: NodeId,
+        point: Option<(f64, f64)>,
+    ) -> Option<bool> {
+        self.web.as_ref()?;
+        if self.native_control_disabled(node) {
+            return None;
+        }
+        let (x, y) = point.unwrap_or_default();
+        Some(self.web_turn(Turn::Click {
+            node: node.as_u64(),
+            x,
+            y,
+            detail: u8::from(point.is_some()),
+        }))
     }
 
     /// What a finished turn leaves to do: the scripts it inserted, then the
@@ -538,7 +562,7 @@ impl Page {
                         ))
                     );
                 }
-                let (more, dirty) = self.web_turn_once(Turn::ScriptLoaded {
+                let (more, dirty, _) = self.web_turn_once(Turn::ScriptLoaded {
                     node: node.as_u64(),
                     src,
                     source,
@@ -563,7 +587,7 @@ impl Page {
             if !changed {
                 break;
             }
-            let (_, dirty) = self.web_turn_once(Turn::AfterLayout);
+            let (_, dirty, _) = self.web_turn_once(Turn::AfterLayout);
             changed = dirty;
         }
     }
@@ -659,7 +683,7 @@ impl Page {
 
     /// Starts this document's scripts, if they are enabled: the realm, every
     /// classic script, then `DOMContentLoaded` and `load`.
-    pub(super) fn start_web_scripts(&mut self) {
+    pub(crate) fn start_web_scripts(&mut self) {
         self.web = None;
         self.web_scripts_lost = false;
         self.web_rects_sent = 0;

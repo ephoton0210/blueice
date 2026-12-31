@@ -405,7 +405,7 @@ impl Page {
                 || bounds.y + bounds.height > self.scroll_y + self.viewport_height
             {
                 self.scroll_y = (bounds.y - (self.viewport_height - bounds.height) / 2.0)
-                    .clamp(0.0, (self.fragment.height - self.viewport_height).max(0.0));
+                    .clamp(0.0, self.max_scroll_y());
             }
         }
         Ok(())

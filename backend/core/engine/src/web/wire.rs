@@ -259,6 +259,13 @@ impl Turn {
                 e.u8(6);
                 e.str(source);
             }
+            Turn::Click { node, x, y, detail } => {
+                e.u8(7);
+                e.u64(*node);
+                e.f64(*x);
+                e.f64(*y);
+                e.u8(*detail);
+            }
         }
     }
 
@@ -293,6 +300,12 @@ impl Turn {
             4 => Turn::NetCalls(d.strs()?),
             5 => Turn::Tick,
             6 => Turn::Probe(d.str()?),
+            7 => Turn::Click {
+                node: d.u64()?,
+                x: d.f64()?,
+                y: d.f64()?,
+                detail: d.u8()?,
+            },
             _ => return None,
         })
     }
@@ -545,6 +558,7 @@ impl ToChild {
 #[derive(Debug, Clone)]
 pub(crate) struct ChildDone {
     pub dirty: bool,
+    pub default_prevented: bool,
     pub navigations: Vec<NavigationRequest>,
     pub script_requests: Vec<(u64, String)>,
     pub url: String,
@@ -583,6 +597,7 @@ impl FromChild {
             FromChild::Done(done) => {
                 e.u8(2);
                 e.bool(done.dirty);
+                e.bool(done.default_prevented);
                 e.u64(done.navigations.len() as u64);
                 for navigation in &done.navigations {
                     match navigation {
@@ -669,6 +684,7 @@ impl FromChild {
             1 => FromChild::InitFailed(d.str()?),
             2 => {
                 let dirty = d.bool()?;
+                let default_prevented = d.bool()?;
                 let n = d.count()?;
                 let mut navigations = Vec::with_capacity(n);
                 for _ in 0..n {
@@ -722,6 +738,7 @@ impl FromChild {
                 }
                 FromChild::Done(Box::new(ChildDone {
                     dirty,
+                    default_prevented,
                     navigations,
                     script_requests,
                     url,
@@ -829,6 +846,12 @@ mod tests {
             Turn::NetCalls(vec![]),
             Turn::Tick,
             Turn::Probe("1 + 1".into()),
+            Turn::Click {
+                node: 42,
+                x: 10.5,
+                y: 20.0,
+                detail: 1,
+            },
         ]
     }
 
@@ -882,6 +905,7 @@ mod tests {
     fn every_message_from_the_scripts_round_trips() {
         let done = ChildDone {
             dirty: true,
+            default_prevented: true,
             navigations: vec![
                 NavigationRequest::Load {
                     url: "https://e.test/n".into(),
@@ -928,6 +952,7 @@ mod tests {
             other => panic!("{other:?}"),
         };
         assert_eq!(back.dirty, done.dirty);
+        assert_eq!(back.default_prevented, done.default_prevented);
         assert_eq!(back.navigations, done.navigations);
         assert_eq!(back.script_requests, done.script_requests);
         assert_eq!(back.url, done.url);

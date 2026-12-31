@@ -70,6 +70,8 @@ fn go_back_uses_the_same_navigation_completion_barrier_and_returns_restored_stat
                         css_height: 200.0 / 1.5,
                         pixel_width: 600,
                         pixel_height: 400,
+                        scroll_y: 0.0,
+                        max_scroll_y: 0.0,
                     }),
                 );
                 let context = blueice_ipc::context_menu::ContextMenuContext {

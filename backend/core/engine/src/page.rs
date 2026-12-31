@@ -68,6 +68,7 @@ pub struct Page {
     /// How many layout passes reused something from the cache's last pass.
     layout_reuse: u32,
     fragment: Fragment,
+    document_height: f64,
     ua: Vec<Rule>,
     viewport_width: f64,
     viewport_height: f64,
@@ -212,6 +213,7 @@ impl Page {
             container_sizes: blueice_css::ContainerSizes::new(),
             layout_reuse: 0,
             fragment: Fragment::empty_block(),
+            document_height: 0.0,
             ua: ua_stylesheet(),
             viewport_width,
             viewport_height,
@@ -440,6 +442,7 @@ impl Page {
             &mut self.layout_cache,
         );
         self.web_rects = None;
+        self.document_height = scrollable_bottom(&self.fragment, 0.0);
         self.layout_generation += 1;
         if cached > 0 {
             self.layout_reuse += 1;
@@ -447,7 +450,7 @@ impl Page {
         let laid_out = started.elapsed();
         self.adjust_native_select_scroll();
         self.adjust_native_editor_scroll();
-        let max_scroll = (self.fragment.height - self.viewport_height).max(0.0);
+        let max_scroll = self.max_scroll_y();
         self.scroll_y = self.scroll_y.min(max_scroll);
         self.rebuild_find();
         self.rebuild_document_selection();
@@ -625,7 +628,7 @@ impl Page {
     pub(crate) fn refresh_html(&mut self, html: &str) {
         let scroll = self.scroll_y;
         self.load_html(html);
-        let max_scroll = (self.fragment.height - self.viewport_height).max(0.0);
+        let max_scroll = self.max_scroll_y();
         self.scroll_y = scroll.min(max_scroll);
     }
 
@@ -671,7 +674,6 @@ impl Page {
         self.web_review = fetched.review;
         self.load_html_translating(html, translations);
         self.url = Some(url.to_string());
-        self.start_web_scripts();
     }
 
     /// Loads `html` with `translations` applied, like [`Self::load_html_str`]
@@ -838,12 +840,23 @@ impl Page {
             css_height: self.viewport_height,
             pixel_width,
             pixel_height,
+            scroll_y: self.scroll_y,
+            max_scroll_y: self.max_scroll_y(),
+        }
+    }
+
+    fn max_scroll_y(&self) -> f64 {
+        (self.document_height - self.viewport_height).max(0.0)
+    }
+
+    pub(crate) fn scroll_to(&mut self, y: f64) {
+        if !y.is_nan() {
+            self.scroll_y = y.clamp(0.0, self.max_scroll_y());
         }
     }
 
     pub fn scroll_by(&mut self, delta_y: f64) {
-        let max_scroll = (self.fragment.height - self.viewport_height).max(0.0);
-        self.scroll_y = (self.scroll_y + delta_y).clamp(0.0, max_scroll);
+        self.scroll_to(self.scroll_y + delta_y);
     }
 
     /// Hit-tests a click at viewport coordinates (already relative to
@@ -864,7 +877,7 @@ impl Page {
     /// (for example, a link navigation) to apply unless it is prevented.
     pub fn click_target(&self, x: f64, y: f64) -> Option<NodeId> {
         let content_y = y + self.scroll_y;
-        hit_test(&self.doc, &self.fragment, x, content_y)
+        hit_test(&self.doc, &self.styles, &self.fragment, x, content_y)
     }
 
     /// Applies the native default focus action for a pointer click. Only an
@@ -890,7 +903,7 @@ impl Page {
     /// hit-test to text nodes, but the first event profile exposes element
     /// listeners, so route to their nearest element ancestor.
     pub(crate) fn click_event_target(&self, x: f64, y: f64) -> Option<NodeId> {
-        let node = hit_test(&self.doc, &self.fragment, x, y + self.scroll_y)?;
+        let node = self.click_target(x, y)?;
         self.event_element_target(node)
     }
 
@@ -913,7 +926,7 @@ impl Page {
     /// pointer leaving the window's content area.
     pub fn hover_at(&mut self, x: f64, y: f64) {
         let content_y = y + self.scroll_y;
-        self.hovered = hit_test(&self.doc, &self.fragment, x, content_y);
+        self.hovered = hit_test(&self.doc, &self.styles, &self.fragment, x, content_y);
     }
 
     /// Leaving the viewport clears hover even when content is scrolled.
@@ -1006,8 +1019,7 @@ impl Page {
             }
             NodeAction::ScrollIntoView => {
                 if let Some(bounds) = find_fragment_bounds(&self.fragment, id, 0.0, 0.0) {
-                    let max_scroll = (self.fragment.height - self.viewport_height).max(0.0);
-                    self.scroll_y = bounds.y.clamp(0.0, max_scroll);
+                    self.scroll_to(bounds.y);
                 }
                 None
             }
@@ -1533,6 +1545,7 @@ impl Page {
     fn render_band(&self, band: Option<(f64, f64)>) -> Frame {
         let mut frame =
             blueice_paint::paint_band_with_images(&self.fragment, &self.styles, &self.images, band);
+        frame.height = frame.height.max(self.document_height);
         // The root's (or body's) background belongs to the whole canvas, not only to a root box
         // as tall as the content: paint it first, over the viewport and the content alike.
         if let Some(color) = blueice_paint::canvas_background(&self.fragment, &self.styles) {

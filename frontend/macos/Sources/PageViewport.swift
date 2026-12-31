@@ -66,9 +66,11 @@ struct PageViewport: NSViewRepresentable {
         view.image = model.image
         view.invalidateContextMenu()
         view.invalidateSelectMenu()
+        view.updatePageScroller()
         view.setAccessibilityValue(model.image.map { BrowserStrings.format("Rendered %llu × %llu, frame %llu", UInt64($0.width), UInt64($0.height), model.generation) } ?? BrowserStrings.text("No rendered page"))
         view.accessibilityTree.update(model.canInteract ? model.representation : nil, epoch: model.accessibilityEpoch,
-                                      imageSize: model.cssViewportSize ?? .zero, tab: model.selected)
+                                      imageSize: model.cssViewportSize ?? .zero, tab: model.selected,
+                                      additionalChildren: view.verticalScroller.isHidden ? [] : [view.verticalScroller])
         view.needsDisplay = true
         if view.pageFocusSerial != model.pageFocusSerial {
             view.pageFocusSerial = model.pageFocusSerial
@@ -198,6 +200,18 @@ final class CorePageView: NSView, NSTextInputClient, NSUserInterfaceValidations 
     }
     private var pendingMouseGesture: PendingMouseGesture?
     private var pendingMouseTask: Task<Void, Never>?
+    private var scrollGeometry: (state: ViewportState, epoch: UInt64)?
+    private(set) lazy var verticalScroller: NSScroller = {
+        let scroller = NSScroller(frame: NSRect(x: 0, y: 0, width: 15, height: 120))
+        scroller.scrollerStyle = .legacy
+        scroller.autoresizingMask = [.minXMargin, .height]
+        scroller.target = self
+        scroller.action = #selector(scrollbarChanged(_:))
+        scroller.setAccessibilityIdentifier("page-vertical-scrollbar")
+        scroller.isHidden = true
+        addSubview(scroller)
+        return scroller
+    }()
     private var textField: TextControlState? { model?.textInputState?.document?.active == true ? nil : model?.textInputState?.focused }
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
@@ -214,6 +228,49 @@ final class CorePageView: NSView, NSTextInputClient, NSUserInterfaceValidations 
     }
 
     override func layout() { super.layout(); reportSize() }
+
+    private func layoutPageScroller() {
+        let width = NSScroller.scrollerWidth(for: verticalScroller.controlSize, scrollerStyle: verticalScroller.scrollerStyle)
+        verticalScroller.frame = CGRect(x: bounds.maxX - width, y: bounds.minY, width: width, height: bounds.height)
+    }
+
+    func updatePageScroller() {
+        guard let model, model.canInteract, let tab = model.selected else {
+            scrollGeometry = nil
+            verticalScroller.isHidden = true
+            return
+        }
+        // The next frame can arrive just before its geometry. Keep the previous
+        // position visible until the same document supplies the new one.
+        if let state = model.displayState, state.frameGeneration == model.generation {
+            scrollGeometry = (state, model.accessibilityEpoch)
+        }
+        guard let geometry = scrollGeometry, geometry.state.tabID == tab, geometry.epoch == model.accessibilityEpoch,
+              let offset = geometry.state.scrollY, let maximum = geometry.state.maxScrollY, maximum > 0 else {
+            verticalScroller.isHidden = true
+            return
+        }
+        let scroller = verticalScroller
+        scroller.isHidden = false
+        scroller.setAccessibilityLabel(BrowserStrings.text("Vertical scroll bar"))
+        scroller.knobProportion = geometry.state.cssHeight / (geometry.state.cssHeight + maximum)
+        if scroller.hitPart != .knob || NSEvent.pressedMouseButtons & 1 == 0 {
+            scroller.doubleValue = offset / maximum
+        }
+        layoutPageScroller()
+    }
+
+    @objc private func scrollbarChanged(_ scroller: NSScroller) {
+        guard let model, let geometry = scrollGeometry, geometry.state.tabID == model.selected,
+              geometry.epoch == model.accessibilityEpoch, let maximum = geometry.state.maxScrollY, maximum > 0 else { return }
+        switch scroller.hitPart {
+        case .decrementLine: model.scrollPage(by: -40 / geometry.state.zoom)
+        case .incrementLine: model.scrollPage(by: 40 / geometry.state.zoom)
+        case .decrementPage: model.scrollPage(by: -0.9 * geometry.state.cssHeight)
+        case .incrementPage: model.scrollPage(by: 0.9 * geometry.state.cssHeight)
+        default: model.scrollPage(to: scroller.doubleValue * maximum)
+        }
+    }
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if newWindow !== window { model?.clearNativeHover(); pageDragging.invalidate(); pageDragging.cancelSource() }
         super.viewWillMove(toWindow: newWindow)
@@ -312,7 +369,11 @@ final class CorePageView: NSView, NSTextInputClient, NSUserInterfaceValidations 
     }
 
     override func accessibilityHitTest(_ point: NSPoint) -> Any? {
-        accessibilityTree.hitTest(point) ?? self
+        if !verticalScroller.isHidden, let window,
+           verticalScroller.bounds.contains(verticalScroller.convert(window.convertPoint(fromScreen: point), from: nil)) {
+            return verticalScroller.accessibilityHitTest(point) ?? verticalScroller
+        }
+        return accessibilityTree.hitTest(point) ?? self
     }
     override func accessibilityCustomRotors() -> [NSAccessibilityCustomRotor] { accessibilityTree.rotors }
     override var accessibilityFocusedUIElement: Any? {
@@ -606,7 +667,7 @@ final class CorePageView: NSView, NSTextInputClient, NSUserInterfaceValidations 
                 event.scrollingDeltaY > 0 ? -1 : 1)); return
         }
         let zoom = model?.displayState?.zoom ?? 1
-        model?.action(.values("Scroll", ["delta_y": .number(-event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 20) / zoom)]))
+        model?.scrollPage(by: -event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 20) / zoom)
     }
 
     override func keyDown(with event: NSEvent) {

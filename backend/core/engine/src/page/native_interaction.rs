@@ -230,9 +230,7 @@ impl Page {
                 } else if bounds.y + bounds.height > self.scroll_y + self.viewport_height {
                     self.scroll_y = (bounds.y + bounds.height - self.viewport_height).max(0.0);
                 }
-                self.scroll_y = self
-                    .scroll_y
-                    .min((self.fragment.height - self.viewport_height).max(0.0));
+                self.scroll_y = self.scroll_y.min(self.max_scroll_y());
             }
         }
         true

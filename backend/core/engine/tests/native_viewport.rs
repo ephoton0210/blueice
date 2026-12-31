@@ -73,6 +73,7 @@ impl Browser {
             ClientMessage::SetViewport { .. }
                 | ClientMessage::SetPageZoom { .. }
                 | ClientMessage::GetViewportState
+                | ClientMessage::ScrollTo { .. }
         );
         self.request += 1;
         blueice_ipc::write_client_message_with_ids(
@@ -203,6 +204,25 @@ fn density_changes_pixels_without_css_reflow_and_zoom_changes_layout() {
     assert_eq!(browser.pixel(199, 20), &[0, 100, 0, 255]);
     assert_eq!(browser.pixel(399, 20), &[0, 100, 0, 255]);
     assert_ne!(browser.pixel(400, 20), &[0, 100, 0, 255]);
+}
+
+#[test]
+fn absolute_scroll_reports_the_painted_offset_and_range() {
+    let mut browser = Browser::new();
+    let initial = browser.configure(2.0);
+    assert_eq!(initial.scroll_y, 0.0);
+    assert!(initial.max_scroll_y > 500.0);
+    for target in [150.0, initial.max_scroll_y + 100.0, -10.0] {
+        let ServerMessage::ViewportState(state) =
+            browser.request(1, ClientMessage::ScrollTo { y: target })
+        else {
+            panic!("scroll must publish both pixels and viewport geometry");
+        };
+        assert_eq!(state.max_scroll_y, initial.max_scroll_y);
+        assert_eq!(state.scroll_y, target.clamp(0.0, state.max_scroll_y));
+        assert_eq!(browser.snapshot().scroll_y, state.scroll_y);
+        assert_eq!(browser.snapshot().generation, state.frame_generation);
+    }
 }
 
 #[test]

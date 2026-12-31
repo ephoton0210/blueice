@@ -74,6 +74,7 @@ pub(crate) struct Returned {
 /// A finished turn.
 pub(crate) struct Done {
     pub returned: Returned,
+    pub default_prevented: bool,
     /// When the next timer is due, on the realm's clock, and what that clock
     /// read when this was taken (at `sampled`).
     pub next_timer_due: Option<u64>,
@@ -208,7 +209,7 @@ impl ScriptWorker {
                         s.dirty = false;
                         s.begin_turn();
                     });
-                    run_turn(&mut host, turn);
+                    let default_prevented = run_turn(&mut host, turn);
                     let returned = host.with_state(|s| Returned {
                         doc: Some(std::mem::replace(&mut s.doc, Document::new())),
                         styles: Some(std::mem::take(&mut s.styles)),
@@ -226,6 +227,7 @@ impl ScriptWorker {
                     console_sent = total;
                     let done = Done {
                         returned,
+                        default_prevented,
                         next_timer_due: host.next_timer_due(),
                         clock_ms: host.now_ms(),
                         sampled: Instant::now(),
@@ -610,6 +612,7 @@ impl ScriptWorker {
         };
         self.record(Done {
             returned,
+            default_prevented: done.default_prevented,
             next_timer_due: done.next_timer_due,
             clock_ms: done.clock_ms,
             sampled: Instant::now(),
