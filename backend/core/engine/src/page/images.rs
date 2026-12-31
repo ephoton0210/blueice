@@ -241,12 +241,9 @@ impl Page {
                     .insert("-blueice-masked".to_string(), Value::Number(1.0));
             }
         }
-        for (node, (w, h)) in sizes {
+        for (node, natural) in sizes {
             if let Some(style) = self.styles.get_mut(&node) {
-                style.other.insert(
-                    "-blueice-intrinsic-size".to_string(),
-                    Value::List(vec![Value::Number(w), Value::Number(h)]),
-                );
+                crate::images::set_intrinsic_size(style, natural);
             }
         }
         // Boxes with more than one background layer: each picture by its place in the list.

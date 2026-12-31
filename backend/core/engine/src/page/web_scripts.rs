@@ -194,11 +194,19 @@ fn collect_rects(
 struct PageView<'a> {
     styles: &'a HashMap<NodeId, blueice_css::ComputedStyle>,
     images: &'a HashMap<NodeId, Arc<blueice_image::RasterImage>>,
+    root: Option<NodeId>,
+    viewport: (f64, f64),
 }
 
 impl PageQueries for PageView<'_> {
     fn computed(&self, node: NodeId, property: &str) -> Option<String> {
-        crate::web::dom_bridge::computed_value_of(self.styles.get(&node)?, property)
+        crate::web::dom_bridge::computed_value_of(
+            self.styles,
+            node,
+            self.root,
+            self.viewport,
+            property,
+        )
     }
     fn image(&self, node: NodeId) -> Option<Arc<blueice_image::RasterImage>> {
         self.images.get(&node).cloned()
@@ -368,6 +376,8 @@ impl Page {
         let view = PageView {
             styles: &self.styles,
             images: &self.images.content,
+            root: crate::web::dom_bridge::style_root(&self.doc),
+            viewport: self.viewport_size(),
         };
         let earlier = worker.wait(&view);
         let mut earlier_result = (Vec::new(), false);
@@ -393,6 +403,8 @@ impl Page {
         let view = PageView {
             styles: &self.styles,
             images: &self.images.content,
+            root: crate::web::dom_bridge::style_root(&self.doc),
+            viewport: self.viewport_size(),
         };
         let done = worker.wait(&view);
         self.web = Some(worker);
@@ -474,6 +486,8 @@ impl Page {
             let view = PageView {
                 styles: &self.styles,
                 images: &self.images.content,
+                root: crate::web::dom_bridge::style_root(&self.doc),
+                viewport: self.viewport_size(),
             };
             if let Some(worker) = self.web.as_mut() {
                 adopted = worker
@@ -1060,6 +1074,8 @@ impl Page {
         let view = PageView {
             styles: &self.styles,
             images: &self.images.content,
+            root: crate::web::dom_bridge::style_root(&self.doc),
+            viewport: self.viewport_size(),
         };
         if let Some(done) = self.web.as_mut().and_then(|worker| worker.wait(&view)) {
             self.finish_background_turn(done, true);
@@ -1089,6 +1105,8 @@ impl Page {
                 let view = PageView {
                     styles: &self.styles,
                     images: &self.images.content,
+                    root: crate::web::dom_bridge::style_root(&self.doc),
+                    viewport: self.viewport_size(),
                 };
                 self.web
                     .as_mut()
@@ -2127,6 +2145,32 @@ mod tests {
             "{:?}",
             texts(&page)
         );
+    }
+
+    #[test]
+    fn computed_spacing_resolves_css_math_for_responsive_layout_scripts() {
+        let mut page = Page::new(400.0, 300.0);
+        page.set_web_scripts(true);
+        page.load_html_str(
+            "<style>html { font-size: 20px; }
+             #row { display:grid; font-size:10px; --space:.25rem;
+                    padding-left:calc(var(--space) * 4); padding-right:calc(2em + 1vw);
+                    column-gap:calc(var(--space) * 3); }</style>
+             <div id=row><p id=out>waiting</p></div><script>
+                 const row = document.getElementById('row');
+                 const out = document.getElementById('out');
+                 const spacing = () => {
+                     const style = getComputedStyle(row);
+                     return [style.paddingLeft, style.paddingRight, style.columnGap, style.paddingTop].join(',');
+                 };
+                 out.textContent = spacing();
+             </script>",
+            Some("https://example.test/".to_string()),
+        );
+        assert_eq!(texts(&page), ["20px,24px,15px,0px"]);
+        page.web_eval("row.style.fontSize = '15px'; out.textContent = spacing();");
+        page.settle();
+        assert_eq!(texts(&page), ["20px,34px,15px,0px"]);
     }
 
     #[test]

@@ -13,7 +13,7 @@
 //! a primitive that needs one (`fetch`, history) only records a request for
 //! the host to act on.
 
-use blueice_css::{ComputedStyle, Value};
+use blueice_css::{ComputedStyle, LengthContext, Value};
 use blueice_dom::{Document, NodeData, NodeId};
 use std::collections::HashMap;
 
@@ -105,8 +105,7 @@ pub(crate) struct FreshStyles {
     /// The author rules `styles` was cascaded with, and how many style/link elements made them.
     author: Vec<blueice_css::Rule>,
     sheet_signature: u64,
-    /// Boxes of the document as `styles` has it, laid out when a script asks about a box the page
-    /// has never laid out (an element it just made), and the revision they are for.
+    /// Boxes laid out for a script after it changes the document, and the revision they are for.
     rects: HashMap<NodeId, (f64, f64, f64, f64)>,
     rects_revision: Option<u64>,
     layout_cache: blueice_layout::LayoutCache,
@@ -1005,28 +1004,26 @@ impl DomState {
             "computed" => {
                 let id = self.node(args.first())?;
                 let property = text(1);
+                let root = style_root(&self.doc);
+                let viewport = self.viewport;
 
                 let value = if let Some(styles) = self.fresh_styles() {
-                    styles
-                        .get(&id)
-                        .and_then(|style| computed_value_of(style, &property))
+                    computed_value_of(styles, id, root, viewport, &property)
                 } else {
                     match &self.remote {
                         Some(remote) => remote.computed(id, &property),
-                        None => self.computed_value(id, &property),
+                        None => computed_value_of(&self.styles, id, root, viewport, &property),
                     }
                 };
                 value.map_or(Reply::Text(String::new()), Reply::Text)
             }
             "rect" => {
                 let id = self.node(args.first())?;
-                // Boxes are sent with each turn after a layout, so this never leaves the realm.
-                // A box a script has hidden since the last layout has none.
-                if self.hidden_now(id) == Some(true) {
-                    return Ok("[0,0,0,0]".into());
-                }
-                let known = self.rects.get(&id).copied().or_else(|| self.fresh_rect(id));
-                match known {
+                let previous = self.rects.get(&id).copied();
+                let rect = self
+                    .fresh_rects()
+                    .map_or(previous, |rects| rects.get(&id).copied());
+                match rect {
                     Some((x, y, w, h)) => format!("[{x},{y},{w},{h}]").into(),
                     None => "[0,0,0,0]".into(),
                 }
@@ -1454,15 +1451,32 @@ impl DomState {
         Some(&fresh.styles)
     }
 
-    /// The box of a node the page has not laid out, from a layout of the realm's own document
-    /// (its images and faces are not known here, so only the shape is right).
-    fn fresh_rect(&mut self, id: NodeId) -> Option<(f64, f64, f64, f64)> {
+    /// The script's current boxes, when it has changed the layout since the page measured it.
+    fn fresh_rects(&mut self) -> Option<&HashMap<NodeId, (f64, f64, f64, f64)>> {
         let revision = self.doc.revision();
         let (width, height) = self.viewport;
         self.fresh_styles()?;
         let started = std::time::Instant::now();
         let fresh = self.fresh.as_mut()?;
         if fresh.rects_revision != Some(revision) {
+            for (&node, style) in &mut fresh.styles {
+                if !self.doc.contains(node) {
+                    continue;
+                }
+                let NodeData::Element {
+                    tag_name,
+                    attributes,
+                } = self.doc.data(node)
+                else {
+                    continue;
+                };
+                if tag_name != "svg" {
+                    continue;
+                }
+                if let Some(natural) = crate::images::svg_natural_size(attributes) {
+                    crate::images::set_intrinsic_size(style, natural);
+                }
+            }
             let fragment = blueice_layout::layout_with_cache(
                 &self.doc,
                 self.doc.root(),
@@ -1478,26 +1492,7 @@ impl DomState {
             fresh.rects_revision = Some(revision);
             fresh.spent += started.elapsed();
         }
-        fresh.rects.get(&id).copied()
-    }
-
-    /// Whether `id`, or something around it, is `display: none` now. `None` when the realm has
-    /// no fresher answer than the page's boxes.
-    fn hidden_now(&mut self, id: NodeId) -> Option<bool> {
-        self.fresh_styles()?;
-        let styles = &self.fresh.as_ref()?.styles;
-        let mut node = Some(id);
-        while let Some(n) = node {
-            if styles.get(&n).is_some_and(|s| s.display == "none") {
-                return Some(true);
-            }
-            node = self.doc.parent(n);
-        }
-        Some(false)
-    }
-
-    fn computed_value(&self, id: NodeId, property: &str) -> Option<String> {
-        computed_value_of(self.styles.get(&id)?, property)
+        Some(&fresh.rects)
     }
 
     /// `document.cookie = "name=value; attributes"`.
@@ -1537,17 +1532,49 @@ impl DomState {
     }
 }
 
+pub(crate) fn style_root(doc: &Document) -> Option<NodeId> {
+    doc.children(doc.root())
+        .find(|&node| matches!(doc.data(node), NodeData::Element { .. }))
+}
+
 /// A style's computed value of `property`, as `getComputedStyle` reports it.
-pub(crate) fn computed_value_of(style: &ComputedStyle, property: &str) -> Option<String> {
+pub(crate) fn computed_value_of(
+    styles: &HashMap<NodeId, ComputedStyle>,
+    node: NodeId,
+    root: Option<NodeId>,
+    viewport: (f64, f64),
+    property: &str,
+) -> Option<String> {
+    let style = styles.get(&node)?;
+    let lengths = LengthContext {
+        font_size: style.font_size_px,
+        root_font_size: root
+            .and_then(|root| styles.get(&root))
+            .map_or(16.0, |root| root.font_size_px),
+        viewport_width: viewport.0,
+        viewport_height: viewport.1,
+        percent_base: f64::NAN,
+        zero_advance: 0.0,
+    };
     let property = property.trim().to_ascii_lowercase();
     match property.as_str() {
         "display" => Some(style.display.clone()),
-        "color" => Some(css_text(&Value::Color(style.color))),
+        "color" => Some(css_text(&Value::Color(style.color), &lengths)),
         "font-size" => Some(format!("{}px", style.font_size_px)),
         "text-align" => style.text_align.clone(),
         "font-family" => style.font_family.clone(),
         "font-style" => style.font_style.clone().or(Some("normal".into())),
-        other => style.other.get(other).map(css_text),
+        other => style
+            .other
+            .get(other)
+            .map(|value| css_text(value, &lengths))
+            .or_else(|| match other {
+                "padding-top" | "padding-right" | "padding-bottom" | "padding-left" => {
+                    Some("0px".into())
+                }
+                "row-gap" | "column-gap" => Some("normal".into()),
+                _ => None,
+            }),
     }
 }
 
@@ -1615,7 +1642,7 @@ fn escape_attribute(text: &str, out: &mut String) {
 }
 
 /// A computed value as CSS text.
-fn css_text(value: &Value) -> String {
+fn css_text(value: &Value, lengths: &LengthContext) -> String {
     use blueice_css::Color;
     match value {
         Value::Color(Color::Rgba(r, g, b, 255)) => format!("rgb({r}, {g}, {b})"),
@@ -1626,18 +1653,18 @@ fn css_text(value: &Value) -> String {
         Value::Keyword(k) => k.clone(),
         Value::Number(n) => n.to_string(),
         Value::Percentage(p) => format!("{p}%"),
-        Value::Length(l) => format!(
-            "{}px",
-            l.to_px(&blueice_css::LengthContext {
-                zero_advance: 0.0,
-                font_size: 16.0,
-                root_font_size: 16.0,
-                viewport_width: 1280.0,
-                viewport_height: 720.0,
-                percent_base: f64::NAN,
-            })
-        ),
-        Value::List(parts) => parts.iter().map(css_text).collect::<Vec<_>>().join(" "),
+        Value::Length(length) => format!("{}px", length.to_px(lengths)),
+        Value::Calc(calc) => calc
+            .to_px(lengths)
+            .filter(|px| px.is_finite())
+            .map(|px| format!("{px}px"))
+            .or_else(|| calc.to_number().map(|number| number.to_string()))
+            .unwrap_or_default(),
+        Value::List(parts) => parts
+            .iter()
+            .map(|part| css_text(part, lengths))
+            .collect::<Vec<_>>()
+            .join(" "),
         _ => String::new(),
     }
 }
@@ -1768,6 +1795,43 @@ mod tests {
             text("[0,0,100,20]"),
             "a new turn starts from the page's own"
         );
+    }
+
+    #[test]
+    fn a_script_measures_existing_boxes_after_changing_the_layout() {
+        let mut s = state(
+            "<style>body { margin:0 } #item { width:128px; height:20px }
+             [data-fit=compact] #item { width:64px }</style>
+             <div id=row><div id=item></div></div>",
+        );
+        s.set_linked_sheets(&[]);
+        let row = id_of(s.call("byId", &[text("row")]).unwrap());
+        let item = id_of(s.call("byId", &[text("item")]).unwrap());
+        s.rects.insert(item, (0.0, 0.0, 128.0, 20.0));
+        assert_eq!(s.call("rect", &[n(item)]).unwrap(), text("[0,0,128,20]"));
+
+        s.call("setAttr", &[n(row), text("data-fit"), text("compact")])
+            .unwrap();
+        assert_eq!(s.call("rect", &[n(item)]).unwrap(), text("[0,0,64,20]"));
+        assert_eq!(s.call("rect", &[n(item)]).unwrap(), text("[0,0,64,20]"));
+        s.call("removeAttr", &[n(row), text("data-fit")]).unwrap();
+        assert_eq!(s.call("rect", &[n(item)]).unwrap(), text("[0,0,128,20]"));
+    }
+
+    #[test]
+    fn fresh_script_layout_uses_the_intrinsic_svg_ratio() {
+        let mut s = state(
+            "<style>body { margin:0 } #mark { display:none; height:15px; width:auto }
+             [data-ready] #mark { display:block }</style>
+             <div id=row><svg id=mark viewBox='0 0 100 25'></svg></div>",
+        );
+        s.set_linked_sheets(&[]);
+        let row = id_of(s.call("byId", &[text("row")]).unwrap());
+        let mark = id_of(s.call("byId", &[text("mark")]).unwrap());
+        assert_eq!(s.call("rect", &[n(mark)]).unwrap(), text("[0,0,0,0]"));
+        s.call("setAttr", &[n(row), text("data-ready"), text("")])
+            .unwrap();
+        assert_eq!(s.call("rect", &[n(mark)]).unwrap(), text("[0,0,60,15]"));
     }
 
     #[test]

@@ -882,6 +882,17 @@ pub(crate) fn svg_markup(
     out
 }
 
+pub(crate) fn set_intrinsic_size(
+    style: &mut blueice_css::ComputedStyle,
+    (width, height): (f64, f64),
+) {
+    use blueice_css::Value;
+    style.other.insert(
+        "-blueice-intrinsic-size".to_string(),
+        Value::List(vec![Value::Number(width), Value::Number(height)]),
+    );
+}
+
 /// An inline SVG's own size: `width`/`height` in pixels, else its `viewBox`.
 pub(crate) fn svg_natural_size(attributes: &[(String, String)]) -> Option<(f64, f64)> {
     let number = |name: &str| {

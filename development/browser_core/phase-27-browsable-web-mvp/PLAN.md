@@ -1528,3 +1528,13 @@ Repeated script layout reads consume the changes since the preceding query and r
 In two macOS runs with physical mouse events, the Google homepage links reached About and Store within 2.7 seconds of release. The About page's Products and Company links reached their destination content within 2.6 seconds. Rust, HiNet WebMail, and the Chunghwa Telecom company page also exposed their destination content in both runs.
 
 Google Blog still has a startup delay. The main article card painted in about 1.5 seconds, when its `uni-cta` was exposed as a generic element and the core's pointer hit could not resolve a link. The first-frame click failed in two macOS runs. The link became available between 6.1 and 6.9 seconds after navigation and then opened the article in about 3 seconds from mouse release.
+
+### Resource startup and disclosure menus (2026-12-31)
+
+Module discovery uses module scripts, module preload links, and Astro island component and renderer URLs. Google Blog's video, poster, and article URL attributes previously added unrelated downloads to script startup. Dynamically inserted scripts run as their responses arrive and keep insertion order when their `.async` property is set to `false`. When a finished script and downloaded stylesheet are ready together, the Core applies their changes in one layout before dispatching the stylesheet's `load` event.
+
+Closed `<details>` elements lay out only their first direct `<summary>`. That summary can be focused and activated with a pointer, Enter, or Space. The `open` property reflects the HTML attribute, and changes report their old and new states through a `toggle` event. Cloudflare's language panel previously appeared while closed because its author CSS gave the panel a flex layout. The site also chooses a header layout by reading CSS calculations and remeasuring after changing its attributes. The CSS selector parser now keeps the descendant combinator before an attribute selector. Script measurements use the updated spacing and geometry, including inline SVG dimensions inferred from the `viewBox`.
+
+Large Gaussian filters limit their work to the source and destination regions that affect the clipped output. An expensive unchanged blur layer can be reused when a menu changes and is composited over the current backdrop. Tests check the pixels inside the clip and reuse across different backdrop colors.
+
+Three macOS mouse runs at 1120 × 680 CSS pixels verified that the Cloudflare language panel starts closed and responds on the first click. The control appeared in 5.2–8.1 seconds, the panel opened in 2.7–3.2 seconds, and selecting Traditional Chinese reached `/zh-tw/` in 2.2–5.1 seconds. The clean desktop run also exercised closing and reopening the panel each time.
