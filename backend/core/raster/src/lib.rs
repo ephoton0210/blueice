@@ -29,11 +29,12 @@ mod shapes;
 use blueice_font::{font_for_char_in, web::WebFontId};
 use blueice_paint::{Color, Frame, PaintCommand};
 use std::cell::RefCell;
+use std::collections::VecDeque;
 
 /// Where an upright character's baseline is in its cell, as a fraction of the font size: the
 /// em box of an ideograph hangs from the top of the cell.
 const UPRIGHT_ASCENT_RATIO: f64 = 0.86;
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 struct PixelClip {
     left: i64,
     top: i64,
@@ -735,59 +736,76 @@ impl Layer {
     }
 
     /// A Gaussian blur of standard deviation `sigma` pixels, over all four channels.
-    fn blur(&mut self, sigma: f64) {
+    fn blur(&mut self, sigma: f64, clip: PixelClip) {
         let source = self.coverage;
         if source.empty() {
             return;
         }
-        let radius = (sigma * 3.0).ceil().max(1.0) as isize;
-        let mut kernel: Vec<f32> = (-radius..=radius)
-            .map(|i| (-((i * i) as f64) / (2.0 * sigma * sigma)).exp() as f32)
-            .collect();
-        let total: f32 = kernel.iter().sum();
-        kernel.iter_mut().for_each(|k| *k /= total);
-        let (w, h) = (self.width as isize, self.height as isize);
-        let destination = source.expanded(radius as i64).overlap(PixelClip {
+        let radius = (sigma * 3.0).ceil().max(1.0) as i64;
+        let viewport = PixelClip {
             left: 0,
             top: 0,
-            right: w as i64,
-            bottom: h as i64,
-        });
-        let xs = destination.left as isize..destination.right as isize;
-        let mut scratch = vec![0.0f32; self.data.len()];
-        // Horizontal pass into `scratch`, then vertical back into `data`.
-        for y in source.top as isize..source.bottom as isize {
-            for x in xs.clone() {
-                let mut acc = [0.0f32; 4];
-                for (k, weight) in kernel.iter().enumerate() {
-                    let sx = x + k as isize - radius;
-                    if sx < source.left as isize || sx >= source.right as isize {
-                        continue;
-                    }
-                    let i = ((y * w + sx) * 4) as usize;
-                    for (c, slot) in acc.iter_mut().enumerate() {
-                        *slot += self.data[i + c] * weight;
-                    }
+            right: self.width as i64,
+            bottom: self.height as i64,
+        };
+        let destination = clip.overlap(viewport).overlap(source.expanded(radius));
+        if destination.empty() {
+            self.coverage = destination;
+            return;
+        }
+        let mut kernel: Vec<f32> = (-radius..=radius)
+            .map(|offset| (-(offset as f64).powi(2) / (2.0 * sigma * sigma)).exp() as f32)
+            .collect();
+        let total: f32 = kernel.iter().sum();
+        kernel.iter_mut().for_each(|weight| *weight /= total);
+
+        let rows = destination.expanded(radius).overlap(source);
+        let row_width = (destination.right - destination.left) as usize;
+        let mut scratch = vec![[0.0f32; 4]; (rows.bottom - rows.top) as usize * row_width];
+        // Compute the overlapping kernel ranges once per column. The hot loop
+        // can then accumulate contiguous RGBA samples without testing bounds.
+        let columns: Vec<_> = (destination.left..destination.right)
+            .map(|x| {
+                let start = x - radius;
+                let left = start.max(source.left);
+                let right = (x + radius + 1).min(source.right);
+                (left as usize..right as usize, (left - start) as usize)
+            })
+            .collect();
+        let input = self.data.as_chunks::<4>().0;
+        for (y, scratch_row) in (rows.top..rows.bottom).zip(scratch.chunks_exact_mut(row_width)) {
+            let offset = y as usize * self.width;
+            let row = &input[offset..offset + self.width];
+            for (sample, (columns, start)) in scratch_row.iter_mut().zip(&columns) {
+                let weights = &kernel[*start..*start + columns.len()];
+                let mut sum = [0.0; 4];
+                for (&[r, g, b, a], &weight) in row[columns.clone()].iter().zip(weights) {
+                    sum[0] += r * weight;
+                    sum[1] += g * weight;
+                    sum[2] += b * weight;
+                    sum[3] += a * weight;
                 }
-                let o = ((y * w + x) * 4) as usize;
-                scratch[o..o + 4].copy_from_slice(&acc);
+                *sample = sum;
             }
         }
-        for y in destination.top as isize..destination.bottom as isize {
-            for x in xs.clone() {
-                let mut acc = [0.0f32; 4];
-                for (k, weight) in kernel.iter().enumerate() {
-                    let sy = y + k as isize - radius;
-                    if sy < source.top as isize || sy >= source.bottom as isize {
-                        continue;
-                    }
-                    let i = ((sy * w + x) * 4) as usize;
-                    for (c, slot) in acc.iter_mut().enumerate() {
-                        *slot += scratch[i + c] * weight;
-                    }
+
+        // The vertical pass accumulates whole contiguous rows in the same
+        // kernel order as a per-pixel convolution.
+        let scratch = scratch.as_flattened();
+        let scratch_stride = row_width * 4;
+        for y in destination.top..destination.bottom {
+            let first_row = (y - radius).max(rows.top);
+            let last_row = (y + radius + 1).min(rows.bottom);
+            let offset = (y as usize * self.width + destination.left as usize) * 4;
+            let out = &mut self.data[offset..offset + scratch_stride];
+            out.fill(0.0);
+            for source_y in first_row..last_row {
+                let weight = kernel[(source_y - y + radius) as usize];
+                let offset = (source_y - rows.top) as usize * scratch_stride;
+                let source_row = &scratch[offset..offset + scratch_stride];
+                for (output, &value) in out.iter_mut().zip(source_row) {
+                    *output += value * weight;
                 }
-                let o = ((y * w + x) * 4) as usize;
-                self.data[o..o + 4].copy_from_slice(&acc);
             }
         }
         self.coverage = destination;
@@ -820,20 +838,79 @@ fn blend_premultiplied(pixmap: &mut Pixmap, x: i64, y: i64, color: [f64; 3], alp
     }
 }
 
-/// Draws `group` blurred by a Gaussian of standard deviation `sigma`.
-fn draw_blurred(pixmap: &mut Pixmap, group: &[PaintCommand], sigma: f64, clip: PixelClip) {
-    if group.is_empty() || !(sigma.is_finite() && sigma > 0.0) {
-        return draw_commands_clipped(pixmap, group, clip);
-    }
-    let mut layer = Layer::render(pixmap.width, pixmap.height, group);
-    layer.blur(sigma);
-    let draw = clip.overlap(layer.coverage);
+struct CachedBlur {
+    group: Vec<PaintCommand>,
+    sigma: f64,
+    clip: PixelClip,
+    layer: Layer,
+}
+
+thread_local! {
+    // A popup can change the viewport without changing an expensive blur behind it.
+    static BLUR_CACHE: RefCell<VecDeque<CachedBlur>> = const { RefCell::new(VecDeque::new()) };
+}
+
+fn composite_blur(pixmap: &mut Pixmap, layer: &Layer) {
+    let draw = layer.coverage;
     for y in draw.top..draw.bottom {
         for x in draw.left..draw.right {
             if let Some([r, g, b, a]) = layer.texel(x, y) {
                 blend_premultiplied(pixmap, x, y, [r, g, b], a);
             }
         }
+    }
+}
+
+/// Draws `group` blurred by a Gaussian of standard deviation `sigma`.
+fn draw_blurred(pixmap: &mut Pixmap, group: &[PaintCommand], sigma: f64, clip: PixelClip) {
+    if group.is_empty() || !(sigma.is_finite() && sigma > 0.0) {
+        return draw_commands_clipped(pixmap, group, clip);
+    }
+    const MAX_CACHE_BYTES: usize = 96 * 1024 * 1024;
+    const MIN_CACHE_WORK: f64 = 20_000_000.0;
+    let cacheable = (clip.right - clip.left) as f64 * (clip.bottom - clip.top) as f64 * sigma
+        >= MIN_CACHE_WORK
+        && pixmap.width as usize * pixmap.height as usize * size_of::<[f32; 4]>()
+            <= MAX_CACHE_BYTES;
+    if cacheable {
+        let cached = BLUR_CACHE.with(|slot| {
+            let mut cache = slot.borrow_mut();
+            let index = cache.iter().position(|entry| {
+                entry.layer.width == pixmap.width as usize
+                    && entry.layer.height == pixmap.height as usize
+                    && entry.clip == clip
+                    && entry.sigma == sigma
+                    && entry.group == group
+            })?;
+            cache.remove(index)
+        });
+        if let Some(entry) = cached {
+            composite_blur(pixmap, &entry.layer);
+            BLUR_CACHE.with(|slot| slot.borrow_mut().push_front(entry));
+            return;
+        }
+    }
+
+    let mut layer = Layer::render(pixmap.width, pixmap.height, group);
+    layer.blur(sigma, clip);
+    composite_blur(pixmap, &layer);
+    if cacheable && !layer.coverage.empty() {
+        BLUR_CACHE.with(|slot| {
+            let mut cache = slot.borrow_mut();
+            let bytes = |layer: &Layer| layer.data.len() * size_of::<f32>();
+            while cache.len() >= 2
+                || bytes(&layer) + cache.iter().map(|entry| bytes(&entry.layer)).sum::<usize>()
+                    > MAX_CACHE_BYTES
+            {
+                cache.pop_back();
+            }
+            cache.push_front(CachedBlur {
+                group: group.to_vec(),
+                sigma,
+                clip,
+                layer,
+            });
+        });
     }
 }
 
@@ -1661,6 +1738,80 @@ mod tests {
             (100..=155).contains(&on_edge),
             "a blurred edge is half way, got {on_edge}"
         );
+    }
+
+    #[test]
+    fn a_wide_blur_keeps_the_same_pixels_inside_the_clip() {
+        let group = [
+            rect_cmd(1.0, 6.0, 18.0, 9.0, Color::Rgba(255, 0, 25, 160)),
+            rect_cmd(21.0, 18.0, 8.0, 19.0, Color::Rgba(0, 125, 255, 255)),
+        ];
+        let whole = PixelClip {
+            left: 0,
+            top: 0,
+            right: 50,
+            bottom: 45,
+        };
+        let clip = PixelClip {
+            left: 11,
+            top: 10,
+            right: 36,
+            bottom: 30,
+        };
+        let mut uncropped = Pixmap::filled(50, 45, BACKGROUND);
+        let mut cropped = Pixmap::filled(50, 45, BACKGROUND);
+        draw_blurred(&mut uncropped, &group, 24.0, whole);
+        draw_blurred(&mut cropped, &group, 24.0, clip);
+        for y in 0..45 {
+            for x in 0..50 {
+                let wanted = if (11..36).contains(&x) && (10..30).contains(&y) {
+                    uncropped.get_pixel(x, y)
+                } else {
+                    BACKGROUND
+                };
+                assert_eq!(cropped.get_pixel(x, y), wanted, "({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
+    fn an_expensive_blur_is_reused_and_composited_over_the_current_background() {
+        let group = [rect_cmd(
+            200.0,
+            150.0,
+            100.0,
+            100.0,
+            Color::Rgba(255, 0, 0, 255),
+        )];
+        let clip = PixelClip {
+            left: 0,
+            top: 0,
+            right: 600,
+            bottom: 400,
+        };
+        let mut white = Pixmap::filled(600, 400, BACKGROUND);
+        let mut black = Pixmap::filled(600, 400, [0, 0, 0, 255]);
+        draw_blurred(&mut white, &group, 100.0, clip);
+        let backing = BLUR_CACHE.with(|slot| slot.borrow()[0].layer.data.as_ptr());
+        draw_blurred(&mut black, &group, 100.0, clip);
+        assert_eq!(
+            BLUR_CACHE.with(|slot| slot.borrow()[0].layer.data.as_ptr()),
+            backing
+        );
+        assert_ne!(white.get_pixel(250, 200), black.get_pixel(250, 200));
+
+        let blue = [rect_cmd(
+            200.0,
+            150.0,
+            100.0,
+            100.0,
+            Color::Rgba(0, 0, 255, 255),
+        )];
+        let mut changed = Pixmap::filled(600, 400, [0, 0, 0, 255]);
+        draw_blurred(&mut changed, &blue, 100.0, clip);
+        let pixel = changed.get_pixel(250, 200);
+        assert_eq!(pixel[0], 0);
+        assert!(pixel[2] > 0);
     }
 
     #[test]
