@@ -534,15 +534,25 @@
   // Scripts inserted through the DOM run (inline now, external when the host
   // has fetched them); parser-inserted and innerHTML scripts never come here.
   const SCRIPT_TYPES = ['', 'text/javascript', 'application/javascript', 'text/ecmascript', 'application/ecmascript'];
-  const runInsertedScripts = (root) => {
+  const requestStylesheet = (el) => {
+    if (el.localName !== 'link' || !el.isConnected) return;
+    const rel = el.rel.toLowerCase().split(/\s+/);
+    const href = (el.getAttribute('href') || '').trim();
+    const url = href && rel.includes('stylesheet') && !rel.includes('alternate') ? resolveUrl(href) : '';
+    if (url && el._requestedStylesheet !== url) bi('loadDocumentResource', el._id, url);
+    el._requestedStylesheet = url;
+  };
+  const loadInsertedResources = (root) => {
     walkElements(root, (el) => {
-      if (el.localName !== 'script' || el._ran) return;
+      const tag = el.localName;
+      if (tag === 'link') requestStylesheet(el);
+      if (tag !== 'script' || el._ran) return;
       const type = (el.getAttribute('type') || '').trim().toLowerCase();
       if (!SCRIPT_TYPES.includes(type)) return;
       Object.defineProperty(el, '_ran', { value: true });
       const src = el.getAttribute('src');
       if (src) {
-        bi('loadScript', el._id, resolveUrl(src));
+        bi('loadDocumentResource', el._id, resolveUrl(src));
         return;
       }
       const previous = document._currentScript;
@@ -653,7 +663,7 @@
       queueRecord(new MutationRecord({ type: 'childList', target: this, addedNodes: added, previousSibling: previousSibling, nextSibling: reference || null }));
       if (this.isConnected) {
         for (const n of added) connectedCallbacks(n, true);
-        for (const n of added) if (n.nodeType === 1) runInsertedScripts(n);
+        for (const n of added) if (n.nodeType === 1) loadInsertedResources(n);
       } else if (wasConnected && !fragmentKids) connectedCallbacks(child, false);
       return child;
     }
@@ -1890,6 +1900,7 @@
       queueRecord(new MutationRecord({ type: 'attributes', target: this, attributeName: name, oldValue: old }));
       const def = this._upgraded && customRegistry.get(this.localName);
       if (def && def.observed.includes(name)) invokeCustom(this, 'attributeChangedCallback', name, old, toStr(value), null);
+      if (name === 'href' || name === 'rel') requestStylesheet(this);
     }
     removeAttribute(name) {
       name = toStr(name).toLowerCase();
@@ -1897,6 +1908,7 @@
       if (old === null) return;
       bi('removeAttr', this._id, name);
       queueRecord(new MutationRecord({ type: 'attributes', target: this, attributeName: name, oldValue: old }));
+      if (name === 'href' || name === 'rel') requestStylesheet(this);
       const def = this._upgraded && customRegistry.get(this.localName);
       if (def && def.observed.includes(name)) invokeCustom(this, 'attributeChangedCallback', name, old, null, null);
     }
@@ -1981,6 +1993,7 @@
       if (this.isConnected) {
         for (const n of removed) connectedCallbacks(n, false);
         for (const n of added) connectedCallbacks(n, true);
+        for (const n of added) if (n.nodeType === 1) walkElements(n, requestStylesheet);
       }
     }
     get outerHTML() {
@@ -5815,6 +5828,12 @@
           }
         }
         el.dispatchEvent(new Event(ok ? 'load' : 'error'));
+      },
+      stylesheetLoaded(id, url, ok) {
+        const el = wrap(id);
+        if (el?.isConnected && el._requestedStylesheet === url) {
+          el.dispatchEvent(new Event(ok ? 'load' : 'error'));
+        }
       },
       setCurrentScript(id) {
         document._currentScript = id === null || id === undefined ? null : wrap(id);

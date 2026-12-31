@@ -125,6 +125,7 @@ impl WebHost {
             ..defaults
         };
         let mut vm = Vm::new(config).map_err(|e| format!("{e:?}"))?;
+        vm.use_pressure_based_root_collection();
         // `BI_SCRIPT_LIMIT_MS` overrides the callback limit while measuring how
         // long a real page's callbacks need.
         let callback_limit = std::env::var("BI_SCRIPT_LIMIT_MS")
@@ -390,6 +391,75 @@ mod tests {
             log(&mut h, "console.log(document.getElementById('a').className, document.title, typeof window.location)"),
             "[log] x y Hi object"
         );
+    }
+
+    #[test]
+    fn a_click_and_its_microtasks_do_not_force_full_heap_collections() {
+        let mut h = host("<button id=action>Run</button>");
+        h.run(
+            "page",
+            "const button = document.getElementById('action');
+             button.onclick = event => {
+                 event.preventDefault();
+                 Promise.resolve().then(() => button.textContent = 'Done');
+             };",
+        )
+        .unwrap();
+        let node = h.with_state(|state| state.call("byId", &[Reply::Text("action".into())]));
+        let Ok(Reply::Number(node)) = node else {
+            panic!("expected the button ID, got {node:?}");
+        };
+        let before = h.vm.heap().stats().major_collections;
+        assert!(super::turn::run_turn(
+            &mut h,
+            super::turn::Turn::Click {
+                node: node as u64,
+                x: 20.0,
+                y: 10.0,
+                detail: 1,
+            },
+        ));
+        h.with_state(|state| {
+            assert_eq!(
+                state.call("innerHTML", &[Reply::Number(node)]).unwrap(),
+                Reply::Text("Done".into()),
+            );
+        });
+        assert_eq!(h.vm.heap().stats().major_collections, before);
+    }
+
+    #[test]
+    fn consecutive_layout_reads_observe_a_style_change_and_its_reversal() {
+        let mut h =
+            host("<style>#box{width:24px} #box.wide{width:73px}</style><div id=box>box</div>");
+        h.with_state(|state| {
+            state.doc.take_changes();
+            state.set_linked_sheets(&[]);
+            state.begin_turn();
+        });
+        assert_eq!(
+            log(
+                &mut h,
+                "const box = document.getElementById('box'); box.className = 'wide';
+                const first = getComputedStyle(box).width; box.removeAttribute('class');
+                console.log(first, getComputedStyle(box).width, box.offsetWidth);"
+            ),
+            "[log] 73px 24px 24"
+        );
+        h.with_state(|state| {
+            state.restore_document_changes();
+            let changes = state.doc.take_changes();
+            let before = changes.touched.values().find(|before| {
+                matches!(before,
+                    blueice_dom::Before::Element { attributes, .. }
+                        if attributes.iter().any(|(name, value)| name == "id" && value == "box")
+                )
+            });
+            assert!(
+                matches!(before, Some(blueice_dom::Before::Element { attributes, .. })
+                if attributes.iter().all(|(name, _)| name != "class"))
+            );
+        });
     }
 
     #[test]

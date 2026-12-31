@@ -609,6 +609,7 @@ dependencies = [
  "blueice-ipc",
  "core-foundation 0.10.1",
  "dbus",
+ "flate2",
  "httpdate",
  "keyring",
  "libc",

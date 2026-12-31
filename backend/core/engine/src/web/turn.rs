@@ -47,13 +47,17 @@ pub(crate) struct Startup {
     /// Module sources by module key.
     pub modules: HashMap<String, String>,
     pub document: Option<String>,
+    /// Media is still loading. A later turn will finish the document load.
+    pub defer_load: bool,
 }
 
 /// One turn of a document's scripts.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Turn {
-    /// Every script of the document, then `DOMContentLoaded` and `load`.
+    /// Every script of the document, then `DOMContentLoaded` and optionally `load`.
     Startup(Startup),
+    /// The remaining initial resources have finished.
+    Load,
     /// A script a script inserted has been fetched (or has failed to be).
     ScriptLoaded {
         node: u64,
@@ -102,6 +106,7 @@ pub(crate) fn js_string(text: &str) -> String {
 pub(crate) fn run_turn(host: &mut WebHost, turn: Turn) -> bool {
     match turn {
         Turn::Startup(startup) => run_startup(host, startup),
+        Turn::Load => run_load(host),
         Turn::ScriptLoaded { node, src, source } => {
             let trace = std::env::var_os("BI_NET_LOG").is_some();
             let ok = source.is_some();
@@ -158,6 +163,7 @@ fn run_startup(host: &mut WebHost, startup: Startup) {
         linked,
         modules,
         document,
+        defer_load,
     } = startup;
     let began = std::time::Instant::now();
     let document = document.and_then(|u| url::Url::parse(&u).ok());
@@ -270,6 +276,12 @@ fn run_startup(host: &mut WebHost, startup: Startup) {
         "blueice:ready",
         "__blueice.setCurrentScript(null); __blueice.setReadyState('interactive'); __blueice.fireDocument('DOMContentLoaded', { bubbles: true });",
     );
+    if !defer_load {
+        run_load(host);
+    }
+}
+
+fn run_load(host: &mut WebHost) {
     let _ = host.run(
         "blueice:load",
         "__blueice.setReadyState('complete'); for (const i of document.querySelectorAll('img')) i.dispatchEvent(new Event('load')); __blueice.fire('load'); __blueice.fire('pageshow');",

@@ -250,6 +250,7 @@ impl Turn {
                 e.map(&s.linked);
                 e.map(&s.modules);
                 e.opt_str(&s.document);
+                e.bool(s.defer_load);
             }
             Turn::ScriptLoaded { node, src, source } => {
                 e.u8(1);
@@ -278,6 +279,7 @@ impl Turn {
                 e.f64(*y);
                 e.u8(*detail);
             }
+            Turn::Load => e.u8(8),
         }
     }
 
@@ -300,6 +302,7 @@ impl Turn {
                     linked: d.map()?,
                     modules: d.map()?,
                     document: d.opt_str()?,
+                    defer_load: d.bool()?,
                 })
             }
             1 => Turn::ScriptLoaded {
@@ -318,6 +321,7 @@ impl Turn {
                 y: d.f64()?,
                 detail: d.u8()?,
             },
+            8 => Turn::Load,
             _ => return None,
         })
     }
@@ -857,8 +861,10 @@ mod tests {
                 linked: HashMap::from([("a.js".to_string(), "var a = 1;".to_string())]),
                 modules: HashMap::from([("k".to_string(), "export {}".to_string())]),
                 document: Some("https://e.test/p".into()),
+                defer_load: true,
             }),
             Turn::Startup(Startup::default()),
+            Turn::Load,
             Turn::ScriptLoaded {
                 node: 9,
                 src: "s".into(),

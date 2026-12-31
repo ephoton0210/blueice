@@ -23,6 +23,41 @@ use blueice_dom::{Document, NodeData};
 use blueice_layout::{layout, Constraints, Fragment, FragmentKind};
 use blueice_testing::{fixtures_dir, load_fixtures};
 
+#[test]
+fn calculated_grid_tracks_keep_a_spanning_item_and_an_implicit_column_at_their_widths() {
+    let doc = blueice_html::parse("<main><div class=wide></div><div></div></main>");
+    let author = blueice_css::parse(
+        "body { margin: 0 } main { display: grid; column-gap: 10px;
+           --slide-column: calc((100% - 20px) / 3);
+           grid-template-columns: repeat(3, var(--slide-column)); grid-auto-columns: var(--slide-column);
+           grid-template-rows: 20px; grid-auto-flow: column }
+         .wide { grid-column: span 3 }",
+    );
+    let ua = ua_stylesheet();
+    let styles = cascade(&doc, &[(Origin::Ua, &ua), (Origin::Author, &author.rules)]);
+    let page = layout(
+        &doc,
+        doc.root(),
+        &styles,
+        Constraints {
+            available_width: 320.0,
+            viewport_height: 400.0,
+        },
+    );
+    fn grid<'a>(doc: &Document, fragment: &'a Fragment) -> Option<&'a Fragment> {
+        if fragment.node.is_some_and(
+            |id| matches!(doc.data(id), NodeData::Element { tag_name, .. } if tag_name == "main"),
+        ) {
+            return Some(fragment);
+        }
+        fragment.children.iter().find_map(|child| grid(doc, child))
+    }
+    let items = &grid(&doc, &page).unwrap().children;
+    assert_eq!(items[0].width, 320.0);
+    assert_eq!(items[1].x, 330.0);
+    assert_eq!(items[1].width, 100.0);
+}
+
 /// A fixed viewport width every `#layout` fixture is checked against,
 /// so fixtures don't have to carry their own width and stay comparable
 /// across the corpus -- 320px is deliberately narrow enough that

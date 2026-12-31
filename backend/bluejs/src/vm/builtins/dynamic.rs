@@ -311,7 +311,7 @@ impl Vm {
             Value::Object(id) => Ok(*id),
             Value::String(s) => {
                 let (_, prototype) = self.string_intrinsics()?;
-                Ok(self.with_roots(|heap| heap.alloc_string(s.clone(), Some(prototype)))?)
+                self.with_roots_lazy(|heap| heap.alloc_string(s.clone(), Some(prototype)))
             }
             Value::Null | Value::Undefined => Err(RuntimeError::TypeError(
                 "cannot convert null or undefined to Object".into(),
@@ -334,7 +334,7 @@ impl Vm {
                     .expect("the intrinsic owns a permanently rooted immutable data prototype")
                     .object_id()
                     .expect("primitive constructors install an object prototype");
-                Ok(self.with_roots(|heap| heap.alloc_boxed_primitive(value.clone(), prototype))?)
+                self.with_roots_lazy(|heap| heap.alloc_boxed_primitive(value.clone(), prototype))
             }
         }
     }

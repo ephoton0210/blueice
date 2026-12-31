@@ -93,6 +93,9 @@ struct BrowserView: View {
             Divider()
             HStack {
                 Text(model.localizedStatus).lineLimit(2).accessibilityIdentifier("status")
+                if model.showsNavigationProgress {
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                }
                 Spacer()
                 Button("\(model.zoomPercent)%") { model.setZoom(1) }
                     .accessibilityLabel(BrowserStrings.text("Page zoom"))

@@ -733,9 +733,17 @@ impl TreeBuilder {
     }
 
     fn close_li_if_open(&mut self) {
-        if self.has_li_in_list_item_scope() {
-            self.generate_implied_end_tags(Some("li"));
-            self.pop_until_and_including("li");
+        for &node in self.open_elements.iter().rev() {
+            match self.tag_of(node).as_deref() {
+                Some("li") => {
+                    self.generate_implied_end_tags(Some("li"));
+                    self.pop_until_and_including("li");
+                    return;
+                }
+                Some("address" | "div" | "p") => {}
+                _ if self.is_special(node) => return,
+                _ => {}
+            }
         }
     }
 

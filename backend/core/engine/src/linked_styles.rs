@@ -100,7 +100,7 @@ pub(crate) fn fetch_linked_styles(
     sheets
 }
 
-fn fetch_one(
+pub(crate) fn fetch_one(
     start: &str,
     review: &(dyn Fn(&str) -> bool + Sync),
     limits: SheetLimits,

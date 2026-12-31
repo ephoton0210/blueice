@@ -28,6 +28,7 @@ mod shapes;
 
 use blueice_font::{font_for_char_in, web::WebFontId};
 use blueice_paint::{Color, Frame, PaintCommand};
+use std::cell::RefCell;
 
 /// Where an upright character's baseline is in its cell, as a fraction of the font size: the
 /// em box of an ideograph hangs from the top of the cell.
@@ -160,27 +161,15 @@ impl Pixmap {
     }
 
     fn filled(width: u32, height: u32, color: [u8; 4]) -> Self {
-        let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
-        for _ in 0..(width as usize * height as usize) {
-            pixels.extend_from_slice(&color);
-        }
         Pixmap {
             width,
             height,
-            pixels,
+            pixels: vec![color; width as usize * height as usize].into_flattened(),
         }
     }
 
     fn blank(width: u32, height: u32) -> Self {
-        let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
-        for _ in 0..(width as usize * height as usize) {
-            pixels.extend_from_slice(&BACKGROUND);
-        }
-        Pixmap {
-            width,
-            height,
-            pixels,
-        }
+        Self::filled(width, height, BACKGROUND)
     }
 
     pub fn get_pixel(&self, x: u32, y: u32) -> [u8; 4] {
@@ -692,35 +681,50 @@ impl Layer {
         let mut over_white = Pixmap::filled(width, height, [255, 255, 255, 255]);
         draw_commands(&mut over_black, group);
         draw_commands(&mut over_white, group);
-        let mut data = Vec::with_capacity(width as usize * height as usize * 4);
+        let mut data = vec![0.0; width as usize * height as usize * 4];
         let mut coverage = PixelClip {
             left: i64::from(width),
             top: i64::from(height),
             right: 0,
             bottom: 0,
         };
-        let pixels = over_black
+        // Most effect layers cover only a small part of the viewport. A block
+        // that retained both backing colors is transparent without per-pixel blending.
+        const BLOCK_PIXELS: usize = 64;
+        const BLOCK_BYTES: usize = BLOCK_PIXELS * 4;
+        const BLACK: [[u8; 4]; BLOCK_PIXELS] = [[0, 0, 0, 255]; BLOCK_PIXELS];
+        const WHITE: [u8; BLOCK_BYTES] = [255; BLOCK_BYTES];
+        let blocks = over_black
             .pixels
-            .chunks_exact(4)
-            .zip(over_white.pixels.chunks_exact(4));
-        for (index, (black, white)) in pixels.enumerate() {
-            let spread: f32 = (0..3)
-                .map(|k| f32::from(white[k]) - f32::from(black[k]))
-                .sum::<f32>()
-                / (3.0 * 255.0);
-            let alpha = (1.0 - spread).clamp(0.0, 1.0);
-            if alpha > 0.0 {
-                let x = (index % width as usize) as i64;
-                let y = (index / width as usize) as i64;
-                coverage.left = coverage.left.min(x);
-                coverage.top = coverage.top.min(y);
-                coverage.right = coverage.right.max(x + 1);
-                coverage.bottom = coverage.bottom.max(y + 1);
+            .chunks(BLOCK_BYTES)
+            .zip(over_white.pixels.chunks(BLOCK_BYTES));
+        for (block, (black, white)) in blocks.enumerate() {
+            if black == &BLACK.as_flattened()[..black.len()] && white == &WHITE[..white.len()] {
+                continue;
             }
-            for &c in &black[..3] {
-                data.push(f32::from(c) / 255.0);
+            let pixels = black.chunks_exact(4).zip(white.chunks_exact(4));
+            for (offset, (black, white)) in pixels.enumerate() {
+                let index = block * BLOCK_PIXELS + offset;
+                let spread = (f32::from(white[0]) - f32::from(black[0])
+                    + (f32::from(white[1]) - f32::from(black[1]))
+                    + (f32::from(white[2]) - f32::from(black[2])))
+                    / (3.0 * 255.0);
+                let alpha = (1.0 - spread).clamp(0.0, 1.0);
+                if alpha > 0.0 {
+                    let x = (index % width as usize) as i64;
+                    let y = (index / width as usize) as i64;
+                    coverage.left = coverage.left.min(x);
+                    coverage.top = coverage.top.min(y);
+                    coverage.right = coverage.right.max(x + 1);
+                    coverage.bottom = coverage.bottom.max(y + 1);
+                }
+                data[index * 4..index * 4 + 4].copy_from_slice(&[
+                    f32::from(black[0]) / 255.0,
+                    f32::from(black[1]) / 255.0,
+                    f32::from(black[2]) / 255.0,
+                    alpha,
+                ]);
             }
-            data.push(alpha);
         }
         Layer {
             width: width as usize,
@@ -1163,6 +1167,56 @@ pub fn rasterize_viewport(
     rasterize_viewport_culled(frame, scroll_y, pixel_width, pixel_height, scale, true)
 }
 
+struct CachedViewport {
+    frame: Frame,
+    scroll_y: f64,
+    scale: f64,
+    pixels: Pixmap,
+}
+
+thread_local! {
+    // Retain one backing buffer on the rendering thread, even across many tabs.
+    static VIEWPORT_CACHE: RefCell<Option<CachedViewport>> = const { RefCell::new(None) };
+}
+
+/// Reuses the document pixels while focus, caret, and selection overlays change.
+/// A different paint command or viewport transform requires a new backing buffer.
+pub fn rasterize_viewport_with_overlays(
+    frame: Frame,
+    overlays: &[PaintCommand],
+    scroll_y: f64,
+    pixel_width: u32,
+    pixel_height: u32,
+    scale: f64,
+) -> std::io::Result<Pixmap> {
+    let mut pixels = VIEWPORT_CACHE.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if let Some(cached) = slot.as_ref() {
+            if cached.scroll_y == scroll_y
+                && cached.scale == scale
+                && cached.pixels.width == pixel_width
+                && cached.pixels.height == pixel_height
+                && cached.frame == frame
+            {
+                return Ok(cached.pixels.clone());
+            }
+        }
+        let pixels = rasterize_viewport(&frame, scroll_y, pixel_width, pixel_height, scale)?;
+        *slot = Some(CachedViewport {
+            frame,
+            scroll_y,
+            scale,
+            pixels: pixels.clone(),
+        });
+        Ok::<_, std::io::Error>(pixels)
+    })?;
+    if !overlays.is_empty() {
+        let overlays = viewport_commands(overlays, scroll_y, pixel_height, scale, true);
+        draw_commands(&mut pixels, &overlays);
+    }
+    Ok(pixels)
+}
+
 fn rasterize_viewport_culled(
     frame: &Frame,
     scroll_y: f64,
@@ -1182,6 +1236,19 @@ fn rasterize_viewport_culled(
             "Raster viewport exceeds finite pixel limits",
         ));
     }
+    let commands = viewport_commands(&frame.commands, scroll_y, pixel_height, scale, cull);
+    let mut pixels = Pixmap::blank(pixel_width, pixel_height);
+    draw_commands(&mut pixels, &commands);
+    Ok(pixels)
+}
+
+fn viewport_commands(
+    commands: &[PaintCommand],
+    scroll_y: f64,
+    pixel_height: u32,
+    scale: f64,
+    cull: bool,
+) -> Vec<PaintCommand> {
     let rect = |r: blueice_paint::Rect| blueice_paint::Rect {
         x: r.x * scale,
         y: (r.y - scroll_y) * scale,
@@ -1192,8 +1259,7 @@ fn rasterize_viewport_culled(
     // thousands of pixels tall costs what one screenful does.
     let top = scroll_y;
     let bottom = scroll_y + f64::from(pixel_height) / scale;
-    let commands = frame
-        .commands
+    commands
         .iter()
         .filter(|command| !cull || may_reach_band(command, top, bottom))
         .cloned()
@@ -1319,12 +1385,7 @@ fn rasterize_viewport_culled(
                 features,
             },
         })
-        .collect();
-    Ok(rasterize(&Frame {
-        width: f64::from(pixel_width),
-        height: f64::from(pixel_height),
-        commands,
-    }))
+        .collect()
 }
 
 /// Whether `command` can change a pixel of the band `top..bottom` (in page

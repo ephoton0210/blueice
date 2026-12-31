@@ -13,6 +13,39 @@ import Darwin
 
 @MainActor
 final class BrowserUITests: XCTestCase {
+    func testBrowserWindowAndAboutPanelIdentifyTheRunningBuild() throws {
+        let appURL = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("BlueIce.app")
+        let bundle = try XCTUnwrap(Bundle(url: appURL))
+        let version = try XCTUnwrap(bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+        let metadataURL = try XCTUnwrap(bundle.url(forResource: "BlueIceBuild", withExtension: "plist"))
+        let rawMetadata = try PropertyListSerialization.propertyList(from: Data(contentsOf: metadataURL), format: nil)
+        let metadata = try XCTUnwrap(rawMetadata as? [String: String])
+        let build = try XCTUnwrap(metadata["builtAt"])
+        XCTAssertNotNil(ISO8601DateFormatter().date(from: build))
+
+        launch()
+        let first = app.windows["browser-window"]
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        XCTAssertEqual(first.title, "BlueIce \(version) · \(build)")
+        app.typeKey("n", modifierFlags: .command)
+        let second = app.windows["browser-window-2"]
+        XCTAssertTrue(second.waitForExistence(timeout: 10))
+        XCTAssertEqual(second.title, "BlueIce \(version) · \(build) · Window 2")
+
+        app.menuBars.menuBarItems["BlueIce"].click()
+        app.menuItems["About BlueIce"].click()
+        let displayedBuild = app.staticTexts.matching(NSPredicate(format: "value CONTAINS %@ AND value CONTAINS %@", version, build)).firstMatch
+        XCTAssertTrue(displayedBuild.waitForExistence(timeout: 10), app.debugDescription)
+        if let revision = metadata["revision"], !revision.isEmpty {
+            let source = app.textViews.matching(NSPredicate(format: "value CONTAINS %@", revision)).firstMatch
+            XCTAssertTrue(source.waitForExistence(timeout: 5), app.debugDescription)
+        }
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "blueice-build-version"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+
     func testNativeScrollbarAcceptsTrackClicksAndThumbDrags() throws {
         let fixture = try HTTPFixture()
         defer { fixture.stop() }
@@ -1241,6 +1274,23 @@ final class BrowserUITests: XCTestCase {
                                          "/inert-pointer-descendant?mode=button",
                                          "/inert-pointer-descendant?mode=ancestor", "/inert-pointer-descendant?mode=file",
                                          "/inert-pointer-descendant?mode=select"])
+    }
+
+    func testNativeLinkShowsLoadingBeforeItsDestinationResponds() throws {
+        let fixture = try HTTPFixture(); defer { fixture.stop() }
+        launch()
+        enter(fixture.origin + "/link-progress")
+        let link = pageContent("Open delayed destination")
+        XCTAssertTrue(link.waitForExistence(timeout: 10), app.debugDescription)
+        link.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        let status = app.staticTexts["status"]
+        let loading = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'Loading…' OR label == 'Loading…'"), object: status)
+        XCTAssertEqual(XCTWaiter.wait(for: [loading], timeout: 5), .completed)
+        XCTAssertEqual(app.textFields["address"].value as? String, fixture.origin + "/link-progress")
+        fixture.releaseLinkResponse()
+        waitValue(app.textFields["address"], fixture.origin + "/link-progress-target")
+        waitPageContent("Delayed destination reached")
+        XCTAssertEqual(fixture.requests, ["/link-progress", "/link-progress-target"])
     }
 
     func testNativePointerNavigationFollowsThePaintedTopLinkAndPassesThroughInertLayers() throws {

@@ -215,7 +215,7 @@ impl ScriptWorker {
                 for job in job_rx {
                     let Job { handoff, turn } = job;
                     host.with_state(|s| {
-                        s.doc = handoff.doc;
+                        s.replace_document(handoff.doc);
                         s.styles = handoff.styles;
                         s.rects = handoff.rects;
                         s.images = handoff.images;
@@ -233,6 +233,7 @@ impl ScriptWorker {
                         s.begin_turn();
                     });
                     let default_prevented = run_turn(&mut host, turn);
+                    host.with_state(|state| state.restore_document_changes());
                     let returned = host.with_state(|s| Returned {
                         doc: Some(std::mem::replace(&mut s.doc, Document::new())),
                         styles: Some(std::mem::take(&mut s.styles)),
