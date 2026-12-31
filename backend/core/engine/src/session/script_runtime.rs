@@ -214,6 +214,7 @@ pub(super) fn dispatch_click_before_default(
     tabs: &mut TabManager,
     tab_id: TabId,
     node: NodeId,
+    point: Option<(f64, f64)>,
     script_requests: Option<&ScriptRequestReceiver>,
 ) -> io::Result<Option<bool>> {
     let document = tabs.get(tab_id).map(Page::document_generation);
@@ -221,7 +222,9 @@ pub(super) fn dispatch_click_before_default(
         Some(executor) => {
             executor.dispatch_click_serving_script(tabs, tab_id, node.as_u64(), script_requests)
         }
-        None => Ok(None),
+        None => Ok(tabs
+            .get_mut(tab_id)
+            .and_then(|page| page.dispatch_web_click(node, point))),
     }?;
     if result == Some(true) {
         return Ok(result);
@@ -241,7 +244,9 @@ pub(super) fn dispatch_click_before_default(
             control.as_u64(),
             script_requests,
         )?,
-        None => None,
+        None => tabs
+            .get_mut(tab_id)
+            .and_then(|page| page.dispatch_web_click(control, None)),
     };
     // A control listener can replace the document, remove/disable the control,
     // or change the label association. Never default-activate a different node.

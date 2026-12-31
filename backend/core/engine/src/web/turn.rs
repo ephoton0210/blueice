@@ -66,6 +66,13 @@ pub(crate) enum Turn {
     Scrolled(f64),
     /// Script source to run for each finished network request.
     NetCalls(Vec<String>),
+    /// Deliver a browser activation before applying its native default action.
+    Click {
+        node: u64,
+        x: f64,
+        y: f64,
+        detail: u8,
+    },
     /// Run the timers that are due.
     Tick,
     /// Run this source as a diagnostic probe.
@@ -91,8 +98,8 @@ pub(crate) fn js_string(text: &str) -> String {
     out
 }
 
-/// Runs `turn` on the realm.
-pub(crate) fn run_turn(host: &mut WebHost, turn: Turn) {
+/// Runs `turn` on the realm. Only a click has a default action to cancel.
+pub(crate) fn run_turn(host: &mut WebHost, turn: Turn) -> bool {
     match turn {
         Turn::Startup(startup) => run_startup(host, startup),
         Turn::ScriptLoaded { node, src, source } => {
@@ -122,6 +129,19 @@ pub(crate) fn run_turn(host: &mut WebHost, turn: Turn) {
                 let _ = host.run("blueice:net", call);
             }
         }
+        Turn::Click { node, x, y, detail } => {
+            return matches!(
+                host.run_value(
+                    "blueice:click",
+                    &format!(
+                        "__blueice.dispatch({node}, 'click', {{clientX:{x},clientY:{y},\
+                        pageX:{x}+window.scrollX,pageY:{y}+window.scrollY,detail:{detail},\
+                        composed:true,view:window}})"
+                    ),
+                ),
+                Ok(blueice_bluejs::Value::Bool(false))
+            );
+        }
         Turn::Tick => {
             host.tick();
         }
@@ -129,6 +149,7 @@ pub(crate) fn run_turn(host: &mut WebHost, turn: Turn) {
             let _ = host.run("probe", &source);
         }
     }
+    false
 }
 
 fn run_startup(host: &mut WebHost, startup: Startup) {

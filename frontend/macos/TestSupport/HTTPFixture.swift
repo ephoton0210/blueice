@@ -197,6 +197,22 @@ final class HTTPFixture: @unchecked Sendable {
                     <a href='/native-hover-next' aria-label='Second hover link' style='display:block;width:240px;height:40px'>Second hover link</a>
                     </body></html>
                     """
+                case "/pointer-script": body = """
+                    <html><body style="margin:0">
+                    <div id="pick" role="button" tabindex="0" aria-label="Scripted action"
+                         style="display:flex;width:200px;height:40px">
+                      <span aria-hidden="true" style="display:block;width:40px;height:40px">Icon</span>
+                      <span>Run action</span>
+                    </div>
+                    <p id="status">Waiting for the script</p>
+                    <script>
+                    const status = document.getElementById('status');
+                    document.getElementById('pick').addEventListener('click', event => {
+                      if (event.isTrusted) status.textContent = 'Scripted action ran';
+                    });
+                    status.textContent = 'Scripted action ready';
+                    </script></body></html>
+                    """
                 case "/search":
                     let query = URLComponents(string: self.origin + path)?.queryItems?.last?.value ?? ""
                     let text = query.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")

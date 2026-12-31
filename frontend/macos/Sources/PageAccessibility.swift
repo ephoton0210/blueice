@@ -45,7 +45,8 @@ final class PageAccessibilityTree: NSObject, @MainActor NSAccessibilityCustomRot
         super.init()
     }
 
-    func update(_ value: PageRepresentation?, epoch: UInt64, imageSize: CGSize, tab: UInt64? = nil) {
+    func update(_ value: PageRepresentation?, epoch: UInt64, imageSize: CGSize, tab: UInt64? = nil,
+                additionalChildren: [Any] = []) {
         guard let view else { return }
         let documentTab = value?.tabID ?? tab
         let sameDocument = self.epoch == epoch && tabID == documentTab
@@ -91,8 +92,8 @@ final class PageAccessibilityTree: NSObject, @MainActor NSAccessibilityCustomRot
             element.setAccessibilityChildren(node.children.compactMap { elements[$0] })
         }
         let roots = nodes.filter { node in node.parent.map { elements[$0] == nil } ?? true }.compactMap { elements[$0.id] }
-        view.setAccessibilityChildren(roots)
-        view.setAccessibilityVisibleChildren(roots.filter { isVisible($0.node) })
+        view.setAccessibilityChildren(roots.map { $0 as Any } + additionalChildren)
+        view.setAccessibilityVisibleChildren(roots.filter { isVisible($0.node) }.map { $0 as Any } + additionalChildren)
         if changed && value != nil { NSAccessibility.post(element: view, notification: .layoutChanged) }
         if changed {
             for node in nodes {

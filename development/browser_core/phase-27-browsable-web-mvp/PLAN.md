@@ -1454,3 +1454,19 @@ What still differs there: CustomerStories cards are 389 vs Safari's 420 because 
 ### Custom-property resolution speed-up (2026-11-30)
 
 `blueice_css::vars::resolve`/`resolve_one` cloned the whole custom-property table (hundreds of entries on github.com/Primer) per property. They now use an overlay and clone only when an overlay entry differs from the inherited one. Full cascade on the saved github.com landing page: ~3.9–4.1 s → 0.64–0.91 s. Behaviour is unchanged (css tests 274 pass; the 120 s-budget layout is still body 8324). This is a performance refactor, so no test was seen red. At the default 6 s budget the saved page now reaches body 8403 (Safari 8504, before this it stayed unhydrated). Still open: the remaining 100 px, the CustomerStories wrap, `mask-mode`, `backdrop-filter`, 3D transforms, the BBC footer 9 px, Wikipedia `main` ~26 px.
+
+### Google homepage pointer activation and first frame (2026-12-31)
+
+The default page-script worker now receives browser click events with viewport coordinates and returns whether the page canceled the native default action. Hit testing respects `pointer-events: none` and hidden boxes while visiting their children for explicit overrides. On Google's Traditional Chinese homepage, a non-interactive decorative layer had been receiving clicks over “建立圖像”.
+
+Reviewed HTTP(S) documents publish their initial frame before page-script startup. The session still waits for startup before handling the next request. Raster transforms, blurs and masks limit their pixel loops to the effect's coverage and retain the sampling margins for bilinear filtering and blur. The Core subprocess regression checks the initial pixels and confirms that the correct link receives the trusted click through two decorative overlays, changes its text and prevents navigation.
+
+In separate launcher runs on macOS at a 1120 × 680 CSS viewport and 2× backing density, Google's first frame took 3.7–4.3 seconds before the raster change and 1.6–2.3 seconds afterwards. A real click reached Google's action and switched the search bar to image creation mode. The test stopped at mode selection.
+
+### Vertical page scrolling on macOS (2026-12-31)
+
+Google's image creation examples extend beyond the viewport-height root boxes. The Core page now measures the vertical extent of overflowing layout descendants when computing the window scroll range. Clipped descendants and fixed-position boxes do not extend that range. Pointer hit testing also visits visible descendants outside their parent's bounds.
+
+Viewport state reports the current and maximum scroll offsets for its frame. The macOS viewport uses these offsets to show and position an AppKit scroller when there is content below the fold. Thumb actions send a tab-scoped absolute scroll and wheel actions send relative offsets. The shell combines pending input while the current scroll frame is painting.
+
+The Core fixture reproduced the zero scroll range before the change and now paints and hit-tests content below the root. The macOS tests verify that the scroller moves the painted page, follows wheel offsets and hides on a short page. In live Google runs with the image examples visible at 1120 × 534 and 1120 × 680 CSS pixels, BlueIce reached the footer at offsets of 588 and 442 CSS pixels respectively and scrolled back up. A separate regression checks that clicking an accessibility-hidden decoration still activates its scripted parent.

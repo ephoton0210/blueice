@@ -685,6 +685,9 @@ final class BrowserModel: ObservableObject {
             if tab == selected { history = value }
         case .frame:
             guard let tab, let pixels, pixels.generation > (frames[tab]?.generation ?? 0) else { return }
+            if pageScrollTask != nil, let request = envelope.requestID, scrollReplies.count < 32 {
+                scrollReplies.insert(request)
+            }
             frames[tab] = pixels
             if tab == selected { displayState = nil }
             if tab == selected { displayPreferences = nil }
@@ -814,6 +817,53 @@ final class BrowserModel: ObservableObject {
             Task { guard canInteract else { return }; await send(.window(.open(windowID, url))) }; return
         }
         Task { guard canInteract else { return }; await send(command, tab: target) }
+    }
+
+    private struct PageScroll {
+        let tab: UInt64
+        let epoch: UInt64
+        var distance: Double
+        var absolute: Bool
+    }
+    private var pendingPageScroll: PageScroll?
+    private var pageScrollTask: Task<Void, Never>?
+    private var scrollReplies = Set<UInt64>()
+
+    func scrollPage(by delta: Double) { enqueuePageScroll(delta, absolute: false) }
+    func scrollPage(to offset: Double) { enqueuePageScroll(offset, absolute: true) }
+
+    private func pageScrollIsCurrent(_ scroll: PageScroll) -> Bool {
+        canInteract && selected == scroll.tab && accessibilityEpoch == scroll.epoch
+    }
+
+    private func enqueuePageScroll(_ distance: Double, absolute: Bool) {
+        guard canInteract, let tab = selected, distance.isFinite, absolute || distance != 0 else { return }
+        if !absolute, var pending = pendingPageScroll, pageScrollIsCurrent(pending) {
+            pending.distance += distance
+            pendingPageScroll = pending
+        } else {
+            pendingPageScroll = PageScroll(tab: tab, epoch: accessibilityEpoch, distance: distance, absolute: absolute)
+        }
+        guard pageScrollTask == nil else { return }
+        pageScrollTask = Task { @MainActor [weak self] in await self?.sendPageScrolls() }
+    }
+
+    private func sendPageScrolls() async {
+        defer { pageScrollTask = nil; scrollReplies.removeAll() }
+        while let scroll = pendingPageScroll {
+            pendingPageScroll = nil
+            guard pageScrollIsCurrent(scroll) else { continue }
+            scrollReplies.removeAll()
+            let command = scroll.absolute
+                ? BrowserCommand.values("ScrollTo", ["y": .number(scroll.distance)])
+                : BrowserCommand.values("Scroll", ["delta_y": .number(scroll.distance)])
+            guard let request = await send(command, tab: scroll.tab) else { continue }
+            // Wheel and knob events accumulate while Core paints the previous frame.
+            let deadline = Date().addingTimeInterval(15)
+            while pageScrollIsCurrent(scroll), !scrollReplies.contains(request), Date() < deadline {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
     }
 
     func prepareManagedSession(_ value: Bool) {

@@ -749,6 +749,7 @@ pub(super) fn run_session_with_script_runtime<S: Read + Write + ReadTimeout>(
                                 tabs,
                                 target,
                                 event_node,
+                                Some((x, y)),
                                 requests.script,
                             ) {
                                 Err(_) => {
@@ -896,9 +897,15 @@ pub(super) fn run_session_with_script_runtime<S: Read + Write + ReadTimeout>(
                             )?;
                         }
                     }
-                    ClientMessage::Scroll { delta_y } => match tabs.get_mut(target) {
+                    ClientMessage::Scroll { .. } | ClientMessage::ScrollTo { .. } => match tabs
+                        .get_mut(target)
+                    {
                         Some(page) => {
-                            page.scroll_by(delta_y);
+                            match msg {
+                                ClientMessage::Scroll { delta_y } => page.scroll_by(delta_y),
+                                ClientMessage::ScrollTo { y } => page.scroll_to(y),
+                                _ => unreachable!(),
+                            }
                             send_frame(page, stream, frame_dir, generation, reply_tab, request_id)?;
                         }
                         None => write_unknown_tab_error(stream, request_id, target)?,
@@ -971,6 +978,7 @@ pub(super) fn run_session_with_script_runtime<S: Read + Write + ReadTimeout>(
                                         tabs,
                                         target,
                                         NodeId::from_u64(node_id),
+                                        None,
                                         requests.script,
                                     ) {
                                         Ok(Some(true)) => {
@@ -1374,6 +1382,7 @@ pub(super) fn run_session_with_script_runtime<S: Read + Write + ReadTimeout>(
                                 tabs,
                                 target,
                                 node,
+                                None,
                                 requests.script,
                             ) {
                                 Ok(prevented) => prevented == Some(true),
@@ -1672,6 +1681,7 @@ pub(super) fn run_session_with_script_runtime<S: Read + Write + ReadTimeout>(
                                         tabs,
                                         target,
                                         event_node,
+                                        None,
                                         requests.script,
                                     )
                                 })

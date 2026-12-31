@@ -329,6 +329,7 @@
 "Use System Appearance" = "使用系統外觀";
 "Use a name of up to 80 characters and a six-digit hex color. Tabs keep their pages and history." = "名稱最多 80 個字元，顏色請使用六位十六進位色碼。分頁會保留其頁面與歷史紀錄。";
 "Version %@" = "版本 %@";
+"Vertical scroll bar" = "垂直捲軸";
 "Waiting for form resubmission confirmation" = "等待確認重新提交表單";
 "Waiting for page…" = "正在等待頁面…";
 "Waiting for review" = "等待審查";

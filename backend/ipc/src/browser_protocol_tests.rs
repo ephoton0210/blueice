@@ -94,6 +94,7 @@ fn display_viewport_and_zoom_round_trip_with_tab_and_request_identity() {
         ClientMessage::SetViewport { viewport },
         ClientMessage::SetPageZoom { zoom: 1.75 },
         ClientMessage::GetViewportState,
+        ClientMessage::ScrollTo { y: 150.0 },
     ] {
         let mut bytes = Vec::new();
         write_client_message_with_ids(&mut bytes, Some(7), Some(41), &message).unwrap();
@@ -115,6 +116,8 @@ fn display_viewport_and_zoom_round_trip_with_tab_and_request_identity() {
         css_height: viewport.height / 2.0,
         pixel_width: 501,
         pixel_height: 152,
+        scroll_y: 150.0,
+        max_scroll_y: 275.0,
     });
     let mut bytes = Vec::new();
     write_server_message_with_ids(&mut bytes, Some(7), Some(41), &state).unwrap();

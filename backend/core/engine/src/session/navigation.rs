@@ -607,6 +607,11 @@ pub(super) fn apply_completion<S: Write>(
                 tab_id,
                 extension_events,
             )?;
+            // Show the reviewed document first. Startup can then publish its
+            // own frame when scripts change the page.
+            tabs.get_mut(tab_id)
+                .expect("committed tab")
+                .start_web_scripts();
             Ok(true)
         }
         NavOutcome::GatekeeperBlocked {

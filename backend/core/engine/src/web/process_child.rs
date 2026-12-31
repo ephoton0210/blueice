@@ -177,11 +177,12 @@ fn serve(stream: UnixStream) -> io::Result<()> {
                     s.begin_turn();
                     s.doc.revision()
                 });
-                run_turn(&mut host, turn);
+                let default_prevented = run_turn(&mut host, turn);
                 let (console, total) = host.console_since(console_sent);
                 console_sent = total;
                 let done = host.with_state(|s| ChildDone {
                     dirty: s.dirty || s.doc.revision() != revision,
+                    default_prevented,
                     navigations: std::mem::take(&mut s.navigations),
                     scroll_to: s.scroll_to.take(),
                     script_requests: std::mem::take(&mut s.script_requests)

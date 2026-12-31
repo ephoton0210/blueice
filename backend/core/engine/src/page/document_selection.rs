@@ -722,9 +722,7 @@ impl Page {
             } else if bounds.y + bounds.height > self.scroll_y + self.viewport_height {
                 self.scroll_y = (bounds.y + bounds.height - self.viewport_height).max(0.0);
             }
-            self.scroll_y = self
-                .scroll_y
-                .clamp(0.0, (self.fragment.height - self.viewport_height).max(0.0));
+            self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y());
         }
     }
     pub(super) fn document_input_action(
@@ -854,6 +852,11 @@ impl Page {
                         .click_target(*x, *y)
                         .is_some_and(|node| !public_text(self, node))
                 {
+                    // An excluded area has no selectable text. A native mouse
+                    // press there can still complete its separate activation.
+                    if matches!(action, TextInputAction::DocumentPointer { .. }) {
+                        return Some(Ok(false));
+                    }
                     return Some(Err(
                         "Document selection point belongs to excluded content".into()
                     ));
@@ -1107,7 +1110,7 @@ impl Page {
                         .caret(scope.location + range.location)
                         .ok_or("Document range has no geometry")?;
                     self.scroll_y = (bounds.y - (self.viewport_height - bounds.height) / 2.0)
-                        .clamp(0.0, (self.fragment.height - self.viewport_height).max(0.0));
+                        .clamp(0.0, self.max_scroll_y());
                     return Ok((
                         true,
                         ResultValue::State(Box::new(
