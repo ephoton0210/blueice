@@ -606,6 +606,13 @@ impl Page {
         }))
     }
 
+    pub(super) fn notify_details_toggle(&mut self, details: NodeId, was_open: bool) {
+        self.web_turn_auto(Turn::NetCalls(vec![format!(
+            "__blueice.detailsToggled({}, {was_open});",
+            details.as_u64()
+        )]));
+    }
+
     /// What a finished turn leaves to do: the scripts it inserted, then the
     /// observers that report on layout once it has caught up.
     fn web_followups(&mut self, mut pending: Vec<(NodeId, String)>, mut changed: bool) {
@@ -2035,6 +2042,45 @@ mod tests {
             page.tick_web();
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn details_toggles_report_the_previous_and_new_open_state() {
+        let mut page = Page::new(400.0, 300.0);
+        page.set_web_scripts(true);
+        page.load_html_str(
+            "<details id=menu><summary id=summary>Languages</summary><p>Contents</p></details>
+             <p id=out>Waiting</p><script>
+             const menu = document.getElementById('menu');
+             menu.addEventListener('toggle', event => {
+                 document.getElementById('out').textContent = event.oldState + '-to-' + event.newState;
+             });</script>",
+            None,
+        );
+        let summary =
+            crate::page::dom_helpers::find_element_by_id(&page.doc, page.doc.root(), "summary")
+                .unwrap();
+        page.native_control_activation(summary).unwrap();
+        wait_for(&mut page, |page| {
+            texts(page).contains(&"closed-to-open".to_string())
+        });
+        assert!(texts(&page).contains(&"Contents".to_string()));
+        assert!(
+            texts(&page).contains(&"closed-to-open".to_string()),
+            "{:?}",
+            texts(&page)
+        );
+
+        page.web_eval("menu.open = false;");
+        wait_for(&mut page, |page| {
+            texts(page).contains(&"open-to-closed".to_string())
+        });
+        assert!(!texts(&page).contains(&"Contents".to_string()));
+        assert!(
+            texts(&page).contains(&"open-to-closed".to_string()),
+            "{:?}",
+            texts(&page)
+        );
     }
 
     #[test]

@@ -37,6 +37,7 @@ fn labelable(doc: &Document, id: NodeId) -> bool {
 fn interactive(doc: &Document, id: NodeId) -> bool {
     match tag(doc, id) {
         "button" | "details" | "embed" | "iframe" | "label" | "select" | "textarea" => true,
+        "summary" => doc.details_for_summary(id).is_some(),
         "a" => has(doc, id, "href"),
         "audio" | "video" => has(doc, id, "controls"),
         "img" => has(doc, id, "usemap"),
@@ -136,7 +137,8 @@ impl Page {
             return false;
         }
         let default = matches!(kind, "input" | "button" | "select" | "textarea")
-            || kind == "a" && has(&self.doc, id, "href");
+            || kind == "a" && has(&self.doc, id, "href")
+            || kind == "summary" && self.doc.details_for_summary(id).is_some();
         if !default
             && element_attribute(&self.doc, id, "tabindex")
                 .and_then(|v| v.trim().parse::<i32>().ok())
@@ -327,6 +329,12 @@ impl Page {
                     (index + group.len() - 1) % group.len()
                 }],
             );
+        }
+        if matches!(key, PageKey::Enter | PageKey::Space)
+            && kind == "summary"
+            && self.doc.details_for_summary(focused).is_some()
+        {
+            return Some(focused);
         }
         match key {
             PageKey::Space
@@ -550,6 +558,15 @@ impl Page {
         else {
             return Ok(None);
         };
+        if tag(&self.doc, id) == "summary" {
+            if let Some(details) = self.doc.details_for_summary(id) {
+                let was_open = has(&self.doc, details, "open");
+                self.native_set_boolean(details, "open", !was_open);
+                self.restyle_and_relayout();
+                self.notify_details_toggle(details, was_open);
+            }
+            return Ok(None);
+        }
         let input = input_type(&self.doc, id);
         if (tag(&self.doc, id) == "button" && !matches!(input.as_str(), "button" | "reset"))
             || (tag(&self.doc, id) == "input" && input == "submit")

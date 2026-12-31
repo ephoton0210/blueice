@@ -1897,6 +1897,7 @@
       name = toStr(name).toLowerCase();
       const old = bi('getAttr', this._id, name);
       bi('setAttr', this._id, name, toStr(value));
+      if (name === 'open' && old === null && this.localName === 'details') queueDetailsToggle(this, false);
       queueRecord(new MutationRecord({ type: 'attributes', target: this, attributeName: name, oldValue: old }));
       const def = this._upgraded && customRegistry.get(this.localName);
       if (def && def.observed.includes(name)) invokeCustom(this, 'attributeChangedCallback', name, old, toStr(value), null);
@@ -1907,6 +1908,7 @@
       const old = bi('getAttr', this._id, name);
       if (old === null) return;
       bi('removeAttr', this._id, name);
+      if (name === 'open' && this.localName === 'details') queueDetailsToggle(this, true);
       queueRecord(new MutationRecord({ type: 'attributes', target: this, attributeName: name, oldValue: old }));
       if (name === 'href' || name === 'rel') requestStylesheet(this);
       const def = this._upgraded && customRegistry.get(this.localName);
@@ -4083,6 +4085,22 @@
     return this.assignedNodes(options).filter((n) => n.nodeType === 1);
   };
   const HTMLDetailsElement = simple('HTMLDetailsElement', 'details');
+  reflect(HTMLDetailsElement.prototype, [['open', 'open', 'bool']]);
+  const detailsToggles = new WeakMap();
+  const queueDetailsToggle = (element, wasOpen) => {
+    const newState = element.open ? 'open' : 'closed';
+    const queued = detailsToggles.get(element);
+    if (queued) {
+      queued.newState = newState;
+      return;
+    }
+    const states = { oldState: wasOpen ? 'open' : 'closed', newState };
+    detailsToggles.set(element, states);
+    setTimeout(() => {
+      detailsToggles.delete(element);
+      element.dispatchEvent(Object.assign(new Event('toggle'), states, { isTrusted: true }));
+    }, 0);
+  };
   const HTMLFieldSetElement = simple('HTMLFieldSetElement', 'fieldset');
   const HTMLLegendElement = simple('HTMLLegendElement', 'legend');
   const HTMLMainElement = simple('HTMLMainElement', 'main');
@@ -5837,6 +5855,10 @@
       },
       setCurrentScript(id) {
         document._currentScript = id === null || id === undefined ? null : wrap(id);
+      },
+      detailsToggled(id, wasOpen) {
+        const element = wrap(id);
+        if (element?.localName === 'details') queueDetailsToggle(element, wasOpen);
       },
       dispatch(id, type, init) {
         const target = wrap(id);

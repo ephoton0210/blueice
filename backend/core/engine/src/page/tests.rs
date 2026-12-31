@@ -1650,3 +1650,48 @@ fn a_size_container_gives_height_units_a_height_to_resolve_against() {
     let red = rects_of_color(&mut page, (255, 0, 0));
     assert_eq!(red[0].width, 30.0);
 }
+
+#[test]
+fn disclosure_summary_shows_the_panel_and_toggles_with_the_pointer_and_keyboard() {
+    let mut page = Page::new(400.0, 300.0);
+    page.load_html_str(
+        "<style>summary { width:140px;height:24px; } section { display:flex; }</style>
+         <details id='menu'><summary id='trigger'><span>Languages</span></summary>
+         <section><a id='english' href='/en'>English</a></section>Hidden text
+         <summary>Second summary</summary></details>",
+        Some("https://example.test/".into()),
+    );
+    let id = |page: &Page, name| find_element_by_id(page.doc(), page.doc().root(), name).unwrap();
+    let menu = id(&page, "menu");
+    let trigger = id(&page, "trigger");
+    let english = id(&page, "english");
+    assert_eq!(shown_text(&page), ["Languages"]);
+    assert!(page.native_focusable(trigger));
+    assert!(!page.native_focusable(english));
+
+    let hit = page.click_target(16.0, 16.0).unwrap();
+    assert_eq!(page.native_pointer_focus(Some(hit)), Some(trigger));
+    page.native_control_activation(hit).unwrap();
+    assert!(element_attribute(page.doc(), menu, "open").is_some());
+    assert!(page.native_focusable(english));
+    let bounds = find_fragment_bounds(page.fragment(), english, 0.0, 0.0).unwrap();
+    assert_eq!(
+        page.click(
+            bounds.x + bounds.width / 2.0,
+            bounds.y + bounds.height / 2.0
+        )
+        .as_deref(),
+        Some("https://example.test/en"),
+    );
+
+    page.native_focus_at(Some(trigger));
+    let key = blueice_ipc::input::TextInputAction::Key {
+        key: blueice_ipc::input::PageKey::Space,
+        shift: false,
+    };
+    assert_eq!(page.native_key_activation(&key), Some(trigger));
+    page.native_control_activation(trigger).unwrap();
+    assert!(element_attribute(page.doc(), menu, "open").is_none());
+    assert_eq!(shown_text(&page), ["Languages"]);
+    assert!(!page.native_focusable(english));
+}

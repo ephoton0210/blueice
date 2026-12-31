@@ -527,6 +527,22 @@ impl Document {
         std::iter::successors(self.first_child(id), move |&n| self.next_sibling(n))
     }
 
+    /// The first direct summary is the disclosure control for a details element.
+    pub fn details_summary(&self, details: NodeId) -> Option<NodeId> {
+        if !matches!(self.data(details), NodeData::Element { tag_name, .. } if tag_name == "details")
+        {
+            return None;
+        }
+        self.children(details)
+            .find(|&id| matches!(self.data(id), NodeData::Element { tag_name, .. } if tag_name == "summary"))
+    }
+
+    /// The details element this summary controls, if it is the first summary.
+    pub fn details_for_summary(&self, summary: NodeId) -> Option<NodeId> {
+        let parent = self.parent(summary)?;
+        (self.details_summary(parent) == Some(summary)).then_some(parent)
+    }
+
     /// Appends `child` as the last child of `parent`.
     ///
     /// # Panics

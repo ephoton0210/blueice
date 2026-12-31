@@ -104,7 +104,11 @@ fn to_ai_node(page: &Page, doc: &Document, node: NodeId, parent: Option<u64>) ->
     else {
         return None;
     };
-    let role = infer_role(tag_name, attributes)?;
+    let role = if tag_name == "summary" && doc.details_for_summary(node).is_some() {
+        Role::Button
+    } else {
+        infer_role(tag_name, attributes)?
+    };
     let bounds = find_fragment_bounds(page.fragment(), node, 0.0, 0.0)?;
     let (name, name_from) = compute_name(doc, node, tag_name, attributes, None, None);
     // Only a content-derived name can differ from the page's own words:
