@@ -207,6 +207,7 @@ final class CorePageView: NSView, NSTextInputClient, NSUserInterfaceValidations 
         scroller.autoresizingMask = [.minXMargin, .height]
         scroller.target = self
         scroller.action = #selector(scrollbarChanged(_:))
+        scroller.isEnabled = true
         scroller.setAccessibilityIdentifier("page-vertical-scrollbar")
         scroller.isHidden = true
         addSubview(scroller)

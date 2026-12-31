@@ -13,6 +13,41 @@ import Darwin
 
 @MainActor
 final class BrowserUITests: XCTestCase {
+    func testNativeScrollbarAcceptsTrackClicksAndThumbDrags() throws {
+        let fixture = try HTTPFixture()
+        defer { fixture.stop() }
+        launch()
+        enter(fixture.origin + "/document-selection")
+        let page = app.groups["page"]
+        let scrollbar = page.scrollBars["page-vertical-scrollbar"]
+        let heading = pageContent("Document selection")
+        XCTAssertTrue(scrollbar.waitForExistence(timeout: 15))
+        XCTAssertTrue(heading.waitForExistence(timeout: 15))
+        func scrollValue() -> Double {
+            (scrollbar.value as? NSNumber)?.doubleValue ?? -1
+        }
+        func point(_ y: CGFloat) -> XCUICoordinate {
+            scrollbar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: y))
+        }
+        XCTAssertEqual(scrollValue(), 0)
+        let initialHeading = heading.frame
+        point(0.1).click(forDuration: 0.2, thenDragTo: point(0.95))
+        let dragged = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            scrollValue() > 0.8 && heading.exists && heading.frame.minY < initialHeading.minY - 20
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [dragged], timeout: 8), .completed,
+                       "Dragging the thumb must scroll the page towards the bottom")
+        let draggedHeading = heading.frame
+        let draggedValue = scrollValue()
+        point(0.03).click()
+        let clicked = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (0..<(draggedValue - 0.05)).contains(scrollValue()) &&
+                heading.exists && heading.frame.minY > draggedHeading.minY + 20
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [clicked], timeout: 8), .completed,
+                       "Clicking above the thumb must scroll back towards the top")
+    }
+
     func testNativeOSSetDragImageExportsTheActualCorePreviewAndPayload() throws {
         let fixture = try HTTPFixture(); defer { fixture.stop() }
         launch()
