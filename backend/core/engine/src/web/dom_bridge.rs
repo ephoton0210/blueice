@@ -17,6 +17,8 @@ use blueice_css::{ComputedStyle, LengthContext, Value};
 use blueice_dom::{Document, NodeData, NodeId};
 use std::collections::HashMap;
 
+type LayoutRects = HashMap<NodeId, (f64, f64, f64, f64)>;
+
 /// Most nodes a script may add to one document.
 pub(crate) const MAX_ADDED_NODES: usize = 200_000;
 
@@ -106,7 +108,7 @@ pub(crate) struct FreshStyles {
     author: Vec<blueice_css::Rule>,
     sheet_signature: u64,
     /// Boxes laid out for a script after it changes the document, and the revision they are for.
-    rects: HashMap<NodeId, (f64, f64, f64, f64)>,
+    rects: LayoutRects,
     rects_revision: Option<u64>,
     layout_cache: blueice_layout::LayoutCache,
     /// Whether `styles` can be updated from the journal (it is a cascade of this turn's start).
@@ -120,7 +122,7 @@ fn collect_fragment_rects(
     fragment: &blueice_layout::Fragment,
     ox: f64,
     oy: f64,
-    out: &mut HashMap<NodeId, (f64, f64, f64, f64)>,
+    out: &mut LayoutRects,
 ) {
     let (x, y) = (ox + fragment.x, oy + fragment.y);
     if let Some(node) = fragment.node {
@@ -202,7 +204,7 @@ pub(crate) struct DomState {
     added: usize,
     pub styles: HashMap<NodeId, ComputedStyle>,
     /// Border boxes by node, in document coordinates, from the last layout.
-    pub rects: HashMap<NodeId, (f64, f64, f64, f64)>,
+    pub rects: LayoutRects,
     pub viewport: (f64, f64),
     pub url: String,
     pub navigations: Vec<NavigationRequest>,
@@ -1452,7 +1454,7 @@ impl DomState {
     }
 
     /// The script's current boxes, when it has changed the layout since the page measured it.
-    fn fresh_rects(&mut self) -> Option<&HashMap<NodeId, (f64, f64, f64, f64)>> {
+    fn fresh_rects(&mut self) -> Option<&LayoutRects> {
         let revision = self.doc.revision();
         let (width, height) = self.viewport;
         self.fresh_styles()?;
