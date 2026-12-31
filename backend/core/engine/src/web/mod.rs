@@ -32,11 +32,30 @@ use blueice_bluejs::{
     compile, compile_module, parse, parse_module, Bytecode, HostFunctionError, HostValue, Value,
     Vm, VmConfig,
 };
+use blueice_dom::NodeId;
 use dom_bridge::{DomState, Reply};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Instant;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DocumentResourceRequest<Id = NodeId> {
+    pub node: Id,
+    pub url: String,
+    pub ordered: bool,
+}
+
+#[cfg(unix)]
+impl<Id> DocumentResourceRequest<Id> {
+    fn map_node<T>(self, f: impl FnOnce(Id) -> T) -> DocumentResourceRequest<T> {
+        DocumentResourceRequest {
+            node: f(self.node),
+            url: self.url,
+            ordered: self.ordered,
+        }
+    }
+}
 
 /// Per-execution fuel for page code: a bundle's top level can run for a while.
 /// The longest single string a page script may build (a base64 file body).
@@ -149,7 +168,7 @@ impl WebHost {
         let state = Rc::new(RefCell::new(state));
         vm.install_web_file_api().map_err(|e| e.to_string())?;
         vm.install_host_timer_functions_with_clock(timer_clock(started))
-        .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?;
         vm.install_host_console().map_err(|e| e.to_string())?;
         let _ = vm.install_host_error_reporting();
         let bridge_state = Rc::clone(&state);

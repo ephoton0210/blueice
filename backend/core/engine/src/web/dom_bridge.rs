@@ -210,8 +210,8 @@ pub(crate) struct DomState {
     /// Where a script last asked the window to scroll to, for the page to take.
     pub scroll_to: Option<f64>,
     pub cookies: String,
-    /// External scripts a script inserted: `(script element, absolute URL)`.
-    pub script_requests: Vec<(NodeId, String)>,
+    /// Scripts and stylesheets inserted by the page.
+    pub script_requests: Vec<super::DocumentResourceRequest>,
     /// Requests a script made, waiting for the host to run them.
     pub net_jobs: Vec<crate::web::net::NetJob>,
     next_request: u64,
@@ -1082,7 +1082,11 @@ impl DomState {
             }
             "loadDocumentResource" => {
                 let id = self.node(args.first())?;
-                self.script_requests.push((id, text(1)));
+                self.script_requests.push(super::DocumentResourceRequest {
+                    node: id,
+                    url: text(1),
+                    ordered: matches!(args.get(2), Some(Reply::Bool(true))),
+                });
                 Reply::Undefined
             }
             "netStart" => {

@@ -552,7 +552,7 @@
       Object.defineProperty(el, '_ran', { value: true });
       const src = el.getAttribute('src');
       if (src) {
-        bi('loadDocumentResource', el._id, resolveUrl(src));
+        bi('loadDocumentResource', el._id, resolveUrl(src), !el.async);
         return;
       }
       const previous = document._currentScript;
@@ -2629,6 +2629,14 @@
   reflect(HTMLLabelElement.prototype, [['htmlFor', 'for']]);
   register(HTMLLabelElement, 'label');
   class HTMLScriptElement extends HTMLElement {
+    get async() {
+      return this._forceAsync === true || this.hasAttribute('async');
+    }
+    set async(value) {
+      this._forceAsync = false;
+      if (value) this.setAttribute('async', '');
+      else this.removeAttribute('async');
+    }
     get text() {
       return this.textContent;
     }
@@ -2636,7 +2644,7 @@
       this.textContent = v;
     }
   }
-  reflect(HTMLScriptElement.prototype, [['src', 'src', 'url'], ['type', 'type'], ['async', 'async', 'bool'], ['defer', 'defer', 'bool'], ['crossOrigin', 'crossorigin'], ['noModule', 'nomodule', 'bool']]);
+  reflect(HTMLScriptElement.prototype, [['src', 'src', 'url'], ['type', 'type'], ['defer', 'defer', 'bool'], ['crossOrigin', 'crossorigin'], ['noModule', 'nomodule', 'bool']]);
   register(HTMLScriptElement, 'script');
   class HTMLLinkElement extends HTMLElement {
     get sheet() {
@@ -4475,6 +4483,7 @@
     createElement(name, options) {
       const el = wrap(bi('createElement', toStr(name)));
       if (options && options.is) el.setAttribute('is', options.is);
+      if (el.localName === 'script') el._forceAsync = true;
       return el;
     }
     createElementNS(ns, name) {
@@ -5847,6 +5856,10 @@
         }
         el.dispatchEvent(new Event(ok ? 'load' : 'error'));
       },
+      detailsToggled(id, wasOpen) {
+        const element = wrap(id);
+        if (element?.localName === 'details') queueDetailsToggle(element, wasOpen);
+      },
       stylesheetLoaded(id, url, ok) {
         const el = wrap(id);
         if (el?.isConnected && el._requestedStylesheet === url) {
@@ -5855,10 +5868,6 @@
       },
       setCurrentScript(id) {
         document._currentScript = id === null || id === undefined ? null : wrap(id);
-      },
-      detailsToggled(id, wasOpen) {
-        const element = wrap(id);
-        if (element?.localName === 'details') queueDetailsToggle(element, wasOpen);
       },
       dispatch(id, type, init) {
         const target = wrap(id);

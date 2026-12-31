@@ -10,9 +10,9 @@
 //! (navigations, network requests, pictures) is data the page validates as it
 //! would from a thread; the process has no network and no files of its own.
 
-use super::dom_bridge::NavigationRequest;
 use super::net::NetJob;
 use super::turn::{ScriptPlan, Startup, Turn};
+use super::{dom_bridge::NavigationRequest, DocumentResourceRequest};
 use blueice_image::RasterImage;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
@@ -586,7 +586,7 @@ pub(crate) struct ChildDone {
     pub dirty: bool,
     pub default_prevented: bool,
     pub navigations: Vec<NavigationRequest>,
-    pub script_requests: Vec<(u64, String)>,
+    pub script_requests: Vec<DocumentResourceRequest<u64>>,
     pub url: String,
     pub net_jobs: Vec<NetJob>,
     pub canvases: Vec<(u64, Arc<RasterImage>)>,
@@ -648,9 +648,10 @@ impl FromChild {
                     }
                 }
                 e.u64(done.script_requests.len() as u64);
-                for (node, url) in &done.script_requests {
-                    e.u64(*node);
-                    e.str(url);
+                for request in &done.script_requests {
+                    e.u64(request.node);
+                    e.str(&request.url);
+                    e.bool(request.ordered);
                 }
                 e.str(&done.url);
                 e.u64(done.net_jobs.len() as u64);
@@ -734,7 +735,11 @@ impl FromChild {
                 let n = d.count()?;
                 let mut script_requests = Vec::with_capacity(n);
                 for _ in 0..n {
-                    script_requests.push((d.u64()?, d.str()?));
+                    script_requests.push(DocumentResourceRequest {
+                        node: d.u64()?,
+                        url: d.str()?,
+                        ordered: d.bool()?,
+                    });
                 }
                 let url = d.str()?;
                 let n = d.count()?;
@@ -970,7 +975,11 @@ mod tests {
                 NavigationRequest::Reload,
                 NavigationRequest::Go(-2),
             ],
-            script_requests: vec![(4, "https://e.test/s.js".into())],
+            script_requests: vec![DocumentResourceRequest {
+                node: 4,
+                url: "https://e.test/s.js".into(),
+                ordered: true,
+            }],
             url: "https://e.test/p".into(),
             net_jobs: vec![NetJob {
                 id: 77,

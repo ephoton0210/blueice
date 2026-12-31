@@ -70,7 +70,7 @@ pub(crate) struct Returned {
     pub navigations: Vec<NavigationRequest>,
     /// Where a script asked the window to scroll to.
     pub scroll_to: Option<f64>,
-    pub script_requests: Vec<(NodeId, String)>,
+    pub script_requests: Vec<super::DocumentResourceRequest>,
     pub url: String,
     pub net_jobs: Vec<super::net::NetJob>,
     pub canvases: Vec<(NodeId, Arc<blueice_image::RasterImage>)>,
@@ -667,7 +667,7 @@ impl ScriptWorker {
             script_requests: done
                 .script_requests
                 .into_iter()
-                .map(|(node, url)| (NodeId::from_u64(node), url))
+                .map(|request| request.map_node(NodeId::from_u64))
                 .collect(),
             url: done.url,
             net_jobs: done.net_jobs,

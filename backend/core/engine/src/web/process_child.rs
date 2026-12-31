@@ -187,7 +187,7 @@ fn serve(stream: UnixStream) -> io::Result<()> {
                     scroll_to: s.scroll_to.take(),
                     script_requests: std::mem::take(&mut s.script_requests)
                         .into_iter()
-                        .map(|(node, url)| (node.as_u64(), url))
+                        .map(|request| request.map_node(|node| node.as_u64()))
                         .collect(),
                     url: s.url.clone(),
                     net_jobs: std::mem::take(&mut s.net_jobs),

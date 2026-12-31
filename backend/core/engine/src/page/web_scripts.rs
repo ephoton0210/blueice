@@ -15,6 +15,7 @@ use crate::web::{
     dom_bridge::NavigationRequest,
     turn::{js_string, ScriptPlan, Startup, Turn},
     worker::{Done, Handoff, PageQueries, ScriptWorker},
+    DocumentResourceRequest,
 };
 use blueice_dom::{Document, NodeData, NodeId};
 use std::collections::{HashMap, VecDeque};
@@ -46,10 +47,11 @@ struct InsertedResource {
     node: NodeId,
     src: String,
     stylesheet_href: Option<String>,
+    ordered: bool,
     round: u8,
 }
 
-/// Downloads inserted resources independently of input and completes them in request order.
+/// Downloads inserted resources independently of input, preserving the order of scripts that requested it.
 #[derive(Default)]
 pub(crate) struct WebScriptLoads {
     pending: VecDeque<InsertedResource>,
@@ -358,7 +360,7 @@ impl Page {
     /// handed over and waits for it, then takes them back; a changed DOM is
     /// restyled and laid out and marked for publication. Returns the external
     /// scripts the turn asked to load.
-    fn web_turn_once(&mut self, turn: Turn) -> (Vec<(NodeId, String)>, bool, bool) {
+    fn web_turn_once(&mut self, turn: Turn) -> (Vec<DocumentResourceRequest>, bool, bool) {
         let Some(mut worker) = self.web.take() else {
             return (Vec::new(), false, false);
         };
@@ -372,9 +374,9 @@ impl Page {
         self.web = Some(worker);
         if let Some(done) = earlier {
             if self.web_async_on() {
-                self.finish_background_turn(done);
+                self.finish_background_turn(done, true);
             } else {
-                earlier_result = self.finish_turn(done, false);
+                earlier_result = self.finish_turn(done, false, true);
             }
         }
         let Some(mut worker) = self.web.take() else {
@@ -397,7 +399,7 @@ impl Page {
         match done {
             Some(done) => {
                 let default_prevented = done.default_prevented;
-                let (mut requests, relayed) = self.finish_turn(done, true);
+                let (mut requests, relayed) = self.finish_turn(done, true, true);
                 let mut earlier_requests = earlier_result.0;
                 earlier_requests.append(&mut requests);
                 (
@@ -448,7 +450,12 @@ impl Page {
     /// with whatever the scripts did to it, and what they asked for is started.
     /// `lent` is whether the page's own document went out with the turn (so its
     /// styles come back too); a turn run on a copy leaves the page's styles.
-    fn finish_turn(&mut self, done: Done, lent: bool) -> (Vec<(NodeId, String)>, bool) {
+    fn finish_turn(
+        &mut self,
+        done: Done,
+        lent: bool,
+        relayout: bool,
+    ) -> (Vec<DocumentResourceRequest>, bool) {
         let mut r = done.returned;
         let scroll_to = r.scroll_to;
         let fonts = std::mem::take(&mut r.loaded_fonts);
@@ -539,7 +546,7 @@ impl Page {
         if dirty {
             self.web_relayout_pending = true;
         }
-        let relayed = self.relayout_for_scripts(false);
+        let relayed = relayout && self.relayout_for_scripts(false);
         (requests, relayed)
     }
 
@@ -615,7 +622,7 @@ impl Page {
 
     /// What a finished turn leaves to do: the scripts it inserted, then the
     /// observers that report on layout once it has caught up.
-    fn web_followups(&mut self, mut pending: Vec<(NodeId, String)>, mut changed: bool) {
+    fn web_followups(&mut self, mut pending: Vec<DocumentResourceRequest>, mut changed: bool) {
         if self.web_async_on() {
             let round = self
                 .web_script_loads
@@ -625,7 +632,7 @@ impl Page {
             if round < SCRIPT_LOAD_ROUNDS {
                 let resources: Vec<_> = pending
                     .into_iter()
-                    .filter_map(|(node, src)| self.inserted_resource(node, src, round))
+                    .filter_map(|request| self.inserted_resource(request, round))
                     .collect();
                 self.web_script_loads.pending.extend(resources);
             }
@@ -640,8 +647,8 @@ impl Page {
                 break;
             }
             let mut next = Vec::new();
-            for (node, src) in std::mem::take(&mut pending) {
-                let Some(resource) = self.inserted_resource(node, src, round) else {
+            for request in std::mem::take(&mut pending) {
+                let Some(resource) = self.inserted_resource(request, round) else {
                     continue;
                 };
                 let source = InsertedResource::read(
@@ -668,11 +675,11 @@ impl Page {
         }
     }
 
-    fn finish_background_turn(&mut self, done: Done) {
+    fn finish_background_turn(&mut self, done: Done, relayout: bool) {
         self.web_startup_pending = false;
         let rounds_left = self.web_after_layout;
         let was_after_layout = std::mem::take(&mut self.web_in_flight_after_layout);
-        let (requests, relayed) = self.finish_turn(done, false);
+        let (requests, relayed) = self.finish_turn(done, false, relayout);
         self.web_followups(requests, relayed);
         if was_after_layout {
             // A report on layout that changed the page does not start the count over.
@@ -690,15 +697,21 @@ impl Page {
         }
     }
 
-    fn inserted_resource(&self, node: NodeId, src: String, round: u8) -> Option<InsertedResource> {
+    fn inserted_resource(
+        &self,
+        request: DocumentResourceRequest,
+        round: u8,
+    ) -> Option<InsertedResource> {
+        let DocumentResourceRequest { node, url, ordered } = request;
         let stylesheet_href = match self.doc.contains(node).then(|| self.doc.data(node))? {
             NodeData::Element { tag_name, .. } if tag_name == "script" => None,
             _ => Some(self.stylesheet_href(node)?.to_string()),
         };
         Some(InsertedResource {
             node,
-            src,
+            src: url,
             stylesheet_href,
+            ordered,
             round,
         })
     }
@@ -762,28 +775,44 @@ impl Page {
         }
     }
 
-    /// Completes the first queued download on an idle worker. A replacement
-    /// document drops its predecessor's queue and receivers.
-    fn complete_downloaded_resource(&mut self) -> bool {
-        let Some((_, receive)) = self.web_script_loads.fetching.front() else {
-            return false;
-        };
-        let source = match receive.try_recv() {
-            Ok(source) => source,
-            Err(TryRecvError::Disconnected) => None,
-            Err(TryRecvError::Empty) => return false,
-        };
-        let (resource, _) = self
-            .web_script_loads
-            .fetching
-            .pop_front()
-            .expect("resource just received");
+    /// A ready stylesheet or async script can pass a slow download. Ordered
+    /// scripts can only complete ahead of other ordered scripts inserted later.
+    fn take_downloaded_resource(&mut self) -> Option<(InsertedResource, Option<String>)> {
+        let fetching = &mut self.web_script_loads.fetching;
+        let mut waiting_for_ordered = false;
+        let ready = fetching
+            .iter()
+            .enumerate()
+            .find_map(|(index, (resource, receive))| {
+                if resource.ordered && waiting_for_ordered {
+                    return None;
+                }
+                match receive.try_recv() {
+                    Ok(source) => Some((index, source)),
+                    Err(TryRecvError::Disconnected) => Some((index, None)),
+                    Err(TryRecvError::Empty) => {
+                        waiting_for_ordered |= resource.ordered;
+                        None
+                    }
+                }
+            });
+        let (index, source) = ready?;
+        let (resource, _) = fetching.remove(index).expect("resource just received");
+        Some((resource, source))
+    }
+
+    fn deliver_downloaded_resource(
+        &mut self,
+        resource: InsertedResource,
+        source: Option<String>,
+        relayout_deferred: bool,
+    ) {
         self.web_script_loads.running_round = Some(resource.round);
         let (turn, restyled) = self.complete_inserted_resource(resource, source);
-        if restyled {
+        if restyled || relayout_deferred && self.relayout_for_scripts(false) {
             self.web_after_layout = 3;
         }
-        self.web_turn_in_background(turn)
+        self.web_turn_in_background(turn);
     }
 
     /// Hands requests a script made to worker threads. Each is reviewed hop by
@@ -1033,7 +1062,7 @@ impl Page {
             images: &self.images.content,
         };
         if let Some(done) = self.web.as_mut().and_then(|worker| worker.wait(&view)) {
-            self.finish_background_turn(done);
+            self.finish_background_turn(done, true);
         }
         self.drop_failed_scripts();
     }
@@ -1066,18 +1095,35 @@ impl Page {
                     .and_then(|worker| worker.try_finish(&view))
             };
             self.drop_failed_scripts();
+            if self.web.as_ref().is_none_or(ScriptWorker::busy) {
+                return false;
+            }
+            let load_ready = self.pending_page_assets.is_none() && self.web_load_pending;
+            let resource = if load_ready {
+                None
+            } else {
+                self.take_downloaded_resource()
+            };
+            // Apply the last script's edits with a ready stylesheet in one layout,
+            // before dispatching the stylesheet's load event.
+            let share_layout = finished.is_some()
+                && resource.as_ref().is_some_and(|(request, source)| {
+                    request.stylesheet_href.is_some() && source.is_some()
+                });
             if let Some(done) = finished {
-                self.finish_background_turn(done);
+                self.finish_background_turn(done, !share_layout);
                 published = std::mem::take(&mut self.script_change_unpublished_by_web);
             }
-            if self.web.as_ref().is_none_or(ScriptWorker::busy) {
+            if self.web.is_none() {
                 return published;
             }
-            if self.pending_page_assets.is_none() && std::mem::take(&mut self.web_load_pending) {
+            if load_ready {
+                self.web_load_pending = false;
                 self.web_turn_in_background(Turn::Load);
                 return published;
             }
-            if self.complete_downloaded_resource() {
+            if let Some((request, source)) = resource.or_else(|| self.take_downloaded_resource()) {
+                self.deliver_downloaded_resource(request, source, share_layout);
                 return published;
             }
         }
@@ -2124,6 +2170,107 @@ mod tests {
         assert_eq!(painted_while_fetching, ["waiting"]);
         wait_for(&mut page, |page| texts(page) == ["loaded"]);
         assert_eq!(texts(&page), ["loaded"]);
+    }
+
+    #[test]
+    fn dynamic_scripts_run_when_ready_unless_the_page_requests_insertion_order() {
+        use std::io::{Read, Write};
+        for ordered in [false, true] {
+            let slow = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let origin = format!("http://{}", slow.local_addr().unwrap());
+            let fast = serve(vec![(
+                "/fast.js",
+                "application/javascript",
+                "document.getElementById('out').textContent += ',fast';",
+            )]);
+            let (requested, fetching) = mpsc::channel();
+            let (release, held) = mpsc::channel();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = slow.accept().unwrap();
+                let mut request = [0; 4096];
+                assert!(stream.read(&mut request).unwrap() > 0);
+                requested.send(()).unwrap();
+                let _ = held.recv_timeout(Duration::from_secs(5));
+                let body = "document.getElementById('out').textContent += ',slow';";
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            });
+            let mut page = Page::new(400.0, 300.0);
+            page.set_web_scripts(true);
+            page.set_async_scripts(true);
+            page.set_network_review(Arc::new(|_| true));
+            let html = format!(
+                "<p id=out>waiting</p><script>
+                 for (const src of ['/slow.js', '{fast}/fast.js']) {{
+                     const script = document.createElement('script');
+                     if ({ordered}) script.async = false;
+                     script.src = src;
+                     document.body.appendChild(script);
+                 }}
+                 </script>"
+            );
+            page.load_html_str(&html, Some(format!("{origin}/")));
+            fetching.recv_timeout(Duration::from_secs(3)).unwrap();
+            if !ordered {
+                wait_for(&mut page, |page| texts(page) == ["waiting,fast"]);
+            }
+            let before_release = texts(&page);
+            let _ = release.send(());
+            server.join().unwrap();
+            let expected = if ordered {
+                ["waiting,slow,fast"]
+            } else {
+                ["waiting,fast,slow"]
+            };
+            wait_for(&mut page, |page| texts(page) == expected);
+            assert_eq!(
+                before_release,
+                [if ordered { "waiting" } else { "waiting,fast" }]
+            );
+            assert_eq!(texts(&page), expected);
+        }
+    }
+
+    #[test]
+    fn a_ready_stylesheet_and_the_preceding_script_share_one_layout() {
+        let mut page = Page::new(400.0, 300.0);
+        page.set_web_scripts(true);
+        page.set_async_scripts(true);
+        page.load_html_str(
+            "<body><link rel=stylesheet href='/late.css'><p id=out>waiting</p></body>",
+            Some("https://example.test/".to_string()),
+        );
+        page.finish_web_startup();
+
+        let html = page.doc.children(page.doc.root()).next().unwrap();
+        let body = page.doc.children(html).last().unwrap();
+        let link = page.doc.children(body).next().unwrap();
+        assert_eq!(page.stylesheet_href(link), Some("/late.css"));
+        assert!(page.web_turn_in_background(Turn::Probe(
+            "document.getElementById('out').textContent = 'changed';".to_string(),
+        )));
+
+        let (send, receive) = mpsc::channel();
+        send.send(Some("#out { color: red }".to_string())).unwrap();
+        page.web_script_loads.fetching.push_back((
+            InsertedResource {
+                node: link,
+                src: "https://example.test/late.css".into(),
+                stylesheet_href: Some("/late.css".into()),
+                ordered: false,
+                round: 0,
+            },
+            receive,
+        ));
+        let before = page.layout_generation;
+        wait_for(&mut page, |page| page.web_script_loads.fetching.is_empty());
+        assert_eq!(texts(&page), ["changed"]);
+        assert_eq!(page.layout_generation, before + 1);
+        assert!(page.linked_styles.contains_key("/late.css"));
     }
 
     #[test]
