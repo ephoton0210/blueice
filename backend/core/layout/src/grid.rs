@@ -67,7 +67,15 @@ fn size_of(tokens: &[Token], base: f64, font: &blueice_css::LengthContext) -> Op
                 Length::from_unit(*n, unit).map(|l| Sz::Px(l.to_px(font)))
             }
         }
-        _ => None,
+        _ => {
+            let context = blueice_css::LengthContext {
+                percent_base: base,
+                ..*font
+            };
+            blueice_css::parse_value(tokens)?
+                .to_px(&context)
+                .map(|px| Sz::Px(px.max(0.0)))
+        }
     }
 }
 
@@ -190,7 +198,16 @@ fn parse_tracks(tokens: &[Token], base: f64, font: &blueice_css::LengthContext) 
                             }));
                         }
                     }
-                    _ => out.push(ListEntry::Track(Track::AUTO)),
+                    _ => {
+                        let track = match size_of(&tokens[i..next], base, font) {
+                            Some(size @ Sz::Px(_)) => Track {
+                                min: size,
+                                max: size,
+                            },
+                            _ => Track::AUTO,
+                        };
+                        out.push(ListEntry::Track(track));
+                    }
                 }
                 i = next;
             }
@@ -854,53 +871,49 @@ pub(crate) fn layout_grid(ctx: &Ctx<'_>, container: NodeId, input: &FlexInput) -
     let col_gap = gap_of("column-gap", content_width);
     let row_gap = gap_of("row-gap", input.definite_height.unwrap_or(f64::NAN));
 
-    let tokens_of = |property: &str| -> Vec<Token> {
+    let tokens_of = |property: &str, base: f64| -> Vec<Token> {
         match cstyle.raw(property) {
             Some(Value::Unparsed(t)) => t.clone(),
             Some(Value::Keyword(k)) if k != "none" => vec![Token::Ident(k.clone())],
-            Some(Value::Length(l)) => vec![Token::Dimension(
-                match l {
-                    Length::Px(n) => *n,
-                    other => other.to_px(&font),
-                },
-                "px".to_string(),
-            )],
+            Some(value) => {
+                let context = blueice_css::LengthContext {
+                    percent_base: base,
+                    ..font
+                };
+                value.to_px(&context).map_or_else(Vec::new, |px| {
+                    vec![Token::Dimension(px.max(0.0), "px".to_string())]
+                })
+            }
             _ => Vec::new(),
         }
     };
+    let row_base = input.definite_height.unwrap_or(f64::NAN);
     let col_avail = (!measuring).then_some(content_width);
     let (explicit_cols, collapse_cols) = explicit_tracks(
-        parse_tracks(&tokens_of("grid-template-columns"), content_width, &font),
+        parse_tracks(
+            &tokens_of("grid-template-columns", content_width),
+            content_width,
+            &font,
+        ),
         col_avail,
         col_gap,
     );
     let (explicit_rows, _) = explicit_tracks(
-        parse_tracks(
-            &tokens_of("grid-template-rows"),
-            input.definite_height.unwrap_or(f64::NAN),
-            &font,
-        ),
+        parse_tracks(&tokens_of("grid-template-rows", row_base), row_base, &font),
         input.definite_height,
         row_gap,
     );
-    let auto_col = parse_tracks(&tokens_of("grid-auto-columns"), content_width, &font)
-        .into_iter()
-        .find_map(|e| match e {
-            ListEntry::Track(t) => Some(t),
-            _ => None,
-        })
-        .unwrap_or(Track::AUTO);
-    let auto_row = parse_tracks(
-        &tokens_of("grid-auto-rows"),
-        input.definite_height.unwrap_or(f64::NAN),
-        &font,
-    )
-    .into_iter()
-    .find_map(|e| match e {
-        ListEntry::Track(t) => Some(t),
-        _ => None,
-    })
-    .unwrap_or(Track::AUTO);
+    let implicit_track = |property, base| {
+        parse_tracks(&tokens_of(property, base), base, &font)
+            .into_iter()
+            .find_map(|entry| match entry {
+                ListEntry::Track(track) => Some(track),
+                _ => None,
+            })
+            .unwrap_or(Track::AUTO)
+    };
+    let auto_col = implicit_track("grid-auto-columns", content_width);
+    let auto_row = implicit_track("grid-auto-rows", row_base);
     let areas = parse_areas(cstyle.raw("grid-template-areas"));
     let area_rows = areas.iter().map(|(_, b)| b.2).max().unwrap_or(0);
     let area_cols = areas.iter().map(|(_, b)| b.3).max().unwrap_or(0);

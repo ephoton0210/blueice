@@ -181,6 +181,16 @@ impl FontCatalog {
         self.generation
     }
 
+    /// Initial stylesheet faces precede any faces already added by scripts.
+    pub(crate) fn install_linked(&mut self, mut linked: Self) {
+        for (family, faces) in std::mem::take(&mut self.families) {
+            linked.families.entry(family).or_default().extend(faces);
+        }
+        linked.script_faces += self.script_faces;
+        linked.generation += self.generation;
+        *self = linked;
+    }
+
     /// Every face, as the scripts' process is told of them.
     pub(crate) fn script_view(&self) -> Vec<ScriptFont> {
         let mut out = Vec::new();

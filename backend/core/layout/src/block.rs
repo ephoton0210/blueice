@@ -1309,6 +1309,7 @@ fn layout_block_level_uncached(
             )
         };
         let mut placed_abs = Vec::new();
+        let before = blueice_css::pseudo_node_id(node, blueice_css::PseudoElement::Before);
         for pending in std::mem::take(&mut pending_abs) {
             let fixed = ctx.style(pending.node).position() == Position::Fixed;
             if fixed && !c.root {
@@ -1320,7 +1321,12 @@ fn layout_block_level_uncached(
                     (container_x, container_y, container_w, container_h)
                 };
                 let (placed, inside_fixed) = layout_abs(ctx, &pending, (vx, vy, vw, vh));
-                placed_abs.push(placed);
+                if pending.node == before {
+                    // The generated first child keeps its order among siblings at the same z-index.
+                    fragment.children.insert(0, placed);
+                } else {
+                    placed_abs.push(placed);
+                }
                 // Fixed boxes inside this absolutely positioned one belong to the viewport.
                 // Below the root they keep climbing; at the root they are placed against it.
                 for inner in inside_fixed {

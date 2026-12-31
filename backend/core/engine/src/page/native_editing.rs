@@ -7,8 +7,8 @@
 
 use super::*;
 use blueice_ipc::input::{
-    TextControlState, TextInputAction, TextInputContext, TextInputState, TextMovement, TextRange,
-    MAX_EDIT_TEXT_UTF16, TEXT_INPUT_VERSION,
+    PageKey, TextControlState, TextInputAction, TextInputContext, TextInputState, TextMovement,
+    TextRange, MAX_EDIT_TEXT_UTF16, TEXT_INPUT_VERSION,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -283,6 +283,13 @@ impl Page {
         action: TextInputAction,
     ) -> Result<bool, String> {
         self.validate_native_input_context(context, source)?;
+        if !matches!(
+            action,
+            TextInputAction::Key { key: PageKey::Tab, .. }
+                | TextInputAction::DocumentPointer { .. }
+        ) {
+            self.finish_web_startup();
+        }
         if let Some(result) = self.document_input_action(&action) {
             return result;
         }

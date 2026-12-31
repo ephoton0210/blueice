@@ -35,6 +35,20 @@ fn collect_text(doc: &Document, id: NodeId, out: &mut String) {
     }
 }
 
+#[test]
+fn an_inner_list_item_does_not_close_an_item_across_a_section() {
+    let doc = parse(
+        "<ul><li>Category<section hidden><div><li>Hidden accessory</li></div></section>+         </li><li>Next category</li></ul><main>Store content</main>",
+    );
+    let list = find_by_tag(&doc, doc.root(), "ul").unwrap();
+    let outer: Vec<_> = doc.children(list).collect();
+    assert_eq!(outer.len(), 2);
+    assert_eq!(text_content(&doc, outer[1]), "Next category");
+    let section = find_by_tag(&doc, outer[0], "section").unwrap();
+    let item = find_by_tag(&doc, section, "li").unwrap();
+    assert_eq!(text_content(&doc, item), "Hidden accessory");
+}
+
 /// A single, realistic small page exercising most of the MVP HTML scope
 /// (`phase-2-mvp-scope/PLAN.md`) at once: document structure, a form,
 /// a list, a table, inline formatting, and a `<script>` that must not

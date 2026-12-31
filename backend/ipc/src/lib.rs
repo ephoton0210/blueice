@@ -450,7 +450,7 @@ pub enum ServerMessage {
         file_input: Option<file_input::FileInputState>,
     },
     PrintState(printing::PrintReply),
-    /// A form request has started; carries no POST body or field metadata.
+    /// A native link or form request has started; carries only its URL and method.
     NavigationStarted {
         url: String,
         method: String,

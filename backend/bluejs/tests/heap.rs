@@ -12,6 +12,47 @@ use blueice_bluejs::{
 };
 
 #[test]
+fn persistent_script_realms_collect_under_allocation_pressure() {
+    let mut vm = Vm::new(VmConfig::default()).unwrap();
+    vm.use_pressure_based_root_collection();
+    let setup = compile(&parse("globalThis.saved = { value: 42 };").unwrap()).unwrap();
+    vm.execute_script(&setup).unwrap();
+    let read = compile(&parse("saved.value").unwrap()).unwrap();
+    let before = vm.heap().stats().major_collections;
+    assert_eq!(vm.execute_script(&read).unwrap(), Value::Number(42.0));
+    assert_eq!(vm.heap().stats().major_collections, before);
+
+    let allocate = compile(&parse("for (let i = 0; i < 4096; i++) ({i});").unwrap()).unwrap();
+    vm.execute_script(&allocate).unwrap();
+    assert!(vm.heap().stats().major_collections > before);
+    assert_eq!(vm.execute_script(&read).unwrap(), Value::Number(42.0));
+}
+
+#[test]
+fn allocating_collection_writes_retain_the_receiver_keys_and_values() {
+    let mut vm = Vm::new(VmConfig::default()).unwrap();
+    vm.use_pressure_based_root_collection();
+    let source = r#"
+        function Entry(index) { this.index = index; }
+        const map = new Map();
+        const set = new Set();
+        for (let i = 0; i < 1024; i++) {
+            const key = new Entry(i);
+            set.add(key);
+            map.set(key, new Entry(i + 1));
+        }
+        let correct = map.size === 1024 && set.size === 1024;
+        for (const key of set) {
+            correct = correct && map.get(key).index === key.index + 1;
+        }
+        correct
+    "#;
+    let code = compile(&parse(source).unwrap()).unwrap();
+    assert_eq!(vm.execute_script(&code).unwrap(), Value::Bool(true));
+    assert!(vm.heap().stats().major_collections > 0);
+}
+
+#[test]
 fn heap_error_messages_remain_specific_at_the_public_boundary() {
     for (error, message) in [
         (

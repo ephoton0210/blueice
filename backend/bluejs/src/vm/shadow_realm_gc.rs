@@ -83,14 +83,27 @@ impl Vm {
         })
     }
 
+    pub(super) fn collect_at_root_boundary(&mut self) -> Result<(), RuntimeError> {
+        if self.eager_root_collection
+            || self.host_scheduling.is_some()
+            || self.has_cross_realm_edges()
+        {
+            self.collect_realm_garbage()?;
+        }
+        Ok(())
+    }
+
+    fn has_cross_realm_edges(&self) -> bool {
+        !self.shadow_realms.is_empty()
+            || !self.shadow_wrapped_functions.is_empty()
+            || !self.test262_realms.is_empty()
+    }
+
     /// Trace realm ownership independently of foreign persistent pins. A live
     /// facade supplies an edge to its target; an inactive realm's globals do
     /// not bootstrap it into liveness. This collects cycles across heaps.
     pub(super) fn collect_realm_garbage(&mut self) -> Result<(), RuntimeError> {
-        if self.shadow_realms.is_empty()
-            && self.shadow_wrapped_functions.is_empty()
-            && self.test262_realms.is_empty()
-        {
+        if !self.has_cross_realm_edges() {
             return self.collect_local_realm();
         }
         let Some(mut plan) = self.prepare_realm_collection()? else {

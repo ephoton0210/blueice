@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Images of a page whose HTML has cleared both gatekeeper stages: the
-//! `<img>` elements' pictures and the `url()`s of CSS backgrounds, fetched on
+//! `<img>` pictures, video posters and `url()`s of CSS backgrounds, fetched on
 //! the navigation's background thread behind the same per-hop URL review as
 //! stylesheets, then decoded (`blueice-image`). An image is optional content:
 //! anything that fails -- review, network, status, size, format -- leaves that
@@ -282,12 +282,13 @@ pub(crate) fn image_references(
             found.push((raw.to_string(), resolved));
         }
     };
-    fn walk(
-        doc: &blueice_dom::Document,
+    fn walk<'a>(
+        doc: &'a blueice_dom::Document,
         node: NodeId,
         base: &Url,
         add: &mut AddReference<'_>,
         found: &mut Vec<(String, String)>,
+        inline_sheets: &mut Vec<&'a str>,
     ) {
         if let NodeData::Element {
             tag_name,
@@ -320,6 +321,11 @@ pub(crate) fn image_references(
                     add(src, base, found);
                 }
             }
+            if tag_name == "video" {
+                if let Some(poster) = video_poster(attributes) {
+                    add(poster, base, found);
+                }
+            }
             if let Some(style) = attr("style") {
                 for url in css_urls(style) {
                     add(&url, base, found);
@@ -328,32 +334,44 @@ pub(crate) fn image_references(
             if tag_name == "style" {
                 for child in doc.children(node) {
                     if let NodeData::Text { data } = doc.data(child) {
-                        for url in css_urls(data) {
-                            add(&url, base, found);
-                        }
+                        inline_sheets.push(data);
                     }
                 }
             }
         }
         for child in doc.children(node) {
-            walk(doc, child, base, add, found);
+            walk(doc, child, base, add, found, inline_sheets);
         }
     }
-    walk(doc, doc.root(), document_base, &mut add, &mut found);
+    let mut inline_sheets = Vec::new();
+    walk(
+        doc,
+        doc.root(),
+        document_base,
+        &mut add,
+        &mut found,
+        &mut inline_sheets,
+    );
     // The pictures of rules the page can use come first, so a limit cuts the unused ones.
     let keys = DocumentKeys::of(doc);
-    for (href, css) in linked {
-        let sheet_base = document_base
-            .join(href)
-            .unwrap_or_else(|_| document_base.clone());
+    let sheets = inline_sheets
+        .into_iter()
+        .map(|css| (document_base.clone(), css))
+        .chain(linked.iter().map(|(href, css)| {
+            (
+                document_base
+                    .join(href)
+                    .unwrap_or_else(|_| document_base.clone()),
+                css.as_str(),
+            )
+        }))
+        .collect::<Vec<_>>();
+    for (sheet_base, css) in &sheets {
         for url in used_css_urls(css, &keys) {
-            add(&url, &sheet_base, &mut found);
+            add(&url, sheet_base, &mut found);
         }
     }
-    for (href, css) in linked {
-        let sheet_base = document_base
-            .join(href)
-            .unwrap_or_else(|_| document_base.clone());
+    for (sheet_base, css) in sheets {
         for url in css_urls(css) {
             add(&url, &sheet_base, &mut found);
         }
@@ -371,32 +389,45 @@ pub(crate) fn fetch_linked_images(
     review: &(dyn Fn(&str) -> bool + Sync),
     limits: ImageLimits,
 ) -> LinkedImages {
+    let mut images = LinkedImages::new();
+    visit_linked_images(html, linked, document_url, review, limits, |key, image| {
+        images.insert(key, image);
+    });
+    images
+}
+
+/// Fetch concurrently, admitting decoded images in the same document order
+/// used for the total memory limit. A ready prefix can paint immediately.
+pub(crate) fn visit_linked_images(
+    html: &str,
+    linked: &LinkedStyles,
+    document_url: &str,
+    review: &(dyn Fn(&str) -> bool + Sync),
+    limits: ImageLimits,
+    mut ready: impl FnMut(String, Arc<LoadedImage>),
+) {
     let doc = blueice_html::parse(html);
     let Some(base) = crate::linked_styles::base_url(&doc, document_url) else {
-        return LinkedImages::new();
+        return;
     };
     let wanted = image_references(&doc, linked, &base, limits.images);
-    let decoded: Vec<Option<LoadedImage>> = std::thread::scope(|scope| {
+    std::thread::scope(|scope| {
         let workers: Vec<_> = wanted
             .iter()
-            .map(|(_, url)| scope.spawn(move || fetch_one(url, review, limits)))
+            .map(|(raw, url)| (raw, scope.spawn(move || fetch_one(url, review, limits))))
             .collect();
-        workers
-            .into_iter()
-            .map(|worker| worker.join().ok().flatten())
-            .collect()
-    });
-    let mut total = 0usize;
-    let mut images = LinkedImages::new();
-    for ((raw, _), image) in wanted.into_iter().zip(decoded) {
-        let Some(image) = image else { continue };
-        total += image.image.rgba.len();
-        if total > limits.bytes_total * 2 {
-            break;
+        let mut total = 0usize;
+        for (raw, worker) in workers {
+            let Some(image) = worker.join().ok().flatten() else {
+                continue;
+            };
+            total += image.image.rgba.len();
+            if total > limits.bytes_total * 2 {
+                break;
+            }
+            ready(raw.clone(), Arc::new(image));
         }
-        images.insert(raw, Arc::new(image));
-    }
-    images
+    });
 }
 
 fn fetch_one(
@@ -445,6 +476,14 @@ pub(crate) fn img_source(attributes: &[(String, String)]) -> Option<String> {
                 .and_then(|c| c.split_whitespace().next())
         })
         .map(str::to_string)
+}
+
+pub(crate) fn video_poster(attributes: &[(String, String)]) -> Option<&str> {
+    attributes
+        .iter()
+        .find(|(name, _)| name == "poster")
+        .map(|(_, source)| source.trim())
+        .filter(|source| !source.is_empty())
 }
 
 /// What picks among an image's `srcset` candidates: the viewport (for `sizes`) and the number of
@@ -884,6 +923,20 @@ mod tests {
         assert_eq!(
             image_references(&doc, &LinkedStyles::new(), &base, 2).len(),
             2
+        );
+    }
+
+    #[test]
+    fn element_images_and_posters_take_precedence_over_stylesheet_fallbacks() {
+        let doc = blueice_html::parse(
+            "<style>.unused{background:url(a.png),url(b.png)}</style>\
+             <img src='photo.png'><video poster='poster.png'></video>",
+        );
+        let base = Url::parse("http://h/").unwrap();
+        let refs = image_references(&doc, &LinkedStyles::new(), &base, 2);
+        assert_eq!(
+            refs.into_iter().map(|(url, _)| url).collect::<Vec<_>>(),
+            ["photo.png", "poster.png"]
         );
     }
 

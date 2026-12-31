@@ -220,7 +220,8 @@ impl Vm {
             receiver = Value::Undefined;
         } else if construct {
             let prototype = self.constructor_prototype(self.object_prototype)?;
-            receiver = Value::Object(self.with_roots(|heap| heap.alloc_object(Some(prototype)))?);
+            receiver =
+                Value::Object(self.with_roots_lazy(|heap| heap.alloc_object(Some(prototype)))?);
         } else if !code.arrow && !code.strict {
             if matches!(receiver, Value::Null | Value::Undefined) {
                 receiver = self.global("globalThis")?;

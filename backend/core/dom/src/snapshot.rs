@@ -342,22 +342,7 @@ impl Document {
     /// that was replaced by a copy that has since moved on, so the consumer of the
     /// journal sees what changed since it last looked across the replacement.
     pub fn absorb_changes(&mut self, changes: super::Changes) {
-        if self.journal.overflow {
-            return;
-        }
-        if changes.overflow {
-            self.journal = super::Changes {
-                overflow: true,
-                ..Default::default()
-            };
-            return;
-        }
-        for (id, before) in changes.touched {
-            self.journal.touched.entry(id).or_insert(before);
-        }
-        self.journal.attached.extend(changes.attached);
-        self.journal.detached.extend(changes.detached);
-        self.check_journal_limit();
+        self.journal.absorb(changes);
     }
 }
 

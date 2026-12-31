@@ -12,6 +12,8 @@ use super::*;
 /// right variant once the outcome is known.
 pub(super) enum PendingKind {
     Navigate,
+    /// A native link click can show progress and paint before optional assets arrive.
+    NativeLink,
     OpenTab,
     Reload,
     /// A URL-only Back/Forward traversal. The cursor advances only after its
@@ -359,6 +361,8 @@ pub(super) fn begin_gated_request<S: Write>(
 
     if navigation.form.is_some() {
         tabs.get_mut(tab_id).expect("live tab").submission_pending = true;
+    }
+    if navigation.form.is_some() || matches!(kind, PendingKind::NativeLink) {
         blueice_ipc::write_server_message_with_ids(
             stream,
             reply_tab,
@@ -373,12 +377,15 @@ pub(super) fn begin_gated_request<S: Write>(
     let tx = completion_tx.clone();
     let socket = gatekeeper_socket.to_path_buf();
     let translation = tabs.translation_config();
+    let progressive = matches!(kind, PendingKind::Navigate | PendingKind::NativeLink)
+        && crate::async_scripts_enabled();
     thread::spawn(move || {
         let outcome = gatekeeper_client::check_and_fetch_request(
             tab_id,
             navigation,
             &socket,
             navigation_rules,
+            progressive,
         );
         let translations = translate_cleared(&outcome, translation.as_ref());
         let _ = tx.send(Completion {
@@ -418,9 +425,10 @@ pub(super) fn reply_success<S: Write>(
     // highlights after the frontend has dismissed the previous find panel.
     page.clear_find();
     match kind {
-        PendingKind::Navigate | PendingKind::History(_) | PendingKind::Reload => {
-            reply_navigated(page, stream, reply_tab, request_id)?
-        }
+        PendingKind::Navigate
+        | PendingKind::NativeLink
+        | PendingKind::History(_)
+        | PendingKind::Reload => reply_navigated(page, stream, reply_tab, request_id)?,
         PendingKind::OpenTab => blueice_ipc::write_server_message_with_ids(
             stream,
             reply_tab,
@@ -569,7 +577,7 @@ pub(super) fn apply_completion<S: Write>(
                     );
                     true
                 }
-                PendingKind::Navigate | PendingKind::OpenTab => {
+                PendingKind::Navigate | PendingKind::NativeLink | PendingKind::OpenTab => {
                     tabs.apply_fetched_navigation(
                         tab_id,
                         clearance,
@@ -611,7 +619,7 @@ pub(super) fn apply_completion<S: Write>(
             // own frame when scripts change the page.
             tabs.get_mut(tab_id)
                 .expect("committed tab")
-                .start_web_scripts();
+                .start_reviewed_web_scripts();
             Ok(true)
         }
         NavOutcome::GatekeeperBlocked {

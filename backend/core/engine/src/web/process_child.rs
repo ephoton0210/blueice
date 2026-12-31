@@ -218,7 +218,7 @@ fn serve(stream: UnixStream) -> io::Result<()> {
             ToChild::Doc(bytes) => {
                 // The page changed the document itself (typing, say): this is it now.
                 if let Some(doc) = Document::decode(&bytes) {
-                    host.with_state(|s| s.doc = doc);
+                    host.with_state(|s| s.replace_document(doc));
                 }
             }
             ToChild::Fonts(fonts) => {
@@ -230,8 +230,10 @@ fn serve(stream: UnixStream) -> io::Result<()> {
             ToChild::FetchDoc => {
                 // The journal travels with the document and starts over, so the page
                 // sees each change once.
-                let (doc, changes) =
-                    host.with_state(|s| (s.doc.encode(), s.doc.take_changes().encode()));
+                let (doc, changes) = host.with_state(|s| {
+                    s.restore_document_changes();
+                    (s.doc.encode(), s.doc.take_changes().encode())
+                });
                 write_frame(&mut output, &FromChild::Doc { doc, changes }.encode())?;
             }
             ToChild::Init { .. } | ToChild::Answer(_) => {

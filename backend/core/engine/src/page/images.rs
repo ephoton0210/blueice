@@ -3,13 +3,15 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Matching a page's decoded pictures to the nodes that show them, after each
-//! cascade: `<img>` by its `src`, an inline `<svg>` by rendering its markup,
-//! and CSS `background-image: url()` by the address as written. Replaced
-//! elements also learn their natural size here, which layout reads through the
-//! `-blueice-intrinsic-size` property.
+//! cascade: `<img>` by its `src`, `<video>` by its poster, inline `<svg>`
+//! by rendering its markup, and CSS `background-image: url()` by the written
+//! address. Replaced elements also learn their natural size here, which layout
+//! reads through the `-blueice-intrinsic-size` property.
 
 use super::Page;
-use crate::images::{img_source, render_svg_source, svg_markup, svg_natural_size, LoadedImage};
+use crate::images::{
+    img_source, render_svg_source, svg_markup, svg_natural_size, video_poster, LoadedImage,
+};
 use blueice_css::Value;
 use blueice_dom::{NodeData, NodeId};
 use std::collections::hash_map::DefaultHasher;
@@ -113,6 +115,13 @@ impl Page {
                         images.content.insert(node, loaded.image.clone());
                         // A picture's natural size is its pixels over its density.
                         sizes.push((node, (loaded.natural.0 / density, loaded.natural.1 / density)));
+                    }
+                } else if tag_name == "video" {
+                    if let Some(loaded) =
+                        video_poster(attributes).and_then(|src| self.linked_images.get(src))
+                    {
+                        images.content.insert(node, loaded.image.clone());
+                        sizes.push((node, loaded.natural));
                     }
                 } else if tag_name == "canvas" {
                     let dim = |name: &str, default: f64| {

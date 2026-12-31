@@ -37,6 +37,7 @@ impl Vm {
         Ok(Self {
             config,
             heap,
+            eager_root_collection: true,
             object_prototype,
             array_prototype,
             has_own_property_installed: false,
@@ -248,6 +249,14 @@ impl Vm {
 
     pub fn heap(&self) -> &Heap {
         &self.heap
+    }
+
+    /// Lets a long-lived, standalone realm reclaim its local heap when an
+    /// allocation reaches the existing collection thresholds. Result roots
+    /// and job checkpoints still end at their usual boundaries. Realms with
+    /// shared scheduling or cross-realm references also collect at root turns.
+    pub fn use_pressure_based_root_collection(&mut self) {
+        self.eager_root_collection = false;
     }
 
     /// Executes only bytecode produced by [`crate::compile`] with fresh

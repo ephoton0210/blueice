@@ -157,6 +157,29 @@ impl Changes {
     fn len(&self) -> usize {
         self.touched.len() + self.attached.len() + self.detached.len()
     }
+
+    /// Appends a later change period, retaining the earliest contents of each node.
+    pub fn absorb(&mut self, changes: Self) {
+        if self.overflow {
+            return;
+        }
+        if changes.overflow {
+            *self = Self { overflow: true, ..Self::default() };
+            return;
+        }
+        for (id, before) in changes.touched {
+            self.touched.entry(id).or_insert(before);
+        }
+        self.attached.extend(changes.attached);
+        self.detached.extend(changes.detached);
+        self.check_limit();
+    }
+
+    fn check_limit(&mut self) {
+        if self.len() > JOURNAL_LIMIT {
+            *self = Self { overflow: true, ..Self::default() };
+        }
+    }
 }
 
 impl Document {
@@ -176,7 +199,7 @@ impl Document {
             return;
         }
         self.journal.attached.push((parent, child));
-        self.check_journal_limit();
+        self.journal.check_limit();
     }
 
     fn note_detached(&mut self, detached: Detached) {
@@ -184,16 +207,7 @@ impl Document {
             return;
         }
         self.journal.detached.push(detached);
-        self.check_journal_limit();
-    }
-
-    fn check_journal_limit(&mut self) {
-        if self.journal.len() > JOURNAL_LIMIT {
-            self.journal = Changes {
-                overflow: true,
-                ..Changes::default()
-            };
-        }
+        self.journal.check_limit();
     }
 }
 
@@ -459,7 +473,7 @@ impl Document {
             };
             if let Some(before) = before {
                 self.journal.touched.insert(id, before);
-                self.check_journal_limit();
+                self.journal.check_limit();
             }
         }
         &mut self

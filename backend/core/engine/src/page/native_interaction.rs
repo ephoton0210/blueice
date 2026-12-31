@@ -588,8 +588,26 @@ impl Page {
         Ok(None)
     }
 
+    pub(crate) fn preview_pointer_focus_while_script_runs(&mut self, target: Option<NodeId>) -> bool {
+        if !self.web.as_ref().is_some_and(crate::web::worker::ScriptWorker::busy) {
+            return false;
+        }
+        self.pointer_focus_preview = self
+            .native_pointer_focus(target)
+            .filter(|id| Some(*id) != self.focused);
+        self.pointer_focus_preview.is_some()
+    }
+
+    pub(crate) fn clear_pointer_focus_preview(&mut self) {
+        self.pointer_focus_preview = None;
+    }
+
     pub(super) fn paint_native_focus(&self, frame: &mut Frame) {
-        let Some(id) = self.focused.filter(|id| self.native_focusable(*id)) else {
+        let Some(id) = self
+            .pointer_focus_preview
+            .or(self.focused)
+            .filter(|id| self.native_focusable(*id))
+        else {
             return;
         };
         if let Some(bounds) = find_fragment_bounds(&self.fragment, id, 0.0, 0.0) {

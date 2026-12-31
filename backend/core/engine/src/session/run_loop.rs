@@ -744,6 +744,15 @@ pub(super) fn run_session_with_script_runtime<S: Read + Write + ReadTimeout>(
                         // runs before any default action and may prevent it.
                         let mut prevented = None;
                         if let Some((event_node, clicked_generation)) = event_target {
+                            let page = tabs.get_mut(target).expect("hit-tested tab is live");
+                            if page.preview_pointer_focus_while_script_runs(node) {
+                                // Draw the pressed target while the click still waits for the
+                                // script worker. Activation and its default action stay ordered.
+                                let preview =
+                                    send_frame(page, stream, frame_dir, generation, reply_tab, None);
+                                page.clear_pointer_focus_preview();
+                                preview?;
+                            }
                             match dispatch_click_before_default(
                                 &mut page_script_runtime.javascript_executor,
                                 tabs,
@@ -828,6 +837,11 @@ pub(super) fn run_session_with_script_runtime<S: Read + Write + ReadTimeout>(
                             } else {
                                 None
                             };
+                            let kind = if native_activation && href.is_some() {
+                                PendingKind::NativeLink
+                            } else {
+                                PendingKind::Navigate
+                            };
                             if let Some(href) =
                                 href.map(BrowserNavigation::from).or(native_navigation)
                             {
@@ -851,7 +865,7 @@ pub(super) fn run_session_with_script_runtime<S: Read + Write + ReadTimeout>(
                                     request_id,
                                     target,
                                     href,
-                                    PendingKind::Navigate,
+                                    kind,
                                     &mut pending_nav_seq,
                                     &mut downloads_refresher,
                                     &completion_tx,

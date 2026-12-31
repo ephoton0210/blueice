@@ -767,52 +767,36 @@ fn decoration_lines(style: &ComputedStyle) -> (bool, bool, bool) {
     lines
 }
 
-/// A parent's children in CSS paint order, approximated per parent: negative
-/// `z-index` boxes, in-flow content, positioned boxes (`auto`/0), then
-/// positive `z-index` boxes -- each group in tree order, z-indexed ones by z.
-fn paint_order(children: &[Fragment]) -> Vec<&Fragment> {
-    let mut negative: Vec<&Fragment> = Vec::new();
-    let mut flow: Vec<&Fragment> = Vec::new();
-    let mut zero: Vec<&Fragment> = Vec::new();
-    let mut positive: Vec<&Fragment> = Vec::new();
-    for child in children {
-        match (child.positioned, child.z_index.unwrap_or(0)) {
-            (false, _) => flow.push(child),
-            (true, z) if z < 0 => negative.push(child),
-            (true, 0) => zero.push(child),
-            (true, _) => positive.push(child),
-        }
-    }
-    negative.sort_by_key(|f| f.z_index);
-    positive.sort_by_key(|f| f.z_index);
-    negative
-        .into_iter()
-        .chain(flow)
-        .chain(zero)
-        .chain(positive)
-        .collect()
+/// Positioned boxes at z-index zero or above retain their tree order through
+/// in-flow wrappers that do not isolate or clip their descendants.
+struct DeferredFragment<'a> {
+    fragment: &'a Fragment,
+    x: f64,
+    y: f64,
+    inherited: Inherited,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_fragment(
-    fragment: &Fragment,
+fn paint_fragment<'a>(
+    fragment: &'a Fragment,
     offset_x: f64,
     offset_y: f64,
     styles: &StyleMap,
     images: &ImageMap,
     inherited: Inherited,
     band: Option<(f64, f64)>,
+    deferred: Option<&mut Vec<DeferredFragment<'a>>>,
     out: &mut Vec<PaintCommand>,
 ) {
     // `filter: blur()` applies to the box's own group, and a transform to the filtered result.
-    let blur = fragment
+    let style = fragment
         .style_node
         .or(fragment.node)
-        .and_then(|n| styles.get(&n))
-        .and_then(|style| match style.other.get("filter") {
-            Some(Value::Unparsed(tokens)) => blur_radius(tokens),
-            _ => None,
-        });
+        .and_then(|n| styles.get(&n));
+    let blur = style.and_then(|style| match style.other.get("filter") {
+        Some(Value::Unparsed(tokens)) => blur_radius(tokens),
+        _ => None,
+    });
     let transform = fragment.matrix.map(|local| {
         // The box's own matrix is about its top-left; paint in document space around that point.
         let (x, y) = (offset_x + fragment.x, offset_y + fragment.y);
@@ -826,10 +810,7 @@ fn paint_fragment(
     if let Some(radius) = blur {
         out.push(PaintCommand::PushBlur { radius });
     }
-    let mask = fragment
-        .style_node
-        .or(fragment.node)
-        .and_then(|n| styles.get(&n))
+    let mask = style
         .and_then(gradient_mask)
         .map(|(layers, intersect)| PaintCommand::PushMask {
             rect: Rect {
@@ -845,7 +826,24 @@ fn paint_fragment(
     if let Some(command) = mask {
         out.push(command);
     }
-    paint_fragment_untransformed(fragment, offset_x, offset_y, styles, images, inherited, band, out);
+    let isolates = fragment.positioned
+        || fragment.clips
+        || transform.is_some()
+        || blur.is_some()
+        || masked
+        || matches!(fragment.kind, FragmentKind::NativeControl { .. })
+        || style.is_some_and(|style| {
+            style.opacity() < 1.0
+                || style.other.contains_key("mask-image")
+                || style.other.contains_key("clip-path")
+                || style.other.contains_key("contain")
+                || style.other.contains_key("isolation")
+                || style.other.contains_key("mix-blend-mode")
+        });
+    let deferred = if isolates { None } else { deferred };
+    paint_fragment_untransformed(
+        fragment, offset_x, offset_y, styles, images, inherited, band, deferred, out,
+    );
     if masked {
         out.push(PaintCommand::PopMask);
     }
@@ -910,14 +908,15 @@ fn blur_radius(tokens: &[blueice_css::Token]) -> Option<f64> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_fragment_untransformed(
-    fragment: &Fragment,
+fn paint_fragment_untransformed<'a>(
+    fragment: &'a Fragment,
     offset_x: f64,
     offset_y: f64,
     styles: &StyleMap,
     images: &ImageMap,
     inherited: Inherited,
     band: Option<(f64, f64)>,
+    deferred: Option<&mut Vec<DeferredFragment<'a>>>,
     out: &mut Vec<PaintCommand>,
 ) {
     let x = offset_x + fragment.x;
@@ -1240,13 +1239,51 @@ fn paint_fragment_untransformed(
         _ => None,
     };
     if form.is_none() {
-        for child in paint_order(&fragment.children) {
-            if let Some((top, bottom)) = band {
-                if !may_show_in_band(child, y, styles, top, bottom) {
-                    continue;
-                }
+        let is_visible = |child: &Fragment| {
+            band.is_none_or(|(top, bottom)| may_show_in_band(child, y, styles, top, bottom))
+        };
+        let is_negative = |child: &Fragment| child.positioned && child.z_index.unwrap_or(0) < 0;
+        let mut negative: Vec<_> = fragment
+            .children
+            .iter()
+            .filter(|child| is_negative(child))
+            .collect();
+        negative.sort_by_key(|child| child.z_index);
+        for child in negative.into_iter().filter(|child| is_visible(child)) {
+            paint_fragment(child, x, y, styles, images, below, band, None, out);
+        }
+
+        let mut local = Vec::new();
+        let positioned = deferred.unwrap_or(&mut local);
+        for child in fragment
+            .children
+            .iter()
+            .filter(|child| !is_negative(child) && is_visible(child))
+        {
+            if child.positioned {
+                positioned.push(DeferredFragment {
+                    fragment: child,
+                    x,
+                    y,
+                    inherited: below,
+                });
+            } else {
+                paint_fragment(child, x, y, styles, images, below, band, Some(positioned), out);
             }
-            paint_fragment(child, x, y, styles, images, below, band, out);
+        }
+        local.sort_by_key(|item| item.fragment.z_index.unwrap_or(0));
+        for item in local {
+            paint_fragment(
+                item.fragment,
+                item.x,
+                item.y,
+                styles,
+                images,
+                item.inherited,
+                band,
+                None,
+                out,
+            );
         }
     }
     if let (Some(form), Some(rect), Some(style)) = (form, native_clip, own_style) {
@@ -1585,6 +1622,7 @@ pub fn paint_band_with_images(
         images,
         Inherited::root(),
         band,
+        None,
         &mut commands,
     );
     Frame {

@@ -108,6 +108,7 @@ pub(crate) struct FreshStyles {
     /// has never laid out (an element it just made), and the revision they are for.
     rects: HashMap<NodeId, (f64, f64, f64, f64)>,
     rects_revision: Option<u64>,
+    layout_cache: blueice_layout::LayoutCache,
     /// Whether `styles` can be updated from the journal (it is a cascade of this turn's start).
     valid: bool,
     /// Time this turn has spent restyling: a loop that changes and asks, changes and asks, must
@@ -146,7 +147,7 @@ fn sheet_signature(doc: &Document) -> u64 {
                     }
                 }
                 1u8.hash(&mut hasher);
-            } else if tag_name == "link" {
+            } else if matches!(tag_name.as_str(), "link" | "base") {
                 for (name, value) in attributes {
                     if matches!(name.as_str(), "href" | "rel" | "media") {
                         value.hash(&mut hasher);
@@ -161,6 +162,19 @@ fn sheet_signature(doc: &Document) -> u64 {
     hasher.finish()
 }
 
+fn stylesheet_inputs_may_change(doc: &Document, changes: &blueice_dom::Changes) -> bool {
+    let is_source = |node| {
+        doc.contains(node) && matches!(doc.data(node), NodeData::Element { tag_name, .. }
+            if matches!(tag_name.as_str(), "style" | "link" | "base"))
+    };
+    changes.overflow || !changes.attached.is_empty() || !changes.detached.is_empty()
+        || changes.touched.iter().any(|(&node, before)| {
+            is_source(node) || (doc.contains(node) && doc.parent(node).is_some_and(is_source))
+                || matches!(before, blueice_dom::Before::Element { tag_name, .. }
+                    if matches!(tag_name.as_str(), "style" | "link" | "base"))
+        })
+}
+
 /// Time one turn may spend restyling for its scripts' questions.
 /// (A debug build is about ten times slower at the cascade, and is given as much more time.)
 const FRESH_STYLE_TIME_PER_TURN: std::time::Duration =
@@ -172,6 +186,8 @@ pub(crate) struct DomState {
     /// Set in a realm that asks the page for styles, boxes and pictures.
     pub remote: Option<Box<dyn RemoteQueries>>,
     pub doc: Document,
+    /// Changes already applied to script-side styles and layout, still owed to the page.
+    cascade_changes: blueice_dom::Changes,
     /// Something a script changed needs restyle and layout.
     pub dirty: bool,
     /// Nodes this document has gained from script (against `MAX_ADDED_NODES`).
@@ -215,6 +231,7 @@ impl DomState {
             fresh: None,
             remote: None,
             doc,
+            cascade_changes: Default::default(),
             dirty: false,
             added: 0,
             styles: HashMap::new(),
@@ -236,6 +253,19 @@ impl DomState {
             script_fonts: Default::default(),
             sheet_fonts: Vec::new(),
             images: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn replace_document(&mut self, doc: Document) {
+        self.doc = doc;
+        self.cascade_changes = Default::default();
+    }
+
+    pub(crate) fn restore_document_changes(&mut self) {
+        if !self.cascade_changes.is_empty() {
+            let pending = self.doc.take_changes();
+            self.doc.absorb_changes(std::mem::take(&mut self.cascade_changes));
+            self.doc.absorb_changes(pending);
         }
     }
 
@@ -1015,7 +1045,7 @@ impl DomState {
                 self.navigations.push(NavigationRequest::Go(delta));
                 Reply::Undefined
             }
-            "loadScript" => {
+            "loadDocumentResource" => {
                 let id = self.node(args.first())?;
                 self.script_requests.push((id, text(1)));
                 Reply::Undefined
@@ -1295,6 +1325,7 @@ impl DomState {
             author: Vec::new(),
             rects: HashMap::new(),
             rects_revision: None,
+            layout_cache: Default::default(),
             sheet_signature: 0,
             valid: false,
         });
@@ -1307,6 +1338,7 @@ impl DomState {
             fresh.base_revision = revision;
             fresh.revision = None;
             fresh.rects_revision = None;
+            fresh.layout_cache.clear();
             fresh.valid = false;
             fresh.spent = std::time::Duration::ZERO;
         }
@@ -1326,9 +1358,14 @@ impl DomState {
                 return None;
             }
             let started = std::time::Instant::now();
-            let signature = sheet_signature(&self.doc);
-            let changes = self.doc.pending_changes();
+            let changes = self.doc.take_changes();
+            let signature = if !fresh.valid || stylesheet_inputs_may_change(&self.doc, &changes) {
+                sheet_signature(&self.doc)
+            } else {
+                fresh.sheet_signature
+            };
             let sheets_moved = signature != fresh.sheet_signature;
+            let mut style_changed = Vec::new();
             let done = fresh.valid
                 && !sheets_moved
                 && blueice_css::cascade_incremental_report(
@@ -1337,10 +1374,12 @@ impl DomState {
                     width,
                     height,
                     &mut fresh.styles,
-                    changes,
-                    &mut Vec::new(),
+                    &changes,
+                    &mut style_changed,
                 );
-            if !done {
+            if done {
+                fresh.layout_cache.invalidate(&self.doc, &changes, &style_changed);
+            } else {
                 let environment = blueice_css::MediaEnvironment { width, height, ..Default::default() };
                 fresh.author =
                     crate::stylesheet::extract_inline_stylesheets_with_linked(&self.doc, &environment, &fresh.linked);
@@ -1352,7 +1391,9 @@ impl DomState {
                 );
                 fresh.sheet_signature = signature;
                 fresh.valid = true;
+                fresh.layout_cache.clear();
             }
+            self.cascade_changes.absorb(changes);
             fresh.revision = Some(revision);
             fresh.spent += started.elapsed();
         }
@@ -1368,11 +1409,12 @@ impl DomState {
         let started = std::time::Instant::now();
         let fresh = self.fresh.as_mut()?;
         if fresh.rects_revision != Some(revision) {
-            let fragment = blueice_layout::layout(
+            let fragment = blueice_layout::layout_with_cache(
                 &self.doc,
                 self.doc.root(),
                 &fresh.styles,
                 blueice_layout::Constraints { available_width: width, viewport_height: height },
+                &mut fresh.layout_cache,
             );
             fresh.rects.clear();
             collect_fragment_rects(&fragment, 0.0, 0.0, &mut fresh.rects);

@@ -6,6 +6,37 @@ import AppKit
 import Combine
 import SwiftUI
 
+private struct BrowserBuildInfo: Decodable {
+    let builtAt: String
+    let revision: String
+
+    static let current: BrowserBuildInfo? = {
+        guard let url = Bundle.main.url(forResource: "BlueIceBuild", withExtension: "plist"),
+              let data = try? Data(contentsOf: url) else { return nil }
+        return try? PropertyListDecoder().decode(Self.self, from: data)
+    }()
+
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+
+    static var windowTitle: String {
+        let name = version.map { "BlueIce \($0)" } ?? "BlueIce"
+        return current.map { "\(name) · \($0.builtAt)" } ?? name
+    }
+
+    @MainActor
+    static func showAboutPanel() {
+        var options: [NSApplication.AboutPanelOptionKey: Any] = [:]
+        options[.applicationVersion] = version
+        if let current {
+            options[.version] = current.builtAt
+            if !current.revision.isEmpty {
+                options[.credits] = NSAttributedString(string: BrowserStrings.format("Source revision %@", current.revision))
+            }
+        }
+        NSApp.orderFrontStandardAboutPanel(options: options)
+    }
+}
+
 @main
 struct BlueIceApp: App {
     @ObservedObject private var localization = BrowserLocalization.shared
@@ -37,6 +68,9 @@ struct BrowserApplicationSettings: View {
 struct BrowserActiveCommands: Commands {
     @ObservedObject var delegate: BrowserAppDelegate
     var body: some Commands {
+        CommandGroup(replacing: .appInfo) {
+            Button(BrowserStrings.text("About BlueIce")) { BrowserBuildInfo.showAboutPanel() }
+        }
         NativeEditingCommands(menu: delegate.editingMenu, model: delegate.model)
         BrowserTabGroupCommands(model: delegate.model)
         BrowserProfileCommands(model: delegate.model, workspace: delegate.workspace)
@@ -156,7 +190,8 @@ final class BrowserAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         workspace.scheduleSessionSave()
     }
     private func title(_ model: BrowserModel) -> String {
-        let profile = model.profileName == "Default" ? "BlueIce" : "BlueIce · \(model.profileName)"
+        let buildTitle = BrowserBuildInfo.windowTitle
+        let profile = model.profileName == "Default" ? buildTitle : "\(buildTitle) · \(model.profileName)"
         return model.windowID == 1 ? profile : "\(profile) · " + BrowserStrings.format("Window %llu", model.windowID)
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
