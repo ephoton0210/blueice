@@ -4,12 +4,24 @@
 
 //! Template products consume shared work; open substitutions remain patterns.
 use super::*;
+use crate::utf16::{StringLiteral, Utf16String};
 
-fn literal_text(value: &Type) -> Option<String> {
+#[path = "templates/numeric.rs"]
+mod numeric;
+#[cfg(test)]
+#[path = "templates/tests.rs"]
+mod tests;
+
+fn literal_text(value: &Type) -> Option<Utf16String> {
+    if let Some(value) = value.string_value() {
+        return Some(value);
+    }
     match value {
-        Type::Literal(value) => Some(value.trim_matches(['\'', '"']).to_string()),
-        Type::Null => Some("null".into()),
-        Type::Undefined => Some("undefined".into()),
+        Type::Literal(value) if !value.starts_with(['\'', '"']) => {
+            Some(Utf16String::from(value.as_str()))
+        }
+        Type::Null => Some(Utf16String::from("null")),
+        Type::Undefined => Some(Utf16String::from("undefined")),
         _ => None,
     }
 }
@@ -18,8 +30,15 @@ fn normalize(
     value: &Type,
     aliases: &BTreeMap<String, TypeDefinition>,
     budget: &mut TypeExpansionBudget,
+    preserve_barriers: bool,
 ) -> Type {
-    let value = expanded(value, aliases, &mut HashSet::new(), budget);
+    let value = expand(
+        value,
+        aliases,
+        &mut HashSet::new(),
+        budget,
+        preserve_barriers,
+    );
     if let Type::Intersection(parts) = &value {
         for part in parts {
             let part = expanded(part, aliases, &mut HashSet::new(), budget);
@@ -41,9 +60,10 @@ pub(super) fn resolve(
     _visited: &mut HashSet<String>,
     budget: &mut TypeExpansionBudget,
 ) -> Option<Type> {
-    let mut products = vec![value.head.clone()];
+    let mut products = vec![cooked(&value.head)?];
     for (part, tail) in &value.spans {
-        let part = normalize(part, aliases, budget);
+        let tail = cooked(tail)?;
+        let part = normalize(part, aliases, budget, false);
         let mut alternatives = match part {
             Type::Union(parts) => parts,
             Type::Never => return Some(Type::Never),
@@ -63,38 +83,59 @@ pub(super) fn resolve(
                     return None;
                 }
                 let part = literal_text(part)?;
-                next.push(format!("{prefix}{part}{tail}"));
+                next.push(Utf16String::from_units(
+                    prefix
+                        .units()
+                        .iter()
+                        .chain(part.units())
+                        .chain(tail.units())
+                        .copied()
+                        .collect(),
+                ));
             }
         }
         products = next;
     }
-    Some(union(
-        products
-            .into_iter()
-            .map(|value| Type::Literal(format!("{value:?}"))),
-    ))
+    Some(union(products.into_iter().map(|value| {
+        Type::StringLiteral(StringLiteral::generated(value))
+    })))
 }
 
 pub(super) fn matches(
     actual: &Type,
     value: &TemplateLiteralType,
-    bindings: &mut BTreeMap<String, Type>,
+    bindings: &mut conditional::MatchBindings,
     aliases: &BTreeMap<String, TypeDefinition>,
     budget: &mut TypeExpansionBudget,
 ) -> bool {
     let Some(actual) = literal_text(actual) else {
         return false;
     };
-    let Some(rest) = actual.strip_prefix(&value.head) else {
+    let Some(head) = cooked(&value.head) else {
         return false;
     };
-    match_spans(rest, &value.spans, bindings, aliases, budget)
+    let Some(rest) = actual.units().strip_prefix(head.units()) else {
+        return false;
+    };
+    let Some(spans): Option<Vec<_>> = value
+        .spans
+        .iter()
+        .map(|(value, tail)| Some((value.clone(), cooked(tail)?)))
+        .collect()
+    else {
+        return false;
+    };
+    match_spans(rest, &spans, bindings, aliases, budget)
+}
+
+fn cooked(raw: &str) -> Option<Utf16String> {
+    Utf16String::parse_template_chunk(raw)
 }
 
 fn match_spans(
-    rest: &str,
-    spans: &[(Type, String)],
-    bindings: &mut BTreeMap<String, Type>,
+    rest: &[u16],
+    spans: &[(Type, Utf16String)],
+    bindings: &mut conditional::MatchBindings,
     aliases: &BTreeMap<String, TypeDefinition>,
     budget: &mut TypeExpansionBudget,
 ) -> bool {
@@ -104,49 +145,69 @@ fn match_spans(
     let Some((pattern, tail)) = spans.first() else {
         return rest.is_empty();
     };
-    let splits = if spans.len() == 1 {
-        rest.strip_suffix(tail)
-            .map(|part| vec![(part, "")])
-            .unwrap_or_default()
-    } else if tail.is_empty() {
-        rest.char_indices()
-            .skip(1)
-            .map(|(index, _)| (&rest[..index], &rest[index..]))
-            .collect()
-    } else {
-        rest.match_indices(tail)
-            .map(|(index, _)| (&rest[..index], &rest[index + tail.len()..]))
-            .collect()
-    };
-    for (part, rest) in splits {
-        let mut candidate = bindings.clone();
-        let normalized = normalize(pattern, aliases, budget);
-        let fits = match &normalized {
-            Type::String | Type::Any => true,
-            Type::Number => !part.trim().is_empty() && part.parse::<f64>().is_ok(),
-            Type::Infer(parameter) => {
-                let literal = Type::Literal(format!("{part:?}"));
-                if parameter.constraint.as_ref().is_none_or(|constraint| {
-                    is_assignable(&literal, constraint, aliases, &mut HashSet::new(), budget)
-                }) {
-                    candidate.insert(parameter.name.clone(), literal);
-                    true
-                } else {
-                    false
-                }
-            }
-            value => conditional::matches(
-                &Type::Literal(format!("{part:?}")),
-                value,
-                &mut candidate,
-                aliases,
-                budget,
-            ),
+    let (part, remaining) = if spans.len() == 1 {
+        let Some(part) = rest.strip_suffix(tail.units()) else {
+            return false;
         };
-        if fits && match_spans(rest, &spans[1..], &mut candidate, aliases, budget) {
-            *bindings = candidate;
-            return true;
+        (part, &[][..])
+    } else if tail.units().is_empty() {
+        if rest.is_empty() {
+            return false;
         }
+        (&rest[..1], &rest[1..])
+    } else {
+        let Some(index) = rest
+            .windows(tail.units().len())
+            .position(|part| part == tail.units())
+        else {
+            return false;
+        };
+        (&rest[..index], &rest[index + tail.units().len()..])
+    };
+    let mut candidate = bindings.clone();
+    let normalized = normalize(pattern, aliases, budget, true);
+    let fits = match &normalized {
+        Type::String | Type::Any => true,
+        Type::Number => numeric::number(part).is_some(),
+        Type::BigInt => numeric::bigint(part),
+        Type::Infer(parameter) => {
+            let literal = match parameter.constraint.as_ref() {
+                Some(Type::Number) => {
+                    let Some(number) = numeric::number(part) else {
+                        return false;
+                    };
+                    let canonical = crate::enum_eval::js_number_text(number);
+                    if canonical.encode_utf16().eq(part.iter().copied()) {
+                        Type::Literal(canonical)
+                    } else {
+                        Type::Number
+                    }
+                }
+                _ => Type::StringLiteral(StringLiteral::generated(Utf16String::from_units(
+                    part.to_vec(),
+                ))),
+            };
+            if parameter.constraint.as_ref().is_none_or(|constraint| {
+                is_assignable(&literal, constraint, aliases, &mut HashSet::new(), budget)
+            }) {
+                candidate.record(&parameter.name, &literal, aliases, budget)
+            } else {
+                false
+            }
+        }
+        value => conditional::matches(
+            &Type::StringLiteral(StringLiteral::generated(Utf16String::from_units(
+                part.to_vec(),
+            ))),
+            value,
+            &mut candidate,
+            aliases,
+            budget,
+        ),
+    };
+    if fits && match_spans(remaining, &spans[1..], &mut candidate, aliases, budget) {
+        *bindings = candidate;
+        return true;
     }
     false
 }

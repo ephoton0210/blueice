@@ -25,7 +25,13 @@ impl Parser {
 
     fn collect_runtime_type_edits(&mut self, start: usize, end: usize, statement_range: bool) {
         let mut index = start;
+        let mut postfix_bang = false;
+        let mut assertion_end = None;
         while index < end {
+            if let Some(next) = self.collect_catch_annotation(index, end) {
+                index = next;
+                continue;
+            }
             if let Some(next) = self.try_parse_class_expression(index, end) {
                 index = next;
                 continue;
@@ -62,26 +68,37 @@ impl Parser {
                 index = next;
                 continue;
             }
+            self.retain_object_shorthand(start, index, statement_range);
+            let generic_open = if self
+                .tokens
+                .get(index + 1)
+                .is_some_and(|token| token.is("?."))
+            {
+                index + 2
+            } else {
+                index + 1
+            };
             if self.tokens[index].kind == TokenKind::Identifier
                 && self
                     .tokens
-                    .get(index + 1)
+                    .get(generic_open)
                     .is_some_and(|token| token.is("<"))
             {
-                if let Some(close) = matching_angle_bracket(&self.tokens, index + 1, end) {
+                if let Some(close) = matching_angle_bracket(&self.tokens, generic_open, end) {
                     if self
                         .tokens
                         .get(close + 1)
                         .is_some_and(|token| token.is("("))
                     {
-                        let type_arguments = self.parse_call_type_arguments(index + 2, close);
+                        let type_arguments =
+                            self.parse_call_type_arguments(generic_open + 1, close);
                         self.generic_call_type_argument_spans.push(SourceSpan::new(
                             &self.id,
-                            self.tokens[index + 1].start,
+                            self.tokens[generic_open].start,
                             self.tokens[close].end,
                         ));
                         self.edits.push(TextEdit {
-                            start: self.tokens[index + 1].start,
+                            start: self.tokens[generic_open].start,
                             end: self.tokens[close].end,
                             replacement: String::new(),
                         });
@@ -93,12 +110,16 @@ impl Parser {
                 }
             }
             if (self.tokens[index].is("as") || self.tokens[index].is("satisfies"))
-                && !index.checked_sub(1).is_some_and(|previous| {
-                    matches!(self.tokens[previous].text.as_str(), "." | "?.")
-                })
+                && (assertion_end == Some(index)
+                    || index
+                        .checked_sub(1)
+                        .is_some_and(|previous| self.tokens[previous].can_end_expression()))
                 && !self.tokens.get(index + 1).is_some_and(|next| next.is(":"))
             {
                 index = self.erase_assertion(index, end);
+                // A following assertion continues the same expression even
+                // when the erased type ends with the reserved word `const`.
+                assertion_end = Some(index);
                 continue;
             }
             if self.tokens[index].is(":") && is_typed_arrow_parameter(&self.tokens, index, end) {
@@ -107,12 +128,36 @@ impl Parser {
                     "typed arrow parameters are not in the initial BlueTS matrix",
                 );
             }
+            if self.tokens[index].is("!") {
+                postfix_bang = index
+                    .checked_sub(1)
+                    .filter(|previous| *previous >= start)
+                    .is_some_and(|previous| {
+                        let token = &self.tokens[previous];
+                        if token.is("!") {
+                            postfix_bang
+                        } else {
+                            matches!(
+                                token.kind,
+                                TokenKind::Identifier
+                                    | TokenKind::Number
+                                    | TokenKind::String
+                                    | TokenKind::Template
+                            ) || matches!(
+                                token.text.as_str(),
+                                ")" | "]" | "}" | "this" | "super" | "true" | "false" | "null"
+                            )
+                        }
+                    });
+            }
             if self.tokens[index].is("!")
-                && index > start
-                && self
-                    .tokens
-                    .get(index + 1)
-                    .is_some_and(|token| matches!(token.text.as_str(), ";" | "," | ")" | "]" | "."))
+                && postfix_bang
+                && self.tokens.get(index + 1).is_some_and(|token| {
+                    matches!(
+                        token.text.as_str(),
+                        ";" | "," | ")" | "]" | "." | "?." | "(" | "!"
+                    )
+                })
             {
                 self.edits.push(TextEdit {
                     start: self.tokens[index].start,
@@ -123,6 +168,27 @@ impl Parser {
             index += 1;
         }
         self.diagnose_unsupported_opaque_syntax(start, end);
+    }
+
+    fn retain_object_shorthand(&mut self, start: usize, index: usize, statement_range: bool) {
+        // Structured function bodies visit each initializer/return separately.
+        // An opaque statement range can also contain labels, blocks and binding
+        // patterns, which are not property operands.
+        if statement_range || index == start {
+            return;
+        }
+        let token = &self.tokens[index];
+        if token.kind == TokenKind::Identifier
+            && matches!(self.tokens[index - 1].text.as_str(), "{" | ",")
+            && self
+                .tokens
+                .get(index + 1)
+                .is_some_and(|next| matches!(next.text.as_str(), "," | "}"))
+            && self.directly_in_braces(start, index, false)
+        {
+            self.object_shorthands
+                .insert(token.start, token.text.clone());
+        }
     }
 
     pub(in crate::parser::implementation) fn collect_following_variable_types(
@@ -393,6 +459,7 @@ impl Parser {
             );
         }
         self.diagnostics.append(&mut parser.diagnostics);
+        self.type_references.append(&mut parser.type_references);
         values
     }
 
@@ -403,12 +470,6 @@ impl Parser {
     ) -> usize {
         let edit_start = self.tokens[index].start;
         let type_start = index + 1;
-        let end_index = find_balanced_delimiter(
-            &self.tokens,
-            type_start,
-            end,
-            &[";", ",", ")", "]", "}", "&&", "||"],
-        );
         // Assertions are erased, but their named types still need lexical
         // resolution. Parse through the same type grammar as annotations.
         let saved_index = self.index;
@@ -416,8 +477,12 @@ impl Parser {
         let annotation = if self.tokens[index].is("as") && self.consume("const") {
             Type::ConstAssertion
         } else {
-            self.parse_type_until(&[";", ",", ")", "]", "}", "&&", "||"])
+            self.parse_type_until(&[";", ",", ")", "]", "}", "&&", "||", "as", "satisfies"])
         };
+        // The type grammar owns its commas and nested callable delimiters.
+        // A runtime delimiter scan would stop inside Record<K, V>, leaving
+        // the rest of the target behind as apparent JavaScript values.
+        let end_index = self.index.min(end);
         self.type_assertions.insert(edit_start, annotation);
         self.index = saved_index;
         self.edits.push(TextEdit {

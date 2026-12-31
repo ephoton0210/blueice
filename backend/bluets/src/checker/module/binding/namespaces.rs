@@ -32,6 +32,9 @@ pub(in crate::checker::module::binding) fn rename_type_names(
 }
 use crate::parser::NamespaceDeclaration;
 
+mod exports;
+mod import_types;
+mod objects;
 mod type_traversal;
 mod values;
 use type_traversal::{named_types, Qualifier};
@@ -74,6 +77,7 @@ impl std::fmt::Debug for ClassConstructorBinding {
 /// The entries one body publishes, all under qualified keys.
 #[derive(Default)]
 struct Published {
+    namespace_members: BTreeMap<String, NamespaceMembers>,
     values: BTreeMap<String, Type>,
     functions: BTreeMap<String, Vec<FunctionSignature>>,
     class_constructors: BTreeMap<String, ClassConstructorBinding>,
@@ -89,6 +93,7 @@ struct BodyRun {
     published: Published,
     inferred_returns: BTreeMap<usize, Type>,
     inferred_parameters: BTreeMap<usize, Type>,
+    inferred_fields: BTreeMap<usize, Type>,
 }
 
 /// What a body declares, and which of it the namespace exports.
@@ -171,19 +176,24 @@ fn declared_in(namespace: &NamespaceDeclaration) -> Declared {
 impl ModuleChecker<'_> {
     fn policy(&self) -> CheckerPolicy {
         CheckerPolicy {
+            no_emit: self.no_emit,
+            verbatim_module_syntax: self.verbatim_module_syntax,
             check_javascript: self.check_javascript,
             checking: self.explicit_checking.then_some(self.checking),
             target: self.target,
             library_target: self.library_target,
+            library_mode: self.library_mode,
+            symbol_metadata: self.symbol_metadata,
             enforce_types: self.enforce_types,
             require_declared_global_calls: self.require_declared_global_calls,
             define_class_fields: self.define_class_fields,
             isolated_modules: self.isolated_modules,
-            module_kind: self.module_kind,
+            module_kind: self.selected_module_kind,
             import_attributes: self.import_attributes,
             es_module_interop: self.es_module_interop,
             jsx: self.jsx_mode,
             experimental_decorators: self.experimental_decorators,
+            emit_decorator_metadata: self.emit_decorator_metadata,
             jsx_factory: self.jsx_factory.clone(),
             jsx_fragment_factory: self.jsx_fragment_factory.clone(),
         }
@@ -195,19 +205,28 @@ impl ModuleChecker<'_> {
         }
         let path = join(&self.namespace_path, &namespace.name);
         let run = self.run_namespace_body(namespace, &path, false);
-        self.return_inference
-            .results
-            .borrow_mut()
-            .extend(run.inferred_returns);
-        self.return_inference
-            .parameters
-            .borrow_mut()
-            .extend(run.inferred_parameters);
-        self.diagnostics.extend(run.diagnostics);
-        for mut symbol in run.symbols {
-            symbol.name = join(&path, &symbol.name);
-            symbol.exported = false;
-            self.symbols.push(symbol);
+        // A global provider contributes static shapes to other files. Its
+        // own checker retains diagnostics, symbols and source-offset inference;
+        // foreign offsets must never overwrite this file's inference records.
+        if namespace.span.module == self.module.id {
+            self.return_inference
+                .results
+                .borrow_mut()
+                .extend(run.inferred_returns);
+            self.return_inference
+                .parameters
+                .borrow_mut()
+                .extend(run.inferred_parameters);
+            self.return_inference
+                .fields
+                .borrow_mut()
+                .extend(run.inferred_fields);
+            self.diagnostics.extend(run.diagnostics);
+            for mut symbol in run.symbols {
+                symbol.name = join(&path, &symbol.name);
+                symbol.exported = false;
+                self.symbols.push(symbol);
+            }
         }
         self.publish_namespace(namespace, &path, run.published);
     }
@@ -223,6 +242,10 @@ impl ModuleChecker<'_> {
             .parameters
             .borrow_mut()
             .extend(run.inferred_parameters);
+        self.return_inference
+            .fields
+            .borrow_mut()
+            .extend(run.inferred_fields);
         self.diagnostics.extend(run.diagnostics);
         for symbol in run.symbols {
             if let Some(bound) = self
@@ -264,6 +287,14 @@ impl ModuleChecker<'_> {
         path: &str,
         check: bool,
     ) -> BodyRun {
+        let mut ambient_namespace;
+        let namespace = if is_declaration_module(&namespace.span.module) && !namespace.declared {
+            ambient_namespace = namespace.clone();
+            ambient_namespace.declared = true;
+            &ambient_namespace
+        } else {
+            namespace
+        };
         let owner = self
             .project
             .modules
@@ -279,8 +310,10 @@ impl ModuleChecker<'_> {
             nested_functions: owner.nested_functions.clone(),
             class_expressions: owner.class_expressions.clone(),
             type_references: owner.type_references.clone(),
+            import_types: owner.import_types.clone(),
             expression_variable_types: owner.expression_variable_types.clone(),
             type_assertions: owner.type_assertions.clone(),
+            object_shorthands: owner.object_shorthands.clone(),
         };
         let declared = declared_in(namespace);
         let mut sub = ModuleChecker::new(
@@ -365,6 +398,7 @@ impl ModuleChecker<'_> {
             published,
             inferred_returns: sub.inferred_return_types(),
             inferred_parameters: sub.inferred_parameter_types(),
+            inferred_fields: sub.inferred_field_types(),
         }
     }
 
@@ -546,6 +580,12 @@ impl ModuleChecker<'_> {
                     || key == inner_object
                     || key.starts_with(&inner_object_nested)
             };
+            published.namespace_members.extend(
+                self.namespaces
+                    .iter()
+                    .filter(|(key, _)| belongs(key))
+                    .map(|(key, members)| (key.clone(), members.clone())),
+            );
             // A type the inner namespace named from this one's scope is bare
             // there and qualified here.
             for (key, value) in &self.values {
@@ -635,6 +675,7 @@ impl ModuleChecker<'_> {
             }
             self.types.insert(key, definition);
         }
+        self.namespaces.extend(published.namespace_members);
         let members = self.namespaces.entry(path.to_string()).or_default();
         members.values.extend(published.members.values);
         members.types.extend(published.members.types);
@@ -642,77 +683,6 @@ impl ModuleChecker<'_> {
         members.namespaces.extend(published.members.namespaces);
         if published.has_values {
             self.register_namespace_object(namespace, path);
-        }
-    }
-
-    /// Binds the value `N` of a namespace that has run-time members, unless the
-    /// name is already a function, class or enum the namespace merged into.
-    fn register_namespace_object(&mut self, namespace: &NamespaceDeclaration, path: &str) {
-        let local = &namespace.name;
-        let object = format!("typeof {path}");
-        // A name that is already an enum, function or class keeps its own value;
-        // only a namespace object this namespace bound before is replaced.
-        let own_object = self
-            .types
-            .get(&object)
-            .is_some_and(|definition| definition.kind == TypeDefinitionKind::NamespaceObject);
-        if self.values.contains_key(local) && !own_object {
-            return;
-        }
-        let members = self.namespaces.get(path).cloned().unwrap_or_default();
-        let mut fields = Vec::new();
-        for name in &members.values {
-            let key = format!("{path}.{name}");
-            let value = match (self.functions.get(&key), self.values.get(&key)) {
-                (Some(signatures), _) if !signatures.is_empty() => Type::Function {
-                    parameters: signatures[0].parameters.clone(),
-                    result: Box::new(signatures[0].return_type.clone()),
-                },
-                (_, Some(value)) => value.clone(),
-                _ => Type::Unknown,
-            };
-            fields.push(TypeField {
-                accessor_write_type: None,
-                method: false,
-                name: name.clone(),
-                readonly: false,
-                optional: false,
-                value,
-                span: namespace.name_span.clone(),
-            });
-        }
-        for name in &members.namespaces {
-            let inner = format!("{path}.{name}");
-            if self.values.contains_key(&inner) {
-                fields.push(TypeField {
-                    accessor_write_type: None,
-                    method: false,
-                    name: name.clone(),
-                    readonly: true,
-                    optional: false,
-                    value: Type::Named {
-                        name: format!("typeof {inner}"),
-                        arguments: Vec::new(),
-                    },
-                    span: namespace.name_span.clone(),
-                });
-            }
-        }
-        let value = Type::Named {
-            name: object.clone(),
-            arguments: Vec::new(),
-        };
-        self.types.insert(
-            object,
-            TypeDefinition {
-                kind: TypeDefinitionKind::NamespaceObject,
-                parameters: Vec::new(),
-                value: Type::Record(fields),
-            },
-        );
-        self.values.insert(path.to_string(), value.clone());
-        if local != path {
-            self.values.insert(local.clone(), value);
         }
     }
 
@@ -845,200 +815,6 @@ impl ModuleChecker<'_> {
             .into_iter()
             .map(|(exported, source)| (exported, self.namespace_export_of(&source)))
             .collect()
-    }
-
-    pub(super) fn namespace_export_of(&self, source: &str) -> NamespaceExport {
-        let nested = format!("{source}.");
-        let object = format!("typeof {source}");
-        let object_nested = format!("typeof {source}.");
-        let belongs = |key: &str| {
-            key == source
-                || key.starts_with(&nested)
-                || key == object
-                || key.starts_with(&object_nested)
-        };
-        let mut export = NamespaceExport {
-            source_name: source.to_string(),
-            values: self
-                .values
-                .iter()
-                .filter(|(key, _)| belongs(key))
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect(),
-            functions: self
-                .functions
-                .iter()
-                .filter(|(key, _)| belongs(key))
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect(),
-            class_constructors: self
-                .class_constructors
-                .iter()
-                .filter(|(key, _)| belongs(key))
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect(),
-            types: self
-                .types
-                .iter()
-                .filter(|(key, _)| belongs(key))
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect(),
-            members: self
-                .namespaces
-                .iter()
-                .filter(|(path, _)| path.as_str() == source || path.starts_with(&nested))
-                .map(|(path, members)| (path.clone(), members.clone()))
-                .collect(),
-            has_values: self.module.declarations.iter().any(|declaration| {
-                matches!(declaration, Declaration::Namespace(namespace)
-                    if namespace.name == source
-                        && !namespace.declared
-                        && body_has_values(&namespace.body))
-            }),
-        };
-        // The module's own types the entries mention travel with them, under
-        // keys that say which module they belong to.
-        let mut local_roots: BTreeSet<String> = self
-            .module
-            .declarations
-            .iter()
-            .filter_map(|declaration| match declaration {
-                Declaration::Interface(item) => Some(item.name.clone()),
-                Declaration::TypeAlias(item) => Some(item.name.clone()),
-                Declaration::Class(item) => Some(item.name.clone()),
-                Declaration::Enum(item) => Some(item.name.clone()),
-                _ => None,
-            })
-            .collect();
-        local_roots.extend(
-            self.module
-                .class_expressions()
-                .map(|expression| expression.class.name.clone()),
-        );
-        let mut dependencies: BTreeSet<String> = BTreeSet::new();
-        let mut pending: Vec<Type> = Vec::new();
-        let scan = |export: &NamespaceExport, pending: &mut Vec<Type>| {
-            pending.extend(export.values.values().cloned());
-            for signatures in export.functions.values() {
-                for signature in signatures {
-                    pending.push(Type::Function {
-                        parameters: signature.parameters.clone(),
-                        result: Box::new(signature.return_type.clone()),
-                    });
-                }
-            }
-            for binding in export.class_constructors.values() {
-                for signature in &binding.signatures {
-                    pending.push(Type::Function {
-                        parameters: signature.parameters.clone(),
-                        result: Box::new(signature.return_type.clone()),
-                    });
-                }
-            }
-            pending.extend(
-                export
-                    .types
-                    .values()
-                    .map(|definition| definition.value.clone()),
-            );
-        };
-        scan(&export, &mut pending);
-        while let Some(value) = pending.pop() {
-            let mut names = BTreeSet::new();
-            named_types(&value, &mut names);
-            for name in names {
-                let bare = name.strip_prefix("typeof ").unwrap_or(&name);
-                let root = bare.split('.').next().unwrap_or(bare);
-                if !local_roots.contains(root) || belongs(bare) {
-                    continue;
-                }
-                if dependencies.insert(root.to_string()) {
-                    let root_nested = format!("{root}.");
-                    let root_object = format!("typeof {root}");
-                    for (key, definition) in &self.types {
-                        if key == root
-                            || key.starts_with(&root_nested)
-                            || *key == root_object
-                            || key.starts_with(&format!("typeof {root}."))
-                        {
-                            pending.push(definition.value.clone());
-                        }
-                    }
-                }
-            }
-        }
-        if dependencies.is_empty() {
-            return export;
-        }
-        let mut rename: BTreeMap<String, String> = BTreeMap::new();
-        for root in &dependencies {
-            let root_nested = format!("{root}.");
-            let root_object = format!("typeof {root}");
-            let root_object_nested = format!("typeof {root}.");
-            for key in self.types.keys() {
-                if key == root
-                    || key.starts_with(&root_nested)
-                    || *key == root_object
-                    || key.starts_with(&root_object_nested)
-                {
-                    rename.insert(key.clone(), format!("{key}@{}", self.module.id));
-                }
-            }
-        }
-        let qualify = Qualifier {
-            rename: &rename,
-            argument_prefix: None,
-        };
-        export.values = export
-            .values
-            .iter()
-            .map(|(key, value)| (key.clone(), qualify.ty(value)))
-            .collect();
-        export.functions = export
-            .functions
-            .iter()
-            .map(|(key, value)| (key.clone(), qualify.signatures(value)))
-            .collect();
-        export.class_constructors = export
-            .class_constructors
-            .iter()
-            .map(|(key, binding)| {
-                (
-                    key.clone(),
-                    ClassConstructorBinding {
-                        signatures: qualify.signatures(&binding.signatures),
-                        ..binding.clone()
-                    },
-                )
-            })
-            .collect();
-        export.types = export
-            .types
-            .iter()
-            .map(|(key, definition)| (key.clone(), qualify.definition(definition)))
-            .collect();
-        for (old, new) in &rename {
-            if let Some(definition) = self.types.get(old) {
-                export
-                    .types
-                    .insert(new.clone(), qualify.definition(definition));
-                if definition.kind == TypeDefinitionKind::Class {
-                    if let Some(binding) = self.class_constructors.get(old) {
-                        export.class_constructors.insert(
-                            new.clone(),
-                            ClassConstructorBinding {
-                                signatures: qualify.signatures(&binding.signatures),
-                                ..binding.clone()
-                            },
-                        );
-                    }
-                    if let Some(value) = self.values.get(old) {
-                        export.values.insert(new.clone(), qualify.ty(value));
-                    }
-                }
-            }
-        }
-        export
     }
 
     /// Binds a namespace imported from another module under `local`.

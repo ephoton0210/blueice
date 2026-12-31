@@ -88,7 +88,7 @@ impl ModuleChecker<'_> {
             .filter_map(|member| member.method.as_ref())
             .chain(accessor_methods.iter())
         {
-            self.with_class_type_scope(&method.type_parameters, |checker| {
+            self.with_lexical_type_scope(&method.type_parameters, |checker| {
             let accessor = class
                 .members
                 .iter()
@@ -125,6 +125,10 @@ impl ModuleChecker<'_> {
                         class_body_this_type(class)
                     },
                 );
+                if method.generator || method.async_function {
+                    checker.check_function_in_scope(&method.as_function(), scope);
+                    return;
+                }
                 let allows_implicit_undefined = return_type.is_none_or(|return_type| {
                     checker.return_type_allows_implicit_undefined(return_type, &method.span)
                 });
@@ -197,18 +201,8 @@ impl ModuleChecker<'_> {
         for parameter in parameters {
             if let Some(pattern) = &parameter.pattern {
                 // A destructured class parameter binds its names untyped.
-                let names: Vec<&String> = match pattern {
-                    BindingPattern::Object(bindings) => {
-                        bindings.iter().map(|binding| &binding.name).collect()
-                    }
-                    BindingPattern::Array(elements) => elements
-                        .iter()
-                        .flatten()
-                        .map(|element| &element.name)
-                        .collect(),
-                };
-                for name in names {
-                    scope.insert(name.clone(), Type::Unknown);
+                for (name, _) in pattern.names() {
+                    scope.insert(name.to_string(), Type::Unknown);
                 }
                 continue;
             }
@@ -366,7 +360,7 @@ impl ModuleChecker<'_> {
                 FunctionBodyItem::Function(function) => {
                     self.check_function_in_scope(function, scope.clone());
                 }
-                FunctionBodyItem::Opaque(_) => {}
+                FunctionBodyItem::TypeAlias(_) | FunctionBodyItem::Opaque(_) => {}
             }
         }
     }

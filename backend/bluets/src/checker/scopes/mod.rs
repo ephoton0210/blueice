@@ -7,6 +7,7 @@
 //! an inferred `unknown`. All bindings are collected before resolving uses.
 
 use super::*;
+mod function_queries;
 use crate::parser::{NestedFunctionBody, VariableDeclaration, VariableKind};
 
 mod checking_flags;
@@ -15,6 +16,7 @@ pub(super) mod emission;
 mod expressions;
 pub(super) mod flow;
 mod flow_bindings;
+mod generic_parameters;
 mod mutations;
 mod private;
 mod switches;
@@ -103,6 +105,7 @@ pub(super) struct ScopeModel<'a> {
     visited_functions: BTreeSet<usize>,
     local_functions: BTreeMap<usize, FunctionDeclaration>,
     local_variables: BTreeMap<usize, VariableDeclaration>,
+    local_type_aliases: BTreeMap<usize, crate::parser::TypeAliasDeclaration>,
     namespace_members: BTreeMap<String, NamespaceBindings>,
     scope_ranges: Vec<(usize, ScopeId)>,
     erased_ranges: Vec<(usize, usize)>,
@@ -112,6 +115,8 @@ pub(super) struct ScopeModel<'a> {
     constructor_fields: BTreeMap<ScopeId, BTreeSet<String>>,
     private_classes: BTreeMap<ScopeId, private::PrivateClass>,
     parameters: BTreeMap<(ScopeId, String), SourceSpan>,
+    generic_parameters: BTreeMap<(ScopeId, String), TypeParameter>,
+    parameter_substitution_cache: BTreeMap<ScopeId, BTreeMap<String, Type>>,
     catch_bindings: BTreeMap<(ScopeId, String), bool>,
     type_declarations: BTreeMap<(ScopeId, String), (SourceSpan, bool)>,
     flow_failure: std::cell::RefCell<Option<Diagnostic>>,
@@ -158,6 +163,7 @@ impl<'a> ScopeModel<'a> {
             visited_functions: BTreeSet::new(),
             local_functions: BTreeMap::new(),
             local_variables: BTreeMap::new(),
+            local_type_aliases: BTreeMap::new(),
             namespace_members: BTreeMap::new(),
             scope_ranges: Vec::new(),
             erased_ranges: Vec::new(),
@@ -167,6 +173,8 @@ impl<'a> ScopeModel<'a> {
             constructor_fields: BTreeMap::new(),
             private_classes: BTreeMap::new(),
             parameters: BTreeMap::new(),
+            generic_parameters: BTreeMap::new(),
+            parameter_substitution_cache: BTreeMap::new(),
             catch_bindings: BTreeMap::new(),
             type_declarations: BTreeMap::new(),
             flow_failure: std::cell::RefCell::new(None),
@@ -237,6 +245,37 @@ impl<'a> ScopeModel<'a> {
         }
         model.declarations(&module.declarations, 0);
         model.index_scopes();
+        for (start, arguments) in &module.generic_call_type_arguments {
+            let scope = model.scope_at(*start);
+            let end = module
+                .edits
+                .iter()
+                .filter(|edit| edit.replacement.is_empty() && edit.start > *start)
+                .map(|edit| edit.end)
+                .min()
+                .unwrap_or(*start);
+            let span = SourceSpan::new(&module.id, *start, end);
+            for argument in arguments {
+                model.type_scopes(argument, &span, scope);
+            }
+        }
+        model.index_scopes();
+        // Erased assertion targets can introduce their own generic callable
+        // binders. Attach those scopes before resolving recorded type names.
+        for (start, annotation) in &module.type_assertions {
+            let scope = model.scope_at(*start);
+            let end = module
+                .edits
+                .iter()
+                .filter(|edit| {
+                    edit.replacement.is_empty() && edit.start <= *start && *start < edit.end
+                })
+                .map(|edit| edit.end)
+                .min()
+                .unwrap_or(*start);
+            model.type_scopes(annotation, &SourceSpan::new(&module.id, *start, end), scope);
+        }
+        model.index_scopes();
         // The parser records type names even inside assertions that disappear
         // during emit. Scope spans attach them to the same lexical identities.
         for reference in &module.type_references {
@@ -252,6 +291,7 @@ impl<'a> ScopeModel<'a> {
                 },
             });
         }
+        model.cache_parameter_substitutions();
         model
     }
 
@@ -317,6 +357,7 @@ impl<'a> ScopeModel<'a> {
     }
 
     fn index_scopes(&mut self) {
+        self.scope_ranges.clear();
         let mut events: BTreeMap<usize, Vec<(bool, ScopeId)>> = BTreeMap::new();
         for (id, scope) in self.scopes.iter().enumerate() {
             if scope.span.start < scope.span.end {
@@ -350,7 +391,7 @@ impl<'a> ScopeModel<'a> {
             .map_or(0, |index| self.scope_ranges[index].1)
     }
 
-    fn erased(&self, token: &Token) -> bool {
+    pub(in crate::checker) fn erased(&self, token: &Token) -> bool {
         let end = self
             .erased_ranges
             .partition_point(|(start, _)| *start <= token.start);
@@ -531,6 +572,10 @@ impl<'a> ScopeModel<'a> {
             }
         }
         Some(value)
+    }
+
+    pub(in crate::checker) fn query_has_value_binding(&self, name: &str, offset: usize) -> bool {
+        self.flow_binding(name, offset).is_some()
     }
 
     /// Identifies the lexical declaration owning a type name at a reference.

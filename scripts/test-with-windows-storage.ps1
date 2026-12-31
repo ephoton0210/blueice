@@ -26,6 +26,65 @@ if (-not $workspacePath.StartsWith($drive, [StringComparison]::OrdinalIgnoreCase
 if ($volume.SizeRemaining -lt 50GB) {
     throw 'The test drive must retain at least 50 GiB free.'
 }
+# GetTempPath2 uses SystemTemp for LocalSystem, regardless of TEMP and TMP.
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+try {
+    $isSystem = $identity.User.IsWellKnown([Security.Principal.WellKnownSidType]::LocalSystemSid)
+} finally {
+    $identity.Dispose()
+}
+if ($isSystem) {
+    $systemTemp = [Environment]::GetEnvironmentVariable('SystemTemp', 'Process')
+    if ([string]::IsNullOrWhiteSpace($systemTemp)) {
+        throw 'Set process SystemTemp to a protected directory on the dedicated test drive before running as LocalSystem.'
+    }
+    $systemTemp = $systemTemp.TrimEnd('\')
+    if ($systemTemp -notmatch '^[A-Za-z]:\\[^\\/:*?"<>|\x00-\x1F]+$' -or
+        -not $systemTemp.StartsWith($drive, [StringComparison]::OrdinalIgnoreCase) -or
+        $systemTemp -match '[. ]$') {
+        throw 'SystemTemp must be an absolute path to a direct child of the dedicated test drive.'
+    }
+
+    $driveRoot = Get-Item -LiteralPath $drive -Force
+    $directory = Get-Item -LiteralPath $systemTemp -Force
+    if (-not $directory.PSIsContainer -or $directory.FullName -ine $systemTemp -or
+        $driveRoot.FullName -ine $drive -or
+        (($driveRoot.Attributes -bor $directory.Attributes) -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'SystemTemp must be a real directory on the dedicated test drive without path redirection.'
+    }
+
+    $trustedSids = @('S-1-5-18', 'S-1-5-32-544') # LocalSystem and built-in Administrators
+    $sidType = [Security.Principal.SecurityIdentifier]
+    $allow = [Security.AccessControl.AccessControlType]::Allow
+    $tempAcl = Get-Acl -LiteralPath $systemTemp
+    $tempGrants = @($tempAcl.GetAccessRules($true, $true, $sidType) |
+        Where-Object { $_.AccessControlType -eq $allow })
+    if (-not $tempAcl.AreAccessRulesProtected -or
+        $tempAcl.GetOwner($sidType).Value -notin $trustedSids -or
+        $tempGrants.Count -eq 0 -or
+        ($tempGrants | Where-Object { $_.IdentityReference.Value -notin $trustedSids })) {
+        throw 'SystemTemp must have protected permissions and be owned and accessible only by LocalSystem or built-in Administrators.'
+    }
+
+    # The root must not let other principals replace the validated child or change the root ACL.
+    $rootAcl = Get-Acl -LiteralPath $drive
+    $replaceChildOrChangeAcl = (
+        [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+        [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+        [Security.AccessControl.FileSystemRights]::TakeOwnership -bor
+        0x10000000 # GENERIC_ALL
+    )
+    $unsafeRootGrants = $rootAcl.GetAccessRules($true, $true, $sidType) | Where-Object {
+        $_.AccessControlType -eq $allow -and
+        $_.IdentityReference.Value -notin $trustedSids -and
+        -not ($_.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -and
+        ($_.FileSystemRights -band $replaceChildOrChangeAcl)
+    }
+    if ($rootAcl.GetOwner($sidType).Value -notin $trustedSids -or $unsafeRootGrants) {
+        throw 'The dedicated test drive root must prevent other accounts from replacing SystemTemp or changing the root permissions.'
+    }
+}
+
 $variables = @{
     CARGO_TARGET_DIR = Join-Path $workspacePath 'target'
     CARGO_HOME = Join-Path $storagePath 'cache\cargo'

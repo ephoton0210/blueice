@@ -559,6 +559,7 @@ fn lower_function_body(
             FunctionBodyItem::Try(statement) => {
                 body.push(lower_function_try(module, statement)?);
             }
+            FunctionBodyItem::TypeAlias(_) => {}
             FunctionBodyItem::Function(function) => body.push(lower_function(module, function)?),
             FunctionBodyItem::Opaque(span) => {
                 return Err(unsupported(
@@ -666,6 +667,7 @@ fn ensure_supported_try_body(items: &[FunctionBodyItem]) -> Result<(), BridgeErr
                 ));
             }
             FunctionBodyItem::If(statement) => ensure_supported_try_if(statement)?,
+            FunctionBodyItem::TypeAlias(_) => {}
             FunctionBodyItem::Opaque(span) => {
                 return Err(unsupported(
                     span.clone(),
@@ -714,6 +716,7 @@ fn ensure_supported_while_body(items: &[FunctionBodyItem]) -> Result<(), BridgeE
             FunctionBodyItem::If(statement) => {
                 ensure_supported_while_if(statement)?;
             }
+            FunctionBodyItem::TypeAlias(_) => {}
             FunctionBodyItem::Opaque(span) => {
                 return Err(unsupported(
                     span.clone(),

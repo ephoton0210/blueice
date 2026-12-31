@@ -57,6 +57,34 @@ one-time owned task exited with zero and was removed. All five B: validation
 scripts pass the guest's PowerShell parser. The controller and desktop helper
 both use the storage wrapper so interactive descendants receive B: paths.
 
+### Scheduled tests running as LocalSystem
+
+Windows resolves native temporary paths for LocalSystem through `SystemTemp`.
+Use a protected directory directly under B:. The wrapper checks the directory
+and its parent before starting the command. The drive root must be owned by
+LocalSystem or built-in Administrators and prevent other accounts from deleting
+its children or gaining control of its permissions. Limited desktop tasks
+continue to receive `TEMP` and `TMP` under `B:\BlueIce\tmp`.
+
+For a new directory, run this once from elevated Windows PowerShell on the
+dedicated test volume. If the directory already exists, inspect its owner and
+permissions before reusing it.
+
+```powershell
+$systemTempPath = 'B:\BlueIceSystemTemp'
+if (Test-Path -LiteralPath $systemTempPath) {
+    throw 'Inspect the existing directory and permissions before reuse.'
+}
+$directorySecurity = [Security.AccessControl.DirectorySecurity]::new()
+$directorySecurity.SetSecurityDescriptorSddlForm('O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')
+[IO.DirectoryInfo]::new($systemTempPath).Create($directorySecurity)
+```
+
+Set `$env:SystemTemp = 'B:\BlueIceSystemTemp'` in the LocalSystem task's
+PowerShell process before invoking the wrapper. The child inherits that
+setting. Verify the actual temporary path with a wrapped Rust child that calls
+`std::env::temp_dir()` and creates a file there.
+
 ## Existing evidence and cleanup
 
 Existing X: BlueIce directories are copied to `B:\BlueIce\archive\x-drive`,

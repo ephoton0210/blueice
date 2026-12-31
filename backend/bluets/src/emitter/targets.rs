@@ -7,19 +7,30 @@
 use super::*;
 use crate::syntax::{Token, TokenKind};
 
+mod async_forms;
 mod async_functions;
 mod async_generators;
 mod async_iteration;
 pub(super) mod es5;
 mod exponentiation;
+mod mapped_fragments;
 mod object_rest;
 mod object_spread;
 mod optional;
+mod string_literals;
+
+pub(super) use string_literals::lower as lower_string_literals;
+pub(crate) const STRING_LITERAL_LOWERING_VERSION: &str = "bluets-string-literal-target/1";
 
 pub const TARGET_HELPER_V1_VERSION: &str = "blue-ts-target-helper-v2";
 pub(crate) const TARGET_HELPER_V1_SOURCE: &str = include_str!("targets/helpers.v1.js");
 pub(crate) const TARGET_HELPER_V1_SOURCES: &[&str] = &[
     TARGET_HELPER_V1_SOURCE,
+    super::node_imports::SOURCE,
+    es5::NATIVE_ABI_SOURCE,
+    es5::TAGGED_SOURCE,
+    super::commonjs::IMPORT_DEFAULT_HELPER,
+    super::commonjs::IMPORT_STAR_HELPER,
     include_str!("targets/optional_helpers.v1.js"),
     include_str!("targets/object_spread_helpers.v1.js"),
     include_str!("targets/async_helpers.v1.js"),
@@ -31,6 +42,7 @@ pub(crate) const TARGET_HELPER_V1_SOURCES: &[&str] = &[
     include_str!("targets/spread_helpers.v1.js"),
     include_str!("targets/class_helpers.v1.js"),
     include_str!("targets/generator_helpers.v1.js"),
+    include_str!("targets/binding_helpers.v1.js"),
 ];
 
 /// Lower binding logical assignments without moving their right operand
@@ -44,6 +56,7 @@ pub(super) fn lower(
     emitted = optional::lower(emitted, module, options)?;
     emitted = object_spread::lower(emitted, module, options)?;
     emitted = object_rest::lower(emitted, module, options)?;
+    emitted = async_forms::lower(emitted, module, options)?;
     emitted = async_iteration::lower(emitted, module, options)?;
     emitted = async_generators::lower(emitted, module, options)?;
     emitted = async_functions::lower(emitted, module, options)?;
@@ -135,7 +148,7 @@ fn unused_name(source: &str, kind: &str, sequence: &mut usize) -> String {
     }
 }
 
-fn directive_end(tokens: &[Token]) -> usize {
+pub(super) fn directive_end(tokens: &[Token]) -> usize {
     let mut end = 0;
     let mut index = 0;
     while tokens
@@ -169,64 +182,68 @@ fn assignment_end(tokens: &[Token], start: usize) -> usize {
 }
 
 /// Decorator lowering can turn a declaration into an expression. Classify
-/// the retained syntax before choosing a variable or statement boundary.
-pub(super) fn class_is_expression(tokens: &[Token], start: usize) -> bool {
-    start.checked_sub(1).is_some_and(|before| {
-        matches!(
-            tokens[before].text.as_str(),
-            "=" | "("
-                | "["
-                | ","
-                | ":"
-                | "?"
-                | "return"
-                | "new"
-                | "=>"
-                | "&&"
-                | "||"
-                | "??"
-                | "+"
-                | "-"
-                | "!"
-                | "~"
-                | "void"
-                | "typeof"
-                | "yield"
-                | "await"
-        )
-    })
-}
-
 pub(super) fn mapped_edits(previous: EmittedJavaScript, edits: Vec<TextEdit>) -> EmittedJavaScript {
-    let mut next = apply_edits_with_token_provenance(
+    if edits.is_empty() {
+        return previous;
+    }
+    let mut offsets = Vec::with_capacity(previous.provenance.len());
+    let mut boundaries = previous.provenance.iter().peekable();
+    let (mut line, mut column) = (0, 0);
+    let mut characters = previous.javascript.char_indices().peekable();
+    while let Some((offset, character)) = characters.next() {
+        if boundaries.peek().is_some_and(|segment| {
+            (segment.generated_line, segment.generated_column) == (line, column)
+        }) {
+            offsets.push(offset);
+            boundaries.next();
+        }
+        if is_line_break(
+            character,
+            characters.peek().map(|(_, character)| *character),
+        ) {
+            line += 1;
+            column = 0;
+        } else {
+            column += character.len_utf16();
+        }
+    }
+    if boundaries
+        .peek()
+        .is_some_and(|segment| (segment.generated_line, segment.generated_column) == (line, column))
+    {
+        offsets.push(previous.javascript.len());
+    }
+    let mut next = apply_edits_with_anchors(
         &previous.javascript,
         edits,
         previous.segment_limit,
+        BTreeMap::new(),
+        BTreeMap::new(),
+        Some(offsets),
         previous.diagnostic_source_map,
     );
     next.overflowed |= previous.overflowed;
     for segment in &mut next.provenance {
+        if !segment.mapped {
+            continue;
+        }
         let key = (segment.source_line, segment.source_column);
         let index = previous
             .provenance
             .partition_point(|mapping| (mapping.generated_line, mapping.generated_column) <= key);
-        let Some(mapping) = index
+        if let Some(mapping) = index
             .checked_sub(1)
             .and_then(|index| previous.provenance.get(index))
-            .filter(|mapping| mapping.mapped)
-        else {
-            segment.mapped = false;
-            continue;
-        };
-        let column = if mapping.generated_line == segment.source_line {
-            segment
-                .source_column
-                .saturating_sub(mapping.generated_column)
+            .filter(|mapping| mapping.generated_line == segment.source_line && mapping.mapped)
+        {
+            segment.source_line = mapping.source_line;
+            segment.source_column = mapping.source_column;
+            segment.name_index = mapping.name_index;
         } else {
-            0
-        };
-        segment.source_line = mapping.source_line;
-        segment.source_column = mapping.source_column.saturating_add(column);
+            // Source Map lookup resets on every physical line and never
+            // invents an original position before that line's first segment.
+            segment.mapped = false;
+        }
     }
     next
 }

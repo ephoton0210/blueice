@@ -7,6 +7,8 @@
 use super::*;
 use std::cell::Cell;
 
+pub(in crate::checker) use expressions::projection_qualifiers;
+
 #[derive(Clone, Copy)]
 enum RecordSpreadFailure {
     ResourceLimit,
@@ -16,9 +18,13 @@ enum RecordSpreadFailure {
 /// Per-project checking policy shared by every module checker.
 #[derive(Clone)]
 pub(crate) struct CheckerPolicy {
+    pub(crate) no_emit: bool,
+    pub(crate) verbatim_module_syntax: bool,
     pub(crate) checking: Option<crate::CheckingOptions>,
     pub(crate) target: crate::compiler::EcmaTarget,
     pub(crate) library_target: Option<crate::compiler::EcmaTarget>,
+    pub(crate) library_mode: &'static str,
+    pub(crate) symbol_metadata: bool,
     pub(crate) enforce_types: bool,
     pub(crate) check_javascript: Option<bool>,
     pub(crate) require_declared_global_calls: bool,
@@ -35,15 +41,21 @@ pub(crate) struct CheckerPolicy {
     pub(crate) es_module_interop: bool,
     pub(crate) jsx: Option<crate::compiler::JsxMode>,
     pub(crate) experimental_decorators: bool,
+    pub(crate) emit_decorator_metadata: bool,
     pub(crate) jsx_factory: Option<String>,
     pub(crate) jsx_fragment_factory: Option<String>,
 }
 
 pub(super) struct ModuleChecker<'a> {
+    no_emit: bool,
+    verbatim_module_syntax: bool,
+    runtime_imports: Option<BTreeSet<String>>,
     checking: crate::CheckingOptions,
     explicit_checking: bool,
     target: crate::compiler::EcmaTarget,
     library_target: Option<crate::compiler::EcmaTarget>,
+    library_mode: &'static str,
+    symbol_metadata: bool,
     project: &'a Project,
     scopes: Option<scopes::ScopeModel<'a>>,
     flow: Option<scopes::flow::FlowModel>,
@@ -60,10 +72,12 @@ pub(super) struct ModuleChecker<'a> {
     define_class_fields: bool,
     isolated_modules: bool,
     module_kind: crate::compiler::ModuleKind,
+    selected_module_kind: crate::compiler::ModuleKind,
     import_attributes: bool,
     es_module_interop: bool,
     jsx_mode: Option<crate::compiler::JsxMode>,
     experimental_decorators: bool,
+    emit_decorator_metadata: bool,
     jsx_factory: Option<String>,
     jsx_fragment_factory: Option<String>,
     jsx_pragmas: crate::jsx::Pragmas,
@@ -125,12 +139,14 @@ pub(super) struct ModuleChecker<'a> {
     /// Inference uses `&self`; checked validation emits its first failure.
     record_spread_inference_failure: Cell<Option<(usize, usize, RecordSpreadFailure)>>,
     generic_inference_failure: Cell<Option<SourceSpan>>,
+    instantiation: instantiation::Failures,
     return_inference: return_inference::ReturnInference,
 }
 
 mod binding;
 mod decorators;
 mod expressions;
+mod instantiation;
 mod jsx;
 mod return_inference;
 pub(in crate::checker) use binding::declared_function_type;

@@ -18,12 +18,13 @@ pub use crate::parser::Type;
 
 mod interfaces;
 use interfaces::merge_interface_values;
-mod inference;
+pub(crate) mod inference;
 use inference::infer_call_substitutions;
 
 mod checking;
 mod reexports;
 pub(crate) use checking::check_incremental;
+pub(crate) use reexports::preferred_namespace_import;
 mod member_calls;
 use member_calls::{
     indexed_call_parts, indexed_call_ranges, member_call_parts, member_call_ranges,
@@ -31,11 +32,22 @@ use member_calls::{
 mod decorator_types;
 pub(crate) use decorator_types::replacement_type as decorator_replacement_type;
 mod properties;
+mod recovery;
 mod scopes;
-pub(crate) use scopes::emission::{lexical_emission, top_level_await, LexicalEmission};
+pub(crate) use recovery::recovery_value_diagnostics;
+pub(crate) use scopes::emission::{
+    lexical_emission, module_value_reference_positions, non_namespace_value_ranges,
+    runtime_import_uses, top_level_await, LexicalEmission,
+};
 pub(crate) use scopes::flow::VERSION as FLOW_VERSION;
-pub(crate) const CLASS_SURFACE_VERSION: &str = "class-surface-v3";
-pub(crate) const MODULE_EXPORTS_VERSION: &str = "module-exports-v4";
+pub(crate) const CLASS_SURFACE_VERSION: &str = "class-surface-v5";
+pub(crate) const MODULE_EXPORTS_VERSION: &str = "module-exports-v12";
+pub(crate) const STRUCTURAL_BOUNDARIES_VERSION: &str = "bluets-structural-boundaries/6";
+pub(crate) const OVERLOAD_CHAINS_VERSION: &str = "bluets-overload-chains/4";
+pub(crate) const RETURN_CONTEXT_VERSION: &str = "bluets-return-context/8";
+pub(crate) const ERASED_TYPE_REGIONS_VERSION: &str = "bluets-erased-type-regions/1";
+mod computed_keys;
+pub(crate) mod tuple_compositions;
 pub(crate) const VALUE_BOUNDARIES_VERSION: &str = "value-boundaries-v1";
 mod type_operators;
 mod type_relations;
@@ -43,12 +55,12 @@ use properties::{
     contains_readonly_member, mutation_field_type, property_type, property_write_type,
     readonly_property, PropertyType, TypeExpansionBudget,
 };
-pub(crate) use type_relations::type_label;
 use type_relations::{
     accepts_strict_unknown, canonical_parameter_references, expand_concrete_tuple_spreads,
-    instantiate_named, is_assignable, tuple_type_at_length, type_identity, TupleSpreadError,
+    instantiate_named, is_assignable, tuple_type_at_length, TupleSpreadError,
 };
 pub(crate) use type_relations::{complete_type_arguments, substitute_type};
+pub(crate) use type_relations::{type_identity, type_label};
 
 const MAX_LITERAL_INFERENCE_CONTAINERS: usize = 128;
 const MAX_LOGICAL_ASSIGNMENT_INFERENCE_OPERATORS: usize = 128;
@@ -79,12 +91,20 @@ pub struct Symbol {
 
 #[derive(Debug, Clone)]
 pub struct CheckedModule {
+    pub(crate) checking: crate::CheckingOptions,
     pub module: Module,
     pub symbols: Vec<Symbol>,
     /// Return types inferred without changing source annotations or runtime policy.
     pub(crate) inferred_returns: BTreeMap<usize, Type>,
     pub(crate) inferred_parameters: BTreeMap<usize, Type>,
+    pub(crate) inferred_fields: BTreeMap<usize, Type>,
+    /// Fresh literal call results keep their precision for checking, but widen
+    /// mutable declaration unions just as literal initializers do.
+    pub(crate) fresh_variables: BTreeSet<usize>,
     pub(crate) class_expression_surfaces: BTreeMap<String, ClassExpressionSurface>,
+    /// Implementations whose public overloads belong to the same global symbol
+    /// in another source file. Their own declaration file is still emitted.
+    pub(crate) global_overload_implementations: BTreeSet<usize>,
     /// The namespaces the module exports, as an importer binds them.
     pub(crate) namespace_exports: BTreeMap<String, NamespaceExport>,
     /// Checked runtime bindings, retained for incremental importers.
@@ -231,6 +251,10 @@ struct AmbientDeclarations {
     type_namespaces: Vec<crate::parser::NamespaceDeclaration>,
     values: BTreeMap<String, Type>,
     functions: BTreeMap<String, Vec<FunctionSignature>>,
+    classes: BTreeMap<String, ExportedClass>,
+    function_groups: BTreeMap<String, global_declarations::FunctionGroup>,
+    conflicting_names: BTreeSet<String>,
+    variable_declarations: BTreeMap<String, (crate::VariableKind, SourceSpan)>,
     binding_kinds: BTreeMap<String, scopes::BindingKind>,
 }
 
@@ -242,9 +266,11 @@ fn ambient_declarations(
 ) -> (AmbientDeclarations, Vec<Diagnostic>) {
     let mut ambient = AmbientDeclarations {
         enforce_types,
+        function_groups: global_declarations::function_groups(project),
         ..AmbientDeclarations::default()
     };
-    let mut diagnostics = Vec::new();
+    let (conflicting_names, mut diagnostics) = global_declarations::diagnose(project);
+    ambient.conflicting_names = conflicting_names;
     ambient::seed_value_query_contexts(project, &mut ambient);
     ambient::collect_contexts(
         project,
@@ -258,14 +284,9 @@ fn ambient_declarations(
             ambient.module_types.insert(target.clone(), types.clone());
         }
     }
-    for module_id in project
-        .ambient_declaration_modules
-        .union(&project.referenced_declaration_modules)
-    {
-        let Some(module) = project.modules.get(module_id) else {
-            continue;
-        };
-        if ambient::has_module_syntax(&module.declarations) {
+    for id in checking::dependency_order(project) {
+        let module = &project.modules[&id];
+        if project.is_external_module(module) {
             continue;
         }
         ambient::insert_body(
@@ -275,7 +296,8 @@ fn ambient_declarations(
             &mut diagnostics,
         );
     }
-    for module in project.modules.values() {
+    for id in checking::dependency_order(project) {
+        let module = &project.modules[&id];
         ambient::collect_augmentations(
             project,
             &module.declarations,
@@ -295,6 +317,23 @@ fn insert_ambient_type(
     definition: TypeDefinition,
     span: &SourceSpan,
 ) {
+    if let Some(existing) = ambient.types.get_mut(name) {
+        if matches!(
+            (existing.kind, definition.kind),
+            (TypeDefinitionKind::Class, TypeDefinitionKind::Interface)
+                | (TypeDefinitionKind::Interface, TypeDefinitionKind::Class)
+        ) {
+            let merged = merge_interface_values(&existing.value, &definition.value);
+            if definition.kind == TypeDefinitionKind::Class {
+                *existing = definition;
+            }
+            existing.value = merged;
+            return;
+        }
+        if ambient.conflicting_names.contains(name) {
+            return;
+        }
+    }
     if definition.kind == TypeDefinitionKind::Interface {
         if let Some(existing) = ambient
             .types
@@ -329,6 +368,9 @@ fn insert_ambient_value(
     value: Type,
     span: &SourceSpan,
 ) {
+    if ambient.conflicting_names.contains(name) && ambient.values.contains_key(name) {
+        return;
+    }
     if ambient.values.insert(name.to_string(), value).is_some() {
         diagnostics.push(Diagnostic::error(
             DiagnosticCode::DuplicateDeclaration,
@@ -343,6 +385,15 @@ fn insert_ambient_function(
     diagnostics: &mut Vec<Diagnostic>,
     function: &FunctionDeclaration,
 ) {
+    if !function.overload
+        && !function.declared
+        && ambient
+            .function_groups
+            .get(&function.name)
+            .is_some_and(|group| group.has_overloads)
+    {
+        return;
+    }
     let signature = FunctionSignature {
         parameters: function.parameters.clone(),
         type_parameters: function.type_parameters.clone(),
@@ -372,7 +423,7 @@ pub(crate) use module::NamespaceExport;
 /// What each module exports as a namespace, by module and exported name.
 type NamespaceExports = BTreeMap<String, BTreeMap<String, NamespaceExport>>;
 mod ambient;
-pub(crate) use ambient::namespace_is_type_only;
+mod global_declarations;
 mod project;
 
 fn interface_value(interface: &InterfaceDeclaration) -> Type {
@@ -412,18 +463,49 @@ fn function_signature_matches(
     max_type_expansions: usize,
     checking: crate::CheckingOptions,
 ) -> Result<bool, ()> {
+    function_signature_matches_in_context(
+        signature,
+        actuals,
+        explicit_type_arguments,
+        aliases,
+        max_type_expansions,
+        checking,
+        None,
+    )
+}
+
+fn function_signature_matches_in_context(
+    signature: &FunctionSignature,
+    actuals: &[Type],
+    explicit_type_arguments: Option<&[Type]>,
+    aliases: &BTreeMap<String, TypeDefinition>,
+    max_type_expansions: usize,
+    checking: crate::CheckingOptions,
+    context: Option<&Type>,
+) -> Result<bool, ()> {
     if !function_signature_accepts_argument_count(signature, actuals.len()) {
         return Ok(false);
     }
     let mut budget = TypeExpansionBudget::new(max_type_expansions);
     budget.checking = checking;
-    let Some(substitutions) = function_call_substitutions(
-        signature,
-        actuals,
-        explicit_type_arguments,
-        aliases,
-        &mut budget,
-    ) else {
+    let substitutions = if explicit_type_arguments.is_none() && context.is_some() {
+        Some(inference::infer_contextual_substitutions(
+            signature,
+            actuals,
+            aliases,
+            &mut budget,
+            context,
+        ))
+    } else {
+        function_call_substitutions(
+            signature,
+            actuals,
+            explicit_type_arguments,
+            aliases,
+            &mut budget,
+        )
+    };
+    let Some(substitutions) = substitutions else {
         return Ok(false);
     };
     if budget.exhausted {
@@ -447,7 +529,42 @@ fn function_signature_matches(
     for (index, actual) in actuals.iter().enumerate() {
         let parameter = function_parameter_for_argument(signature, index)
             .expect("a matching function signature has a parameter for every argument");
-        let expected = call_parameter_expected_type(parameter, &substitutions);
+        let expected = if parameter.rest {
+            let whole = parameter_expected_type(parameter, &substitutions);
+            if index + 1 == actuals.len()
+                && *actual == whole
+                && matches!(&whole, Type::Named {name, ..} if aliases.get(name).is_some_and(|definition| definition.kind == TypeDefinitionKind::Parameter))
+            {
+                return Ok(true);
+            }
+            match type_operators::expanded(&whole, aliases, &mut HashSet::new(), &mut budget) {
+                Type::Tuple(expected) => {
+                    let actual = Type::Tuple(
+                        actuals[index..]
+                            .iter()
+                            .cloned()
+                            .map(crate::parser::TupleTypeElement::required)
+                            .collect(),
+                    );
+                    let matches = is_assignable(
+                        &actual,
+                        &Type::Tuple(expected),
+                        aliases,
+                        &mut HashSet::new(),
+                        &mut budget,
+                    );
+                    return if budget.exhausted {
+                        Err(())
+                    } else {
+                        Ok(matches)
+                    };
+                }
+                Type::Array(element) => *element,
+                _ => call_parameter_expected_type(parameter, &substitutions),
+            }
+        } else {
+            call_parameter_expected_type(parameter, &substitutions)
+        };
         if !is_assignable(actual, &expected, aliases, &mut HashSet::new(), &mut budget) {
             return if budget.exhausted { Err(()) } else { Ok(false) };
         }
@@ -460,7 +577,7 @@ fn function_signature_matches(
 
 fn overload_is_compatible_with_implementation(
     overload: &FunctionDeclaration,
-    implementation: &FunctionDeclaration,
+    implementation: &FunctionSignature,
     aliases: &BTreeMap<String, TypeDefinition>,
     max_type_expansions: usize,
 ) -> Result<bool, ()> {
@@ -507,11 +624,7 @@ fn overload_is_compatible_with_implementation(
         .as_ref()
         .map(|value| substitute_type(value, &overload_substitutions))
         .unwrap_or(Type::Unknown);
-    let expected = implementation
-        .return_type
-        .as_ref()
-        .map(|value| substitute_type(value, &implementation_substitutions))
-        .unwrap_or(Type::Unknown);
+    let expected = substitute_type(&implementation.return_type, &implementation_substitutions);
     let compatible = is_assignable(
         &actual,
         &expected,
@@ -639,7 +752,7 @@ struct DirectCall<'a> {
 
 fn direct_call_parts(tokens: &[Token]) -> Option<DirectCall<'_>> {
     let callee = tokens.first()?;
-    if callee.kind != TokenKind::Identifier {
+    if !callee.is_binding_identifier() {
         return None;
     }
     if tokens.get(1).is_some_and(|token| token.is("(")) {
@@ -712,6 +825,7 @@ fn matching_call_angle_bracket(tokens: &[Token], start: usize) -> Option<usize> 
     for (index, token) in tokens.iter().enumerate().skip(start) {
         match token.text.as_str() {
             "<" => depth += 1,
+            "<<" => depth += 2,
             ">" => {
                 depth = depth.checked_sub(1)?;
                 if depth == 0 {
@@ -725,9 +839,19 @@ fn matching_call_angle_bracket(tokens: &[Token], start: usize) -> Option<usize> 
 }
 
 fn split_call_arguments(tokens: &[Token]) -> Option<Vec<&[Token]>> {
+    split_call_arguments_ignoring(tokens, |_| false)
+}
+
+fn split_call_arguments_ignoring(
+    tokens: &[Token],
+    erased: impl Fn(&Token) -> bool,
+) -> Option<Vec<&[Token]>> {
     let mut depth = 0usize;
     let mut close = None;
     for (index, token) in tokens.iter().enumerate() {
+        if erased(token) {
+            continue;
+        }
         match token.text.as_str() {
             "(" | "[" | "{" => depth += 1,
             ")" if depth == 0 => {
@@ -749,6 +873,9 @@ fn split_call_arguments(tokens: &[Token]) -> Option<Vec<&[Token]>> {
     let mut start = 0usize;
     let mut depth = 0usize;
     for (index, token) in tokens[..close].iter().enumerate() {
+        if erased(token) {
+            continue;
+        }
         match token.text.as_str() {
             "(" | "[" | "{" => depth += 1,
             ")" | "]" | "}" if depth > 0 => depth -= 1,
@@ -759,7 +886,12 @@ fn split_call_arguments(tokens: &[Token]) -> Option<Vec<&[Token]>> {
             _ => {}
         }
     }
-    arguments.push(&tokens[start..close]);
+    // A final separator does not supply an argument. Keep the old invalid-hole
+    // representation when an earlier segment is empty; a trailing comma must
+    // not conceal a leading or middle missing argument.
+    if start < close || arguments.iter().any(|argument| argument.is_empty()) {
+        arguments.push(&tokens[start..close]);
+    }
     Some(arguments)
 }
 
@@ -779,7 +911,7 @@ fn infer_simple(tokens: &[Token], scope: &BTreeMap<String, Type>) -> Type {
         Type::Null
     } else if first.text == "undefined" {
         scope.get("undefined").cloned().unwrap_or(Type::Undefined)
-    } else if first.kind == TokenKind::Identifier {
+    } else if first.is_binding_identifier() {
         scope.get(&first.text).cloned().unwrap_or(Type::Unknown)
     } else {
         Type::Unknown
@@ -822,11 +954,24 @@ fn top_level_binary_parts<'a>(
     operators: &[&str],
     is_explicit_generic_call: impl Fn(usize) -> bool,
 ) -> Option<(&'a [Token], &'a Token, &'a [Token])> {
+    top_level_binary_parts_ignoring(tokens, operators, is_explicit_generic_call, |_| false)
+}
+
+fn top_level_binary_parts_ignoring<'a>(
+    tokens: &'a [Token],
+    operators: &[&str],
+    is_explicit_generic_call: impl Fn(usize) -> bool,
+    erased: impl Fn(&Token) -> bool,
+) -> Option<(&'a [Token], &'a Token, &'a [Token])> {
     let mut depth = 0usize;
     let mut operator_index = None;
     let mut index = 0usize;
     while index < tokens.len() {
         let token = &tokens[index];
+        if erased(token) {
+            index += 1;
+            continue;
+        }
         if token.kind == TokenKind::Identifier && is_explicit_generic_call(token.start) {
             if let Some(close) = explicit_generic_call_close(tokens, index) {
                 index = close + 1;
@@ -875,15 +1020,20 @@ impl ShiftOperator {
 /// Returns the operands and final top-level shift operator. Runtime `>>` and
 /// `>>>` arrive as adjacent `>` tokens because the parser splits generic
 /// closers for type syntax, so recognize only source-contiguous runs here.
-fn top_level_shift_parts(
+fn top_level_shift_parts_ignoring(
     tokens: &[Token],
     is_explicit_generic_call: impl Fn(usize) -> bool,
+    erased: impl Fn(&Token) -> bool,
 ) -> Option<(&[Token], ShiftOperator, &[Token])> {
     let mut depth = 0usize;
     let mut operator = None;
     let mut index = 0usize;
     while index < tokens.len() {
         let token = &tokens[index];
+        if erased(token) {
+            index += 1;
+            continue;
+        }
         if token.kind == TokenKind::Identifier && is_explicit_generic_call(token.start) {
             if let Some(close) = explicit_generic_call_close(tokens, index) {
                 index = close + 1;
@@ -1019,16 +1169,25 @@ fn conditional_expression_parts(tokens: &[Token]) -> Option<(&[Token], &[Token],
     None
 }
 
-fn infer_logical_expression(left: Type, right: Type) -> Type {
-    if left == Type::Boolean && right == Type::Boolean {
-        Type::Boolean
-    } else {
-        merge_conditional_branch_types(left, right)
-    }
+fn infer_logical_expression(left: Type, right: Type, is_or: bool) -> Type {
+    let qualifiers = left.runtime_qualifiers().join(right.runtime_qualifiers());
+    let result =
+        if left.semantic_type() == &Type::Boolean && right.semantic_type() == &Type::Boolean {
+            Type::Boolean
+        } else {
+            let retained = scopes::flow::truthy_type(&left, is_or);
+            retained.map_or(right.clone(), |left| {
+                let merged = merge_conditional_branch_types(left, right);
+                type_operators::union([merged])
+            })
+        };
+    result.with_runtime_qualifiers(qualifiers)
 }
 
 fn infer_additive_expression(operator: &Token, left: Type, right: Type) -> Type {
-    if operator.is("+") && (left == Type::String || right == Type::String) {
+    if operator.is("+")
+        && (left.semantic_type() == &Type::String || right.semantic_type() == &Type::String)
+    {
         Type::String
     } else {
         infer_numeric_binary_expression(left, right)
@@ -1036,9 +1195,11 @@ fn infer_additive_expression(operator: &Token, left: Type, right: Type) -> Type 
 }
 
 fn infer_numeric_binary_expression(left: Type, right: Type) -> Type {
-    if left == Type::Number && right == Type::Number {
+    let left = left.semantic_type();
+    let right = right.semantic_type();
+    if left == &Type::Number && right == &Type::Number {
         Type::Number
-    } else if left == Type::BigInt && right == Type::BigInt {
+    } else if left == &Type::BigInt && right == &Type::BigInt {
         Type::BigInt
     } else {
         Type::Unknown
@@ -1057,19 +1218,23 @@ fn is_strict_equality_primitive_type(value: &Type) -> bool {
 }
 
 fn infer_nullish_coalescing_expression(left: Type, right: Type) -> Type {
-    match exclude_nullish_type(left) {
+    let qualifiers = left.runtime_qualifiers().join(right.runtime_qualifiers());
+    let result = match exclude_nullish_type(left) {
         None => right,
         Some(left) => merge_conditional_branch_types(left, right),
-    }
+    };
+    result.with_runtime_qualifiers(qualifiers)
 }
 
 fn exclude_nullish_type(value: Type) -> Option<Type> {
     match value {
+        Type::RuntimeQualified { .. } => exclude_nullish_type(value.semantic_type().clone())
+            .map(|semantic| semantic.with_runtime_qualifiers(value.runtime_qualifiers())),
         Type::Null | Type::Undefined => None,
         Type::Union(values) => {
             let mut values = values
                 .into_iter()
-                .filter(|value| !matches!(value, Type::Null | Type::Undefined))
+                .filter_map(exclude_nullish_type)
                 .collect::<Vec<_>>();
             match values.len() {
                 0 => None,
@@ -1082,8 +1247,8 @@ fn exclude_nullish_type(value: Type) -> Option<Type> {
 }
 
 fn merge_conditional_branch_types(consequent: Type, alternate: Type) -> Type {
-    if consequent == alternate {
-        consequent
+    if type_identity(&consequent.semantic_clone()) == type_identity(&alternate.semantic_clone()) {
+        consequent.retaining_runtime_qualifiers(&alternate)
     } else {
         Type::Union(vec![consequent, alternate])
     }

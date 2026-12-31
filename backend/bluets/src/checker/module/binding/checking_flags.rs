@@ -56,6 +56,11 @@ impl ModuleChecker<'_> {
                 .filter(|t| t.is("this"))
                 .filter(|token| {
                     let position = function.span.start + token.start;
+                    if self.module.edits.iter().any(|edit| {
+                        edit.replacement.is_empty() && edit.start <= position && position < edit.end
+                    }) {
+                        return false;
+                    }
                     !self.module.class_expressions().any(|expression| {
                         expression.class.span.start <= position
                             && position < expression.class.span.end
@@ -79,12 +84,20 @@ impl ModuleChecker<'_> {
             }
         }
         let returns = return_inference::has_return(&function.body);
+        let declared_body_return = if function.generator {
+            self.generator_context
+                .as_ref()
+                .and_then(|context| context.return_type.clone())
+        } else if function.async_function {
+            function.return_type.as_ref().and_then(promise_value_type)
+        } else {
+            function.return_type.clone()
+        };
         let completes = self.inference_body_completes(&function.body, scope);
         if self.checking.no_implicit_returns
             && function.returns.iter().any(|tokens| !tokens.is_empty())
             && completes
-            && function
-                .return_type
+            && declared_body_return
                 .as_ref()
                 .is_none_or(|t| !matches!(t, Type::Void | Type::Any | Type::Undefined))
         {
@@ -97,7 +110,7 @@ impl ModuleChecker<'_> {
         if !self.checking.strict_null_checks
             && !returns
             && completes
-            && function.return_type.as_ref().is_some_and(|t| {
+            && declared_body_return.as_ref().is_some_and(|t| {
                 !matches!(t, Type::Any | Type::Unknown | Type::Void | Type::Undefined)
             })
         {
@@ -117,6 +130,9 @@ impl ModuleChecker<'_> {
         for range in member_call_ranges(tokens, |start| {
             self.module.generic_call_type_arguments.contains_key(&start)
         }) {
+            if self.nested_runtime_body_contains(tokens, tokens[range.start].start) {
+                continue;
+            }
             let Some(call) = member_call_parts(&tokens[range], |start| {
                 self.module.generic_call_type_arguments.contains_key(&start)
             }) else {
@@ -138,7 +154,7 @@ impl ModuleChecker<'_> {
             else {
                 continue;
             };
-            if let Some(arguments) = split_call_arguments(call.arguments) {
+            if let Some(arguments) = self.call_arguments(call.arguments) {
                 let _ = self.expanded_call_argument_types_for(&arguments, scope, &signatures);
             }
         }
@@ -172,7 +188,7 @@ impl ModuleChecker<'_> {
             let Some(signatures) = signatures else {
                 continue;
             };
-            let Some(arguments) = split_call_arguments(call.arguments) else {
+            let Some(arguments) = self.call_arguments(call.arguments) else {
                 continue;
             };
             let _ = self.expanded_call_argument_types_for(&arguments, scope, &signatures);

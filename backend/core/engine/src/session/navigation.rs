@@ -380,6 +380,7 @@ pub(super) fn begin_gated_request<S: Write>(
     let progressive = matches!(kind, PendingKind::Navigate | PendingKind::NativeLink)
         && crate::async_scripts_enabled();
     thread::spawn(move || {
+        trace_navigation("background-start", tab_id);
         let outcome = gatekeeper_client::check_and_fetch_request(
             tab_id,
             navigation,
@@ -387,6 +388,7 @@ pub(super) fn begin_gated_request<S: Write>(
             navigation_rules,
             progressive,
         );
+        trace_navigation("background-outcome", tab_id);
         let translations = translate_cleared(&outcome, translation.as_ref());
         let _ = tx.send(Completion {
             tab_id,
@@ -396,6 +398,7 @@ pub(super) fn begin_gated_request<S: Write>(
             outcome,
             translations,
         });
+        trace_navigation("completion-sent", tab_id);
     });
     Ok(())
 }
@@ -421,6 +424,7 @@ pub(super) fn reply_success<S: Write>(
     let page = tabs
         .get_mut(tab_id)
         .expect("a navigation reply requires a live tab");
+    trace_navigation("reply-start", tab_id);
     // Search UI is document-local. A history snapshot must not resurrect
     // highlights after the frontend has dismissed the previous find panel.
     page.clear_find();
@@ -439,7 +443,9 @@ pub(super) fn reply_success<S: Write>(
             },
         )?,
     }
+    trace_navigation("navigation-reply-written", tab_id);
     send_frame(page, stream, frame_dir, generation, reply_tab, request_id)?;
+    trace_navigation("frame-written", tab_id);
     if let Some(events) = extension_events {
         // Navigation events are advisory. A stalled extension has at most 16
         // queued notifications and never blocks the session's render owner.
@@ -482,6 +488,7 @@ pub(super) fn apply_completion<S: Write>(
         outcome,
         translations,
     } = completion;
+    trace_navigation("completion-received", tab_id);
     if pending_nav_seq.get(&tab_id) != Some(&seq) {
         return Ok(false); // superseded by a later navigation to this tab
     }
@@ -556,6 +563,7 @@ pub(super) fn apply_completion<S: Write>(
                 redirects,
                 response,
             };
+            trace_navigation("apply-document-start", tab_id);
             let committed = match &kind {
                 PendingKind::History(direction) => tabs.apply_fetched_history_navigation(
                     tab_id,
@@ -589,6 +597,7 @@ pub(super) fn apply_completion<S: Write>(
                     true
                 }
             };
+            trace_navigation("apply-document-end", tab_id);
             if !committed {
                 // The history entry disappeared before completion. This should
                 // only be reachable if an internal caller changes the cursor
@@ -603,7 +612,9 @@ pub(super) fn apply_completion<S: Write>(
             // A configured runner observes the loaded document before its
             // first success reply/frame. This preserves future DOM script
             // semantics while the default session has no runner at all.
+            trace_navigation("synchronize-start", tab_id);
             synchronize_page_script_runtime(page_script_runtime, tabs, script_requests)?;
+            trace_navigation("synchronize-end", tab_id);
             reply_success(
                 tabs,
                 stream,

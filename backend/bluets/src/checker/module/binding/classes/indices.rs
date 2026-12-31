@@ -6,6 +6,8 @@
 
 use super::*;
 
+const ANY_BASE_INDEX_ORIGIN: &str = "<implicit any base>";
+
 pub(super) fn class_indexed_type(class: &ClassDeclaration, is_static: bool, object: Type) -> Type {
     let indices = class
         .members
@@ -125,12 +127,42 @@ impl ModuleChecker<'_> {
                     continue;
                 };
                 *surface = class_indexed_type(class, is_static, surface.clone());
+
+                // A constructor with an `any` base has an implicit string index
+                // unless the class declares its own static index signatures.
+                if is_static
+                    && inherited
+                        .as_ref()
+                        .is_some_and(|base| base.semantic_type() == &Type::Any)
+                    && !matches!(surface, Type::IndexedRecord { .. })
+                {
+                    let span = SourceSpan::new(ANY_BASE_INDEX_ORIGIN, 0, 0);
+                    *surface = Type::IndexedRecord {
+                        object: Box::new(surface.clone()),
+                        indices: vec![crate::parser::IndexSignature {
+                            name: "key".into(),
+                            key: Type::String,
+                            value: Type::Any,
+                            mapped_domain: None,
+                            readonly: false,
+                            key_span: span.clone(),
+                            span,
+                        }],
+                    };
+                    continue;
+                }
+
                 let Some(Type::IndexedRecord {
-                    indices: inherited, ..
+                    indices: mut inherited,
+                    ..
                 }) = inherited
                 else {
                     continue;
                 };
+                // The implicit index belongs to the constructor with the direct `any` base.
+                if is_static {
+                    inherited.retain(|index| index.span.module != ANY_BASE_INDEX_ORIGIN);
+                }
                 if let Type::IndexedRecord { indices, .. } = surface {
                     let own = indices
                         .iter()

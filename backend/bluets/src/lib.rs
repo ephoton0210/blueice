@@ -34,7 +34,10 @@ mod performance;
 pub mod remote_declarations;
 pub mod standard_library;
 mod strict_boundaries;
+mod symbol_keys;
 mod syntax;
+mod type_operator_profiles;
+mod utf16;
 
 pub use authorized_loader::{
     AuthorizedModule, AuthorizedModuleLoader, AuthorizedModuleLoaderError,
@@ -43,9 +46,10 @@ pub use authorized_loader::{
 pub use checker::{CheckedModule, CheckedProject, Symbol, SymbolKind, Type};
 pub use checking_options::CheckingOptions;
 pub use compiler::{
-    compile, is_external_library_module, CompilerLimits, CompilerOptions, EcmaTarget,
-    IncrementalCompiler, IncrementalResult, JsxMode, MapLoader, ModuleKind, ModuleLoader,
-    ModuleSource, NewLine, Project, RuntimePolicy, StrictRuntimeBoundary,
+    compile, compile_program, is_external_library_module, CompilerLimits, CompilerOptions,
+    EcmaTarget, IncrementalCompiler, IncrementalResult, JavaScriptLayout, JsxMode,
+    JsxRuntimeNamespaceResolution, MapLoader, ModuleKind, ModuleLoader, ModuleSource, NewLine,
+    Project, RuntimePolicy, StrictRuntimeBoundary,
 };
 pub use contracts::{
     Contract, ContractError, ContractPlan, ContractValue, ValidationError, ValidationLimits,
@@ -76,16 +80,18 @@ pub use parser::{
     ClassMethodGroup, ConditionalType, Declaration, Decorator, ElementBinding, EnumDeclaration,
     EnumMember, FunctionBodyItem, FunctionCatchClause, FunctionDeclaration, FunctionElseBranch,
     FunctionIfStatement, FunctionTryStatement, FunctionWhileStatement, ImportAttribute,
-    ImportAttributes, ImportDeclaration, IndexSignature, InterfaceDeclaration, MappedModifier,
-    MappedType, Module, NamespaceDeclaration, ObjectBinding, Parameter, ParameterProperty,
-    ParameterPropertyInsertion, ParserLimits, RawDeclaration, TemplateLiteralType,
-    TupleTypeElement, TypeAliasDeclaration, TypeExportDeclaration, TypeParameter, TypePredicate,
-    TypeSignature, UmdExportDeclaration, ValueExportBinding, ValueExportDeclaration,
-    VariableBindingPattern, VariableDeclaration, VariableKind, Variance, Visibility,
+    ImportAttributes, ImportDeclaration, IndexSignature, InterfaceDeclaration, IntrinsicKind,
+    IntrinsicType, MappedModifier, MappedType, Module, NamespaceDeclaration, ObjectBinding,
+    Parameter, ParameterProperty, ParameterPropertyInsertion, ParserLimits, RawDeclaration,
+    StringMappingType, TemplateLiteralType, TupleTypeElement, TypeAliasDeclaration,
+    TypeExportDeclaration, TypeParameter, TypePredicate, TypeSignature, UmdExportDeclaration,
+    ValueExportBinding, ValueExportDeclaration, VariableBindingPattern, VariableDeclaration,
+    VariableKind, Variance, Visibility,
 };
 pub use performance::CompilerPerformance;
 pub use syntax::parse_jsx;
 pub use syntax::{lex, Token, TokenKind};
+pub use utf16::{CaseMapping, StringLiteral, Utf16String};
 
 /// The pinned BlueTS language matrix exposed in emitted fingerprints and
 /// diagnostics.  This is not a claim of complete `tsc` compatibility.

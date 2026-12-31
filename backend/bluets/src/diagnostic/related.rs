@@ -11,6 +11,26 @@ mod declarations;
 mod jsx;
 use declarations::Index;
 
+pub(crate) fn library_context(
+    key: &str,
+    code: u32,
+    arguments: Vec<String>,
+) -> Option<TypeScriptRelatedInformation> {
+    let declaration = super::templates::library_declaration(key)?;
+    let span = SourceSpan::new(&declaration.file, declaration.start, declaration.end);
+    let message = super::mapping::build(code, &span, arguments, "")?.message;
+    Some(TypeScriptRelatedInformation {
+        code,
+        message,
+        span,
+        position: Some(super::TypeScriptPosition {
+            line: declaration.line,
+            column: declaration.column,
+            length: declaration.length,
+        }),
+    })
+}
+
 pub(crate) fn attach(project: &Project, diagnostics: &mut [Diagnostic]) {
     let index = Index::new(project);
     for diagnostic in diagnostics {
@@ -192,10 +212,23 @@ pub(crate) fn attach(project: &Project, diagnostics: &mut [Diagnostic]) {
                             })
                     });
                 let name = if child_type { "children" } else { selected };
-                let props = index.jsx_owner(span, child_type).unwrap_or_default();
-                if let Some(field) = index
+                let props = index
+                    .jsx_owner(span, child_type)
+                    .or_else(|| {
+                        index.import_assignment_owner(span).and_then(|owner| {
+                            let crate::Type::Named { name, .. } = owner else {
+                                return None;
+                            };
+                            Some(name)
+                        })
+                    })
+                    .unwrap_or_default();
+                if let Some((owner, origin)) = index.local_assignment_field(name, span).filter(|_| nested_record) {
+                    push(project, &mut related, 6500, vec![name.into(), super::type_text::render_in(&owner, project)], origin);
+                } else if let Some(field) = index
                     .field(name, &props, &span.module)
                     .filter(|field| (child_type || attribute_type || nested_record)
+                        && (!attribute_type || !props.is_empty())
                         && !(nested_record && project.modules.get(&field.span.module).is_some_and(|module| {
                             module.declarations.iter().any(|declaration| matches!(declaration,
                                 crate::Declaration::TypeAlias(alias) if alias.name == field.owner

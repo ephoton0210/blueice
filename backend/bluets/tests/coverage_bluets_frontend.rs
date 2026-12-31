@@ -311,7 +311,7 @@ fn class_method_groups_report_original_source_checker_failures() {
 }
 
 #[test]
-fn transpile_only_emits_structured_classes_and_still_refuses_unstructured_ones() {
+fn transpile_only_emits_structured_classes_and_generator_methods() {
     let compile_transpile = |source: &str| {
         compile(
             ENTRY,
@@ -327,15 +327,18 @@ fn transpile_only_emits_structured_classes_and_still_refuses_unstructured_ones()
         "fixtures/typescript_oracle/class-method-overloads/main.ts"
     ));
     assert!(structured.output.is_some(), "{:#?}", structured.diagnostics);
-    // A member the parser cannot erase is refused even without checking.
+    // Computed members and generator syntax are structurally retained.
     let computed = compile_transpile("class A { ['x'] = 1; }");
     assert!(computed.output.is_some(), "{:?}", computed.diagnostics);
     let unstructured = compile_transpile("class A { *generate() {} }");
-    assert!(unstructured.output.is_none());
-    assert!(unstructured
-        .diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic.code == DiagnosticCode::UnsupportedSyntax));
+    assert!(
+        unstructured.diagnostics.is_empty(),
+        "{:?}",
+        unstructured.diagnostics
+    );
+    assert!(unstructured.output.unwrap().artifacts[ENTRY]
+        .javascript
+        .contains("*generate()"));
 }
 
 #[test]
@@ -4106,10 +4109,6 @@ fn unsupported_and_misplaced_syntax_is_diagnosed_not_passed_through() {
             "`abstract` declarations are not in the initial BlueTS matrix",
         ),
         (
-            "function make() { class Local {} }",
-            "`class` is not in the initial BlueTS matrix",
-        ),
-        (
             "if (true) { enum State { Ready } }",
             "an `enum` declared inside a body is not supported yet",
         ),
@@ -4205,7 +4204,6 @@ fn syntax_errors_carry_a_precise_expectation() {
         ("interface A<T extends> { a: T }", "expected a type"),
         ("interface A<T = > { a: T }", "expected a type"),
         ("interface A<T { a: T }", "expected `>`"),
-        ("type = number;", "expected a type alias name"),
         ("type A<T> = ;", "expected a type"),
         ("type A = ", "expected a type"),
         ("function () {}", "expected a function name"),
@@ -4230,14 +4228,12 @@ fn syntax_errors_carry_a_precise_expectation() {
     ] {
         assert_rejected(source, "BTS1000", message);
     }
-    // A flat destructured parameter is valid; a nested one is unsupported syntax.
+    // Bare `type` is a contextual value here, not a malformed alias declaration.
+    assert_rejected("type = number;", "BTS3001", "cannot find name `type`");
+    // Flat and nested destructured parameters are both retained structurally.
     assert_accepted("declare type A = number; const answer: A = 42;");
     assert_accepted("function f({ a }: { a: number }): number { return a; }");
-    assert_rejected(
-        "function f({ a: { b } }: { a: { b: number } }): number { return b; }",
-        "BTS1001",
-        "this destructuring pattern is not supported yet",
-    );
+    assert_accepted("function f({ a: { b } }: { a: { b: number } }): number { return b; }");
 }
 
 #[test]
@@ -4414,6 +4410,7 @@ fn supported_programs_are_accepted() {
         "function f() { const x: number = 1; let y: string = 'a'; var z = 3; return x; }",
         "function f() { if (true) { return 1; } return 2; }",
         "function f() { return; }",
+        "function make() { class Local {} }",
         "export function f(): number { return 1; }",
         "const a = 1; export { a };",
         "export type X = number; export interface Y {}",
@@ -5406,18 +5403,16 @@ fn class_output_stays_atomic_and_refuses_unstructured_classes() {
         .iter()
         .any(|diagnostic| diagnostic.code == DiagnosticCode::TypeMismatch));
 
-    // A class with a member outside the structured grammar cannot be emitted
-    // faithfully, so it stays refused.
+    // Generator methods now retain structured syntax and declaration metadata.
     let opaque = compile(
         ENTRY,
         &MapLoader::from([ModuleSource::new(ENTRY, "class A { *generate() {} }")]),
         emit_all_artifacts_options(),
     );
-    assert!(opaque.output.is_none());
-    assert!(opaque
-        .diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic.code == DiagnosticCode::UnsupportedSyntax));
+    assert!(opaque.diagnostics.is_empty(), "{:?}", opaque.diagnostics);
+    assert!(opaque.output.unwrap().artifacts[ENTRY]
+        .javascript
+        .contains("*generate()"));
 
     // Structured methods infer their declaration result from the body.
     let untyped = compile(
@@ -5755,28 +5750,23 @@ fn an_assignment_to_a_typed_variable_or_element_is_read_against_its_type() {
 
 #[test]
 fn function_annotations_that_survive_erasure_are_refused_before_output() {
-    // Every form below is valid TypeScript whose annotation the parser does
-    // not structurally erase. Emitting it would produce invalid JavaScript, so
-    // it must be refused instead.
-    for source in [
-        "export const h = <T>({ x: { y } }) => y;",
-        "export class C { *m(a: number) { yield a; } }",
-    ] {
-        let result = compile(
-            ENTRY,
-            &MapLoader::from([ModuleSource::new(ENTRY, source)]),
-            CompilerOptions::default(),
-        );
-        assert!(result.output.is_none(), "{source}");
-        assert!(
-            result.diagnostics.iter().any(|diagnostic| {
-                diagnostic.code == DiagnosticCode::UnsupportedSyntax
-                    && diagnostic.span.module == ENTRY
-            }),
-            "{source}: {:#?}",
-            result.diagnostics
-        );
-    }
+    // Nested targets are now erased. A rest parameter pattern outside the
+    // retained parameter grammar must still not publish surviving annotations.
+    assert_accepted("export const h = <T>({ x: { y } }) => y;");
+    let source = "export const h = <T>({ x, ...rest }: { x: number; y: number }) => x;";
+    let result = compile(
+        ENTRY,
+        &MapLoader::from([ModuleSource::new(ENTRY, source)]),
+        CompilerOptions::default(),
+    );
+    assert!(result.output.is_none(), "{source}");
+    assert!(
+        result.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == DiagnosticCode::UnsupportedSyntax && diagnostic.span.module == ENTRY
+        }),
+        "{source}: {:#?}",
+        result.diagnostics
+    );
 }
 
 #[test]
@@ -5903,17 +5893,23 @@ fn typed_arrow_functions_are_parsed_erased_and_checked() {
         );
     }
 
-    // Shapes the structured parser does not take stay refused rather than
-    // reaching the output with their annotations.
-    // A nested pattern is outside the supported subset and stays refused.
+    // Nested bindings retain their real projected parameter types.
     let nested = "export const h = ({ x: { y } }: { x: { y: number } }) => y;";
-    let refused = compile_source(nested);
-    assert!(refused.output.is_none(), "{nested}");
+    let accepted = compile_source(nested);
     assert!(
-        refused
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.code == DiagnosticCode::UnsupportedSyntax),
+        accepted.diagnostics.is_empty(),
+        "{nested}: {:?}",
+        accepted.diagnostics
+    );
+    assert!(accepted.output.is_some());
+    let rejected =
+        compile_source("export const h = ({ x: { y } }: { x: { y: number } }): string => y;");
+    assert!(rejected.output.is_none());
+    assert!(
+        rejected.diagnostics.iter().any(|diagnostic| diagnostic
+            .typescript
+            .as_ref()
+            .is_some_and(|ts| ts.code == 2322)),
         "{nested}"
     );
 }
@@ -6608,15 +6604,23 @@ fn destructured_parameters_are_parsed_erased_typed_and_checked() {
         );
     }
 
-    // Rest, computed and nested patterns are outside the supported subset.
+    // Rest and computed parameter patterns keep their existing boundary.
     for source in [
         "export const h = ({ a, ...rest }: { a: number; b: number }) => a;",
         "export const h = ({ [\"a\"]: a }: { a: number }) => a;",
-        "export const h = ([a, [b]]: [number, [number]]) => a;",
     ] {
         let refused = compile_source(source);
         assert!(refused.output.is_none(), "{source}");
     }
+    let nested = compile_source("export const h = ([a, [b]]: [number, [number]]) => a;");
+    assert!(nested.diagnostics.is_empty(), "{:?}", nested.diagnostics);
+    assert!(nested.output.is_some());
+    let rejected = compile_source("export const h = ([a, [b]]: [number, [number]]): string => b;");
+    assert!(rejected.output.is_none());
+    assert!(rejected
+        .diagnostics
+        .iter()
+        .any(|d| d.typescript.as_ref().is_some_and(|ts| ts.code == 2322)));
 }
 
 #[test]
@@ -6956,19 +6960,9 @@ fn generator_functions_are_checked_erased_and_emitted_as_written() {
             "only valid inside a generator function",
         ),
         (
-            "export function* g(): Generator<number> { const a = 1 + (yield 1); return; }",
-            DiagnosticCode::UnsupportedSyntax,
-            "inside a larger expression",
-        ),
-        (
             "export async function* g(): Generator<number> { yield 1; }",
             DiagnosticCode::UnsupportedSyntax,
             "async generator",
-        ),
-        (
-            "export class C { *g(): Generator<number> { yield 1; } }",
-            DiagnosticCode::UnsupportedSyntax,
-            "annotations on functions nested in expressions",
         ),
     ] {
         let rejected = compile_source(source);
@@ -6982,6 +6976,15 @@ fn generator_functions_are_checked_erased_and_emitted_as_written() {
         );
         assert!(rejected.output.is_none(), "{source}");
     }
+    let suspended = compile_source(
+        "export function* g(): Generator<number> { const a = 1 + (yield 1); return; }",
+    );
+    assert!(
+        suspended.diagnostics.is_empty(),
+        "{:?}",
+        suspended.diagnostics
+    );
+    assert!(suspended.output.is_some());
 }
 
 #[test]

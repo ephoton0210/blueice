@@ -18,6 +18,9 @@ impl<'a> ModuleChecker<'a> {
         }) {
             // Constructor validation owns `new receiver.Type(...)`.
             let call = &tokens[range];
+            if self.nested_runtime_body_contains(tokens, call[0].start) {
+                continue;
+            }
             if constructor_call_parts(call).is_none() {
                 self.check_member_call(call, scope, span);
             }
@@ -95,6 +98,11 @@ impl<'a> ModuleChecker<'a> {
             return;
         }
         let base = self.infer_expression(call.receiver, scope);
+        if let [receiver] = call.receiver {
+            if self.flow_nullish_error(receiver, &base) {
+                return;
+            }
+        }
         let mut budget = TypeExpansionBudget::new(self.max_type_expansions);
         let member_type = property_type(
             &base,
@@ -196,7 +204,7 @@ impl<'a> ModuleChecker<'a> {
             );
             return;
         }
-        let Some(arguments) = split_call_arguments(call.arguments) else {
+        let Some(arguments) = self.call_arguments(call.arguments) else {
             return;
         };
         for argument in &arguments {
@@ -210,6 +218,10 @@ impl<'a> ModuleChecker<'a> {
             self.dedupe_diagnostics_since(before);
             return;
         }
+        // Runtime origin restricts mutation; it does not remove callability.
+        // Keep the original value for result inference and inspect only its
+        // semantic shape when validating arguments and overloads.
+        let member_type = member_type.semantic_type().clone();
         let context_signatures = match &member_type {
             Type::Function { parameters, result } => vec![FunctionSignature {
                 parameters: parameters.clone(),
@@ -357,7 +369,7 @@ impl<'a> ModuleChecker<'a> {
             }
             .expect("method signature parameters have annotations");
             if let Some(argument) = arguments.get(index) {
-                if self.check_fresh_properties(argument, expected, scope, argument_span) {
+                if self.check_fresh_argument_properties(argument, expected, scope, argument_span) {
                     continue;
                 }
             }

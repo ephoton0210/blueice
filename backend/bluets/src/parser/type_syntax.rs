@@ -6,6 +6,8 @@
 
 #[path = "type_syntax/callable_objects.rs"]
 mod callable_objects;
+#[path = "type_syntax/imports.rs"]
+mod imports;
 #[path = "type_syntax/operators.rs"]
 mod operators;
 
@@ -35,6 +37,10 @@ impl Parser {
             "this".to_string()
         } else if self.consume("object") {
             "object".to_string()
+        } else if matches!(self.current().text.as_str(), "from" | "async" | "namespace") {
+            let name = self.current().text.clone();
+            self.bump();
+            name
         } else {
             self.require_identifier(message)
         }
@@ -92,7 +98,36 @@ impl Parser {
         }
     }
 
+    /// A nested generic function type can share a lexical `<<` token with
+    /// its containing argument. Split only after entering the type grammar.
+    fn consume_type_open(&mut self) -> bool {
+        if self.peek("<<") {
+            let token = self.current().clone();
+            self.tokens[self.index] = Token {
+                text: "<".into(),
+                end: token.start + 1,
+                ..token.clone()
+            };
+            self.tokens.insert(
+                self.index + 1,
+                Token {
+                    text: "<".into(),
+                    start: token.start + 1,
+                    ..token
+                },
+            );
+        }
+        self.consume("<")
+    }
+
     pub(super) fn parse_type_parameters(&mut self) -> Vec<TypeParameter> {
+        self.parse_type_parameters_in_context(false)
+    }
+
+    pub(super) fn parse_type_parameters_in_context(
+        &mut self,
+        object_method: bool,
+    ) -> Vec<TypeParameter> {
         if !self.consume("<") {
             return Vec::new();
         }
@@ -112,9 +147,23 @@ impl Parser {
                 None
             };
             let name = self.require_identifier("expected a type parameter name");
-            let constraint = self
-                .consume("extends")
-                .then(|| self.parse_type_until(&["=", ",", ">"]));
+            let constraint = self.consume("extends").then(|| {
+                if object_method && self.peek(">") {
+                    // In a method head the native grammar reports the absent
+                    // constraint as an expression error at the closing angle.
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            DiagnosticCode::ParseError,
+                            self.current().span(&self.id),
+                            "expected a constraint after `extends`",
+                        )
+                        .with_typescript(1109, Vec::new()),
+                    );
+                    Type::Unknown
+                } else {
+                    self.parse_type_until(&["=", ",", ">"])
+                }
+            });
             let default = self
                 .consume("=")
                 .then(|| self.parse_type_until(&[",", ">"]));
@@ -243,6 +292,7 @@ impl Parser {
     }
 
     pub(super) fn parse_union(&mut self, stop: &[&str]) -> Type {
+        self.consume("|");
         let mut values = vec![self.parse_intersection(stop)];
         while self.consume("|") {
             values.push(self.parse_intersection(stop));
@@ -255,6 +305,7 @@ impl Parser {
     }
 
     pub(super) fn parse_intersection(&mut self, stop: &[&str]) -> Type {
+        self.consume("&");
         let mut values = vec![self.parse_type_primary(stop)];
         while self.consume("&") {
             values.push(self.parse_type_primary(stop));
@@ -358,7 +409,12 @@ impl Parser {
                         );
                     }
                 }
-                if rest && !matches!(annotation, Type::Array(_) | Type::Named { .. }) {
+                if rest
+                    && !matches!(
+                        annotation,
+                        Type::Array(_) | Type::Named { .. } | Type::Infer(_)
+                    )
+                {
                     self.unsupported(
                         SourceSpan::new(&self.id, start, end),
                         "tuple rest element must have an array or named tuple annotation",
@@ -457,6 +513,16 @@ impl Parser {
             Type::Null
         } else if self.consume("undefined") {
             Type::Undefined
+        } else if self.peek("import") {
+            self.parse_import_type(false)
+        } else if self.peek("typeof")
+            && self
+                .tokens
+                .get(self.index + 1)
+                .is_some_and(|token| token.is("import"))
+        {
+            self.bump();
+            self.parse_import_type(true)
         } else if self.consume("typeof") {
             let start = self.current().start;
             let mut name = self.consume_identifier_or_keyword().unwrap_or_else(|| {
@@ -506,7 +572,7 @@ impl Parser {
                 });
             }
             let mut arguments = Vec::new();
-            if self.consume("<") {
+            if self.consume_type_open() {
                 while !self.at_eof() && !self.consume(">") {
                     arguments.push(self.parse_type_until(&[",", ">"]));
                     if !self.consume(",") {
@@ -653,9 +719,7 @@ impl Parser {
 
     pub(super) fn consume_identifier(&mut self) -> Option<String> {
         // Contextual TypeScript words can still name a binding or a type.
-        if self.current().kind == TokenKind::Identifier
-            || matches!(self.current().text.as_str(), "of" | "type")
-        {
+        if self.current().is_binding_identifier() {
             let value = self.current().text.clone();
             self.bump();
             Some(value)
@@ -678,6 +742,16 @@ impl Parser {
     }
 
     pub(super) fn consume(&mut self, text: &str) -> bool {
+        // Rescan a generic closer only in a type-closing context. Runtime
+        // comparisons keep their original >= token and source provenance.
+        if text == ">" && self.peek(">=") {
+            let mut equal = self.current().clone();
+            equal.text = "=".into();
+            equal.start += 1;
+            self.tokens[self.index].text = ">".into();
+            self.tokens[self.index].end -= 1;
+            self.tokens.insert(self.index + 1, equal);
+        }
         if self.peek(text) {
             self.bump();
             true

@@ -6,6 +6,75 @@
 
 use super::*;
 
+impl ModuleChecker<'_> {
+    pub(in crate::checker::module) fn check_tuple_index_reads(
+        &mut self,
+        tokens: &[Token],
+        scope: &BTreeMap<String, Type>,
+        span: &SourceSpan,
+    ) {
+        let execution = self
+            .scopes
+            .as_ref()
+            .map(|scopes| scopes.flow_execution(span.start));
+        for open in 1..tokens.len() {
+            let receiver = &tokens[open - 1];
+            if !tokens[open].is("[")
+                || receiver.kind != TokenKind::Identifier
+                || open
+                    .checked_sub(2)
+                    .is_some_and(|previous| tokens[previous].is(".") || tokens[previous].is("?."))
+                || self
+                    .scopes
+                    .as_ref()
+                    .is_some_and(|scopes| Some(scopes.flow_execution(receiver.start)) != execution)
+            {
+                continue;
+            }
+            let Some(close) = crate::checker::scopes::targets::close(tokens, open) else {
+                continue;
+            };
+            let Some(index) = canonical_index_key(&tokens[open + 1..close]) else {
+                continue;
+            };
+            let original = self.infer_expression(&tokens[open - 1..open], scope);
+            let mut value = original.semantic_type().clone();
+            let mut budget = TypeExpansionBudget::new(self.max_type_expansions);
+            let mut visited = HashSet::new();
+            while let Some(expanded) =
+                instantiate_named(&value, &self.types, &mut visited, &mut budget, "tuple read")
+            {
+                value = expanded.semantic_type().clone();
+            }
+            let tuple = match &value {
+                Type::Readonly(value) => value.semantic_type(),
+                value => value,
+            };
+            let Type::Tuple(elements) = tuple else {
+                continue;
+            };
+            if index < elements.len() || elements.iter().any(|element| element.rest) {
+                continue;
+            }
+            let label = crate::diagnostic::type_text::render_in(
+                &crate::checker::tuple_compositions::display_type(&original, self.checking),
+                self.project,
+            );
+            self.typescript_type_error(
+                &SourceSpan::new(
+                    &self.module.id,
+                    tokens[open + 1].start,
+                    tokens[close - 1].end,
+                ),
+                format!("tuple type `{label}` has no element at index {index}"),
+                DiagnosticCode::TypeMismatch,
+                2493,
+                vec![label, elements.len().to_string(), index.to_string()],
+            );
+        }
+    }
+}
+
 /// Preserve every declared possibility rather than losing readonly types in
 /// an inferred local alias. A canonical index selects one tuple element;
 /// otherwise a heterogeneous container yields a union of its value types.
@@ -17,6 +86,10 @@ pub(in crate::checker::module) fn indexed_value_type(
     budget: &mut TypeExpansionBudget,
 ) -> Type {
     match value {
+        Type::RuntimeQualified { semantic, .. } => {
+            indexed_value_type(semantic, index, aliases, visited, budget)
+                .with_runtime_qualifiers(value.runtime_qualifiers())
+        }
         Type::Readonly(value) => indexed_value_type(value, index, aliases, visited, budget),
         Type::IndexedRecord { indices, .. } => {
             alternatives_type(indices.iter().map(|index| index.value.clone()).collect())
@@ -29,6 +102,16 @@ pub(in crate::checker::module) fn indexed_value_type(
             }
         }
         Type::Tuple(values) => {
+            // A fixed prefix does not depend on the length or element types
+            // of a later symbolic tail. Avoid expanding U in [first: T, ...U]
+            // just to read position zero; retain optional/unchecked rules.
+            if let (Some(index), Some(rest)) =
+                (index, values.iter().position(|element| element.rest))
+            {
+                if index < rest {
+                    return tuple_read_type(values, Some(index), budget.checking);
+                }
+            }
             if values.iter().any(|element| {
                 element.rest && matches!(element.annotation, Type::Named { .. } | Type::Tuple(_))
             }) {
@@ -37,9 +120,9 @@ pub(in crate::checker::module) fn indexed_value_type(
                 else {
                     return Type::Unknown;
                 };
-                alternatives_type(tuple_indexed_candidates(&expanded, index))
+                tuple_read_type(&expanded, index, budget.checking)
             } else {
-                alternatives_type(tuple_indexed_candidates(values, index))
+                tuple_read_type(values, index, budget.checking)
             }
         }
         Type::Record(fields) if index.is_none() => alternatives_type(
@@ -69,6 +152,42 @@ pub(in crate::checker::module) fn indexed_value_type(
             }
         }
         _ => Type::Unknown,
+    }
+}
+
+fn tuple_read_type(
+    values: &[TupleTypeElement],
+    index: Option<usize>,
+    checking: crate::CheckingOptions,
+) -> Type {
+    let mut candidates = tuple_indexed_candidates(values, index);
+    if checking.no_unchecked_indexed_access
+        && (index.is_none()
+            || values
+                .iter()
+                .position(|element| element.rest)
+                .is_some_and(|rest| index.is_some_and(|index| index >= rest)))
+    {
+        candidates.push(Type::Undefined);
+    }
+    let value = crate::checker::type_operators::union(candidates);
+    if let Type::Union(mut parts) = value {
+        if parts.iter().all(|part| {
+            matches!(
+                part,
+                Type::String | Type::Number | Type::Boolean | Type::Undefined
+            )
+        }) {
+            parts.sort_by_key(|part| match part {
+                Type::String => 0,
+                Type::Number => 1,
+                Type::Boolean => 2,
+                _ => 3,
+            });
+        }
+        Type::Union(parts)
+    } else {
+        value
     }
 }
 

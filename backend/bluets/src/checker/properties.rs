@@ -7,10 +7,49 @@
 use super::{instantiate_named, Type, TypeDefinition, TypeDefinitionKind};
 use std::collections::{BTreeMap, HashSet};
 
+fn intersection_properties(values: Vec<Type>) -> Type {
+    let mut unique = Vec::new();
+    for value in values {
+        if !unique.contains(&value) {
+            unique.push(value);
+        }
+    }
+    if unique.len() == 1 {
+        return unique.pop().expect("one property type");
+    }
+    if unique
+        .iter()
+        .all(|value| matches!(value, Type::Union(parts) if parts.contains(&Type::Undefined)))
+    {
+        let parts = unique
+            .into_iter()
+            .map(|value| {
+                let Type::Union(parts) = value else {
+                    unreachable!()
+                };
+                super::type_operators::union(
+                    parts.into_iter().filter(|value| *value != Type::Undefined),
+                )
+            })
+            .collect::<Vec<_>>();
+        if parts.contains(&Type::Never) {
+            return Type::Undefined;
+        }
+        return super::type_operators::union([Type::Intersection(parts), Type::Undefined]);
+    }
+    Type::Intersection(unique)
+}
+
 pub(super) struct TypeExpansionBudget {
     pub(super) checking: crate::CheckingOptions,
     remaining: usize,
     pub(super) exhausted: bool,
+    active_instantiations: HashSet<String>,
+    /// A repeated demanded operation is a semantic error, independent of the
+    /// owner's configured work limit. Keep its type identity for error recovery.
+    pub(super) instantiation_failure: Option<Type>,
+    /// Immutable alias dependency queries can be reused within one work slot.
+    pub(super) conditional_argument_slots: BTreeMap<String, HashSet<String>>,
 }
 
 impl TypeExpansionBudget {
@@ -19,10 +58,16 @@ impl TypeExpansionBudget {
             checking: crate::CheckingOptions::legacy(),
             remaining: limit,
             exhausted: false,
+            active_instantiations: HashSet::new(),
+            instantiation_failure: None,
+            conditional_argument_slots: BTreeMap::new(),
         }
     }
 
     pub(super) fn consume(&mut self) -> bool {
+        if self.instantiation_failure.is_some() {
+            return false;
+        }
         if let Some(remaining) = self.remaining.checked_sub(1) {
             self.remaining = remaining;
             true
@@ -30,6 +75,22 @@ impl TypeExpansionBudget {
             self.exhausted = true;
             false
         }
+    }
+
+    pub(super) fn enter_instantiation(&mut self, value: &Type) -> Option<String> {
+        if self.exhausted || self.instantiation_failure.is_some() {
+            return None;
+        }
+        let key = super::type_relations::type_identity(value);
+        if !self.active_instantiations.insert(key.clone()) {
+            self.instantiation_failure = Some(value.clone());
+            return None;
+        }
+        Some(key)
+    }
+
+    pub(super) fn leave_instantiation(&mut self, key: &str) {
+        self.active_instantiations.remove(key);
     }
 }
 
@@ -73,6 +134,23 @@ fn property_type_with_access(
     budget: &mut TypeExpansionBudget,
     writing: bool,
 ) -> PropertyType {
+    if let Type::RuntimeQualified { semantic, .. } = value {
+        if !budget.consume() {
+            return PropertyType::Exhausted;
+        }
+        return match property_type_with_access(
+            semantic, property, aliases, visited, budget, writing,
+        ) {
+            PropertyType::Found {
+                value: property_value,
+                readonly,
+            } => PropertyType::Found {
+                value: property_value.with_runtime_qualifiers(value.runtime_qualifiers()),
+                readonly,
+            },
+            result => result,
+        };
+    }
     if *value == Type::StrictUnknown {
         return PropertyType::Indeterminate;
     }
@@ -161,7 +239,9 @@ fn property_type_with_access(
         }
     }
     let boxed = match value {
-        Type::String => Some(("String", Vec::new())),
+        Type::String | Type::StringLiteral(_) | Type::StringMapping(_) => {
+            Some(("String", Vec::new()))
+        }
         Type::Number => Some(("Number", Vec::new())),
         Type::BigInt => Some(("BigInt", Vec::new())),
         Type::Symbol | Type::UniqueSymbol(_) => Some(("Symbol", Vec::new())),
@@ -202,7 +282,10 @@ fn property_type_with_access(
         Type::Record(fields) | Type::CallableRecord { fields, .. } => {
             let mut values = Vec::new();
             let mut readonly = false;
-            for field in fields.iter().filter(|field| field.name == property) {
+            for field in fields
+                .iter()
+                .filter(|field| super::computed_keys::same(&field.name, property, aliases))
+            {
                 // Keep every same-named signature in declaration order. The
                 // first field preserves the existing simple-lookup budget.
                 if !values.is_empty() && !budget.consume() {
@@ -248,6 +331,7 @@ fn property_type_with_access(
             }
         }
         Type::Named { .. }
+        | Type::InferenceBarrier(_)
         | Type::Conditional(_)
         | Type::Mapped(_)
         | Type::IndexedAccess { .. }
@@ -262,6 +346,10 @@ fn property_type_with_access(
             }
         }
         Type::Union(parts) => {
+            let inferred_records = parts.iter().all(|part| matches!(part,
+                Type::Record(fields) if fields.iter().all(|field| field.span.module == "<inferred>")))
+                && parts.iter().any(|part| matches!(part,
+                    Type::Record(fields) if fields.iter().any(|field| field.name == property)));
             let mut values = Vec::new();
             let mut readonly = false;
             let mut indeterminate = false;
@@ -284,6 +372,7 @@ fn property_type_with_access(
                         values.push(value);
                         readonly |= part_readonly;
                     }
+                    PropertyType::Missing if inferred_records => values.push(Type::Undefined),
                     PropertyType::Missing => return PropertyType::Missing,
                     PropertyType::Indeterminate => indeterminate = true,
                     PropertyType::Exhausted => return PropertyType::Exhausted,
@@ -329,7 +418,7 @@ fn property_type_with_access(
                 let value = if found.len() == 1 {
                     found.pop().expect("one matching property")
                 } else {
-                    Type::Intersection(found)
+                    intersection_properties(found)
                 };
                 PropertyType::Found { value, readonly }
             } else if indeterminate {
@@ -362,6 +451,7 @@ pub(super) fn contains_readonly_member(
             Ok(fields.iter().any(|field| field.readonly))
         }
         Type::Named { .. }
+        | Type::InferenceBarrier(_)
         | Type::Conditional(_)
         | Type::Mapped(_)
         | Type::IndexedAccess { .. }
@@ -417,6 +507,7 @@ pub(super) fn readonly_property(
             }
         }
         Type::Named { .. }
+        | Type::InferenceBarrier(_)
         | Type::Conditional(_)
         | Type::Mapped(_)
         | Type::IndexedAccess { .. }
@@ -494,6 +585,7 @@ pub(super) fn mutation_field_type(
                 }
             }),
         Type::Named { .. }
+        | Type::InferenceBarrier(_)
         | Type::Conditional(_)
         | Type::Mapped(_)
         | Type::IndexedAccess { .. }

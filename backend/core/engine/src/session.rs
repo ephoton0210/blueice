@@ -1092,6 +1092,23 @@ mod extension_bridge;
 use extension_bridge::*;
 mod contexts;
 mod navigation;
+
+fn navigation_trace_enabled() -> bool {
+    std::env::var("BLUEICE_NAV_DIAGNOSTICS").as_deref() == Ok("1")
+}
+
+pub(crate) fn trace_navigation(stage: &'static str, tab: TabId) {
+    static ORIGIN: std::sync::OnceLock<Option<Instant>> = std::sync::OnceLock::new();
+    let Some(origin) = ORIGIN.get_or_init(|| navigation_trace_enabled().then(Instant::now)) else {
+        return;
+    };
+    eprintln!(
+        "core-stage pid={} tab={} elapsed_ms={} stage={stage}",
+        std::process::id(),
+        tab.as_u64(),
+        origin.elapsed().as_millis()
+    );
+}
 mod response_downloads;
 mod windows;
 use navigation::*;

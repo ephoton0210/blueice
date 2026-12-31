@@ -7,10 +7,20 @@
 use super::*;
 
 mod arrays;
+mod indexed_records;
+mod invocations;
 mod records;
+mod regexp;
 mod template_constants;
+pub(super) use records::record_member_end;
 
 impl<'a> ModuleChecker<'a> {
+    fn finish_copied_type(&self, value: Type) -> Type {
+        let mut budget = TypeExpansionBudget::new(self.max_type_expansions);
+        budget.checking = self.checking;
+        self.materialize_result(&value, &BTreeMap::new(), &mut budget)
+    }
+
     /// The type of a top-level chain of `+`/`-` or of `*`/`/`/`%`, folded from the
     /// left, or `None` when `tokens` is not such a chain.
     #[inline(never)]
@@ -23,13 +33,13 @@ impl<'a> ModuleChecker<'a> {
             |start: usize| self.module.generic_call_type_arguments.contains_key(&start);
         for operators in [&["+", "-"][..], &["*", "/", "%"][..]] {
             let Some((mut rest, operator, last)) =
-                top_level_binary_parts(tokens, operators, generic_call)
+                self.expression_binary_parts(tokens, operators, generic_call)
             else {
                 continue;
             };
             let mut chain = vec![(operator, last)];
             while let Some((left, operator, operand)) =
-                top_level_binary_parts(rest, operators, generic_call)
+                self.expression_binary_parts(rest, operators, generic_call)
             {
                 chain.push((operator, operand));
                 rest = left;
@@ -68,19 +78,30 @@ impl<'a> ModuleChecker<'a> {
         Some(context.next_type.clone())
     }
 
-    pub(in crate::checker::module) fn infer_expression(
+    pub(in crate::checker::module) fn infer_expression_inner(
         &self,
         tokens: &[Token],
         scope: &BTreeMap<String, Type>,
     ) -> Type {
         if let [token] = tokens {
-            if token.kind == TokenKind::Identifier || token.is("this") {
+            if token.is_binding_identifier() || token.is("this") {
                 if let Some(value) = self
                     .flow
                     .as_ref()
                     .and_then(|flow| flow.query(self.scopes.as_ref()?, token))
                 {
-                    return value;
+                    let value = if self.checking.strict_null_checks
+                        && matches!(value, Type::Named { .. } | Type::StrictUnknown)
+                        && self.flow.as_ref().is_some_and(|flow| {
+                            self.scopes
+                                .as_ref()
+                                .is_some_and(|scopes| flow.excludes_nullish(scopes, token))
+                        }) {
+                        Type::Intersection(vec![value, Type::Record(Vec::new())])
+                    } else {
+                        value
+                    };
+                    return self.finish_copied_type(value);
                 }
             }
         }
@@ -104,6 +125,9 @@ impl<'a> ModuleChecker<'a> {
             return function;
         }
         let unwrapped = strip_outer_parentheses(tokens);
+        if let Some(value) = self.infer_regexp_literal(unwrapped) {
+            return value;
+        }
         if let Some(expression) = unwrapped
             .first()
             .and_then(|first| self.module.class_expression(first.start))
@@ -149,6 +173,9 @@ impl<'a> ModuleChecker<'a> {
             return Type::Unknown;
         }
         let tokens = strip_outer_parentheses(tokens);
+        if let Some(result) = self.infer_immediate_call(tokens, scope) {
+            return result;
+        }
         if let Some(value) = self
             .flow
             .as_ref()
@@ -185,18 +212,18 @@ impl<'a> ModuleChecker<'a> {
                 return self.infer_function_call(signatures, call.arguments, scope, explicit);
             }
         }
-        if let Some((_, _, result)) = top_level_binary_parts(tokens, &[","], |start| {
+        if let Some((_, _, result)) = self.expression_binary_parts(tokens, &[","], |start| {
             self.module.generic_call_type_arguments.contains_key(&start)
         }) {
             // A sequence evaluates every operand but yields its final value.
             return self.infer_expression(result, scope);
         }
-        if let Some((_, _, assigned)) = top_level_binary_parts(tokens, &["="], |_| false) {
+        if let Some((_, _, assigned)) = self.expression_binary_parts(tokens, &["="], |_| false) {
             // Simple assignment yields the value written to its target.
             return self.infer_expression(assigned, scope);
         }
         if let Some((target, operator, assigned)) =
-            top_level_binary_parts(tokens, &["&&=", "||=", "??="], |_| false)
+            self.expression_binary_parts(tokens, &["&&=", "||=", "??="], |_| false)
         {
             let before = self.infer_expression(target, scope);
             let after = self.infer_expression(assigned, scope);
@@ -239,6 +266,9 @@ impl<'a> ModuleChecker<'a> {
         {
             return Type::Number;
         }
+        if let Some(value) = self.infer_call_chain(tokens, scope) {
+            return value;
+        }
         if let Some(value) = self.infer_indexed_call(tokens, scope) {
             return value;
         }
@@ -260,6 +290,7 @@ impl<'a> ModuleChecker<'a> {
             }
             let base = self.infer_expression(call.receiver, scope);
             let mut budget = TypeExpansionBudget::new(self.max_type_expansions);
+            budget.checking = self.checking;
             let found = property_type(
                 &base,
                 &call.member.text,
@@ -278,9 +309,15 @@ impl<'a> ModuleChecker<'a> {
                 ) {
                     value = expanded;
                 }
-                match value {
-                    Type::Function { result, .. } => return *result,
-                    value @ Type::GenericFunction { .. } => {
+                match value.semantic_type() {
+                    Type::Function { result, .. } => {
+                        let result = result
+                            .as_ref()
+                            .clone()
+                            .with_runtime_qualifiers(value.runtime_qualifiers());
+                        return self.materialize_result(&result, &BTreeMap::new(), &mut budget);
+                    }
+                    Type::GenericFunction { .. } => {
                         let signatures = signatures::callable_signatures(&value, false)
                             .expect("generic function has call signature");
                         let explicit = call.generic.then(|| {
@@ -293,8 +330,8 @@ impl<'a> ModuleChecker<'a> {
                             explicit,
                         );
                     }
-                    Type::Intersection(overloads) => {
-                        if let Some(signatures) = method_overload_signatures(&overloads) {
+                    Type::Intersection(_) => {
+                        if let Some(signatures) = signatures::callable_signatures(&value, false) {
                             return self.infer_function_call(
                                 &signatures,
                                 call.arguments,
@@ -312,7 +349,7 @@ impl<'a> ModuleChecker<'a> {
             return Type::Unknown;
         }
         if let Some(call) =
-            direct_call_parts(tokens).filter(|call| split_call_arguments(call.arguments).is_some())
+            direct_call_parts(tokens).filter(|call| self.call_arguments(call.arguments).is_some())
         {
             if let Some(signatures) =
                 self.inferred_call_signatures(&call.callee.text, call.callee.start, scope)
@@ -344,7 +381,7 @@ impl<'a> ModuleChecker<'a> {
             // known result.
             return Type::Unknown;
         }
-        if let Some((left, _, right)) = top_level_binary_parts(tokens, &["??"], |start| {
+        if let Some((left, _, right)) = self.expression_binary_parts(tokens, &["??"], |start| {
             self.module.generic_call_type_arguments.contains_key(&start)
         }) {
             return infer_nullish_coalescing_expression(
@@ -352,20 +389,22 @@ impl<'a> ModuleChecker<'a> {
                 self.infer_expression(right, scope),
             );
         }
-        if let Some((left, _, right)) = top_level_binary_parts(tokens, &["||"], |start| {
+        if let Some((left, _, right)) = self.expression_binary_parts(tokens, &["||"], |start| {
             self.module.generic_call_type_arguments.contains_key(&start)
         }) {
             return infer_logical_expression(
                 self.infer_expression(left, scope),
                 self.infer_expression(right, scope),
+                true,
             );
         }
-        if let Some((left, _, right)) = top_level_binary_parts(tokens, &["&&"], |start| {
+        if let Some((left, _, right)) = self.expression_binary_parts(tokens, &["&&"], |start| {
             self.module.generic_call_type_arguments.contains_key(&start)
         }) {
             return infer_logical_expression(
                 self.infer_expression(left, scope),
                 self.infer_expression(right, scope),
+                false,
             );
         }
         if let Some(value) = erased_assertion_operand(tokens) {
@@ -387,12 +426,43 @@ impl<'a> ModuleChecker<'a> {
                         .unwrap_or(annotation),
                     value => value,
                 };
+                let actual = self.infer_expression(value, scope);
+                if matches!(actual.semantic_type(), Type::Unknown | Type::StrictUnknown)
+                    || !actual.runtime_qualifiers().is_plain()
+                {
+                    let qualifiers =
+                        actual
+                            .runtime_qualifiers()
+                            .join(crate::parser::RuntimeQualifiers {
+                                opaque: matches!(
+                                    actual.semantic_type(),
+                                    Type::Unknown | Type::StrictUnknown
+                                ),
+                                may_readonly: false,
+                            });
+                    return annotation.clone().with_runtime_qualifiers(qualifiers);
+                }
+                if *target == Type::Never {
+                    return if self.assertion_preserves_runtime_qualifiers(&actual) {
+                        actual
+                    } else {
+                        annotation.clone()
+                    };
+                }
                 if matches!(target, Type::Literal(_))
                     || target.operator_children().is_some()
                     || matches!(target, Type::KeyOf(_) | Type::IndexedAccess { .. })
                 {
                     return annotation.clone();
                 }
+                return if self.assertion_preserves_runtime_qualifiers(&actual)
+                    && !self
+                        .assertion_retains_parameter_projection(value, &actual, annotation, scope)
+                {
+                    actual
+                } else {
+                    annotation.clone()
+                };
             }
             // Both forms disappear from emitted JavaScript. Keep the known
             // runtime receiver type, including readonly host qualifiers,
@@ -400,36 +470,39 @@ impl<'a> ModuleChecker<'a> {
             return self.infer_expression(value, scope);
         }
         for operators in [&["|"][..], &["^"][..], &["&"][..]] {
-            if let Some((left, _, right)) = top_level_binary_parts(tokens, operators, |start| {
-                self.module.generic_call_type_arguments.contains_key(&start)
-            }) {
+            if let Some((left, _, right)) =
+                self.expression_binary_parts(tokens, operators, |start| {
+                    self.module.generic_call_type_arguments.contains_key(&start)
+                })
+            {
                 return infer_numeric_binary_expression(
                     self.infer_expression(left, scope),
                     self.infer_expression(right, scope),
                 );
             }
         }
-        if top_level_binary_parts(
-            tokens,
-            &[
-                "===",
-                "!==",
-                "==",
-                "!=",
-                "<",
-                ">",
-                "<=",
-                ">=",
-                "in",
-                "instanceof",
-            ],
-            |start| self.module.generic_call_type_arguments.contains_key(&start),
-        )
-        .is_some()
+        if self
+            .expression_binary_parts(
+                tokens,
+                &[
+                    "===",
+                    "!==",
+                    "==",
+                    "!=",
+                    "<",
+                    ">",
+                    "<=",
+                    ">=",
+                    "in",
+                    "instanceof",
+                ],
+                |start| self.module.generic_call_type_arguments.contains_key(&start),
+            )
+            .is_some()
         {
             return Type::Boolean;
         }
-        if let Some((left, _, right)) = top_level_shift_parts(tokens, |start| {
+        if let Some((left, _, right)) = self.expression_shift_parts(tokens, |start| {
             self.module.generic_call_type_arguments.contains_key(&start)
         }) {
             return infer_numeric_binary_expression(
@@ -443,7 +516,7 @@ impl<'a> ModuleChecker<'a> {
         if let Some(result) = self.infer_operator_chain(tokens, scope) {
             return result;
         }
-        if let Some((left, _, right)) = top_level_binary_parts(tokens, &["**"], |start| {
+        if let Some((left, _, right)) = self.expression_binary_parts(tokens, &["**"], |start| {
             self.module.generic_call_type_arguments.contains_key(&start)
         }) {
             return infer_numeric_binary_expression(
@@ -502,6 +575,9 @@ impl<'a> ModuleChecker<'a> {
                 if let Some(result) = self.enum_index_type(&owner, inside, scope) {
                     return result;
                 }
+                if let Some(result) = self.computed_read_type(&owner, inside, scope) {
+                    return result;
+                }
             }
             if property.is_none() || index.is_some() {
                 // A computed receiver may still have a known element type.
@@ -525,6 +601,7 @@ impl<'a> ModuleChecker<'a> {
                 return Type::Unknown;
             };
             let mut budget = TypeExpansionBudget::new(self.max_type_expansions);
+            budget.checking = self.checking;
             return match property_type(
                 &owner,
                 property,
@@ -532,7 +609,9 @@ impl<'a> ModuleChecker<'a> {
                 &mut HashSet::new(),
                 &mut budget,
             ) {
-                PropertyType::Found { value, .. } => value,
+                PropertyType::Found { value, .. } => {
+                    self.materialize_result(&value, &BTreeMap::new(), &mut budget)
+                }
                 PropertyType::Missing | PropertyType::Indeterminate | PropertyType::Exhausted => {
                     Type::Unknown
                 }
@@ -547,10 +626,13 @@ impl<'a> ModuleChecker<'a> {
             "undefined" => Type::Undefined,
             "[" => self.infer_array(tokens, scope),
             "{" => self.infer_record(tokens, scope),
-            _ if first.kind == TokenKind::Identifier => {
+            _ if first.is_binding_identifier() => {
                 // A value in scope (a parameter, a local, a catch binding)
                 // shadows a module function of the same name.
                 if tokens.len() == 1 {
+                    if let Some(value @ Type::CallableRecord { .. }) = scope.get(&first.text) {
+                        return self.finish_copied_type(value.clone());
+                    }
                     if let Some(value @ Type::Intersection(parts)) = scope.get(&first.text) {
                         if parts.iter().any(|part| matches!(part, Type::Record(_))) {
                             return value.clone();
@@ -566,7 +648,7 @@ impl<'a> ModuleChecker<'a> {
                         }
                     }
                 }
-                scope.get(&first.text).cloned().unwrap_or(Type::Unknown)
+                self.finish_copied_type(scope.get(&first.text).cloned().unwrap_or(Type::Unknown))
             }
             _ => Type::Unknown,
         }

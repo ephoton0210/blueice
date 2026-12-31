@@ -397,6 +397,21 @@ fn infers_named_interface_properties_in_function_returns() {
 }
 
 #[test]
+fn flow_keeps_union_results_of_function_calls_in_local_bindings() {
+    let result = crate::compile(
+        "memory:///main.ts",
+        &MapLoader::from([ModuleSource::new(
+            "memory:///main.ts",
+            "function choose(flag: boolean) { if (flag) return { left: 42 }; return { right: 'r' }; }\n\
+             const value = choose(true);\n\
+             export const result: number = value.left ?? 42;",
+        )]),
+        CompilerOptions::default(),
+    );
+    assert!(!result.has_errors(), "{:#?}", result.diagnostics);
+}
+
+#[test]
 fn checks_direct_call_and_record_property_boundaries() {
     let result = crate::compile(
         "memory:///main.ts",

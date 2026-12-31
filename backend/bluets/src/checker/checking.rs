@@ -17,7 +17,8 @@ pub(crate) fn check_incremental(
     rechecked: &BTreeSet<String>,
     max_type_expansions: usize,
 ) -> (CheckedProject, Vec<Diagnostic>) {
-    let mut diagnostics = project::declaration_module_diagnostics(project, policy.module_kind);
+    let mut diagnostics =
+        project::declaration_module_diagnostics(project, &policy, max_type_expansions);
     let mut exports = ProjectExports {
         values: BTreeMap::new(),
         types: project::exported_types(project),
@@ -58,7 +59,19 @@ pub(crate) fn check_incremental(
             "RegExp",
             "String",
         ] {
-            if !ambient.types.contains_key(name) {
+            let declared_here = project.modules.get(&project.entry).is_some_and(|module| {
+                !project.is_external_module(module)
+                    && module
+                        .declarations
+                        .iter()
+                        .any(|declaration| match declaration {
+                            Declaration::Interface(interface) => interface.name == name,
+                            Declaration::TypeAlias(alias) => alias.name == name,
+                            Declaration::Class(class) => class.name == name,
+                            _ => false,
+                        })
+            });
+            if !ambient.types.contains_key(name) && !declared_here {
                 diagnostics.push(
                     Diagnostic::error(
                         DiagnosticCode::UnknownType,
@@ -120,6 +133,7 @@ pub(crate) fn check_incremental(
         if !rechecked.contains(module_id) {
             if let Some(previous) = previous.and_then(|previous| previous.modules.get(module_id)) {
                 namespace_exports.insert(module_id.clone(), previous.namespace_exports.clone());
+                namespace_exports = reexports::forward(&origins, &namespace_exports);
                 exports
                     .values
                     .insert(module_id.clone(), previous.value_exports.clone());
@@ -152,12 +166,38 @@ pub(crate) fn check_incremental(
         }
         let exported_namespaces = checker.exported_namespaces();
         let value_exports = checker.exported_values(false);
+        let fresh_variables = checker.inferred_fresh_variables();
         let inferred_returns = checker.inferred_return_types();
         let inferred_parameters = checker.inferred_parameter_types();
+        let inferred_fields = checker.inferred_field_types();
         let class_expression_surfaces = checker.class_expression_surfaces();
+        let global_overload_implementations = if project.is_external_module(module) {
+            BTreeSet::new()
+        } else {
+            module
+                .declarations
+                .iter()
+                .filter_map(|declaration| {
+                    let Declaration::Function(function) = declaration else {
+                        return None;
+                    };
+                    (!function.overload
+                        && !function.declared
+                        && ambient
+                            .function_groups
+                            .get(&function.name)
+                            .is_some_and(|group| group.has_overloads))
+                    .then_some(function.span.start)
+                })
+                .collect()
+        };
         diagnostics.extend(checker.diagnostics);
-        let symbols = checker.symbols;
+        let mut symbols = checker.symbols;
+        for symbol in &mut symbols {
+            symbol.value_type = symbol.value_type.as_ref().map(Type::semantic_clone);
+        }
         namespace_exports.insert(module_id.clone(), exported_namespaces.clone());
+        namespace_exports = reexports::forward(&origins, &namespace_exports);
         exports
             .values
             .insert(module_id.clone(), value_exports.clone());
@@ -166,11 +206,17 @@ pub(crate) fn check_incremental(
         checked_modules.insert(
             module_id.clone(),
             CheckedModule {
+                checking: policy
+                    .checking
+                    .unwrap_or_else(crate::CheckingOptions::legacy),
                 module: module.clone(),
                 symbols,
                 inferred_returns,
                 inferred_parameters,
+                inferred_fields,
+                fresh_variables,
                 class_expression_surfaces,
+                global_overload_implementations,
                 namespace_exports: exported_namespaces,
                 value_exports,
                 value_query_types: value_query_types.clone(),
@@ -187,7 +233,7 @@ pub(crate) fn check_incremental(
 
 /// The modules of a project with every module after the ones it imports (a
 /// cycle is broken where it is first entered).
-fn dependency_order(project: &Project) -> Vec<String> {
+pub(super) fn dependency_order(project: &Project) -> Vec<String> {
     fn visit(project: &Project, id: &str, seen: &mut BTreeSet<String>, order: &mut Vec<String>) {
         if !project.modules.contains_key(id) || !seen.insert(id.to_string()) {
             return;
@@ -201,7 +247,7 @@ fn dependency_order(project: &Project) -> Vec<String> {
     }
     let mut order = Vec::new();
     let mut seen = BTreeSet::new();
-    for id in project.modules.keys() {
+    for id in project.program_roots.iter().chain(project.modules.keys()) {
         visit(project, id, &mut seen, &mut order);
     }
     order

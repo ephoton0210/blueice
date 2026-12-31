@@ -14,7 +14,10 @@
 
 use super::*;
 use crate::parser::{ClassDeclaration, ClassMemberKind, Decorator};
+mod diagnostics;
+mod metadata;
 mod replacements;
+mod signatures;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Target {
@@ -49,12 +52,17 @@ enum Callee {
     Function {
         parameters: Vec<Parameter>,
         result: Type,
+        arguments_checked: bool,
     },
 }
 
 impl<'a> ModuleChecker<'a> {
     pub(super) fn check_class_decorators(&mut self, class: &ClassDeclaration) {
-        if self.experimental_decorators && self.module.class_expression(class.span.start).is_some()
+        if self.experimental_decorators
+            && self
+                .module
+                .class_expression(class.span.start)
+                .is_some_and(|expression| !expression.statement)
         {
             for decorator in class
                 .decorators
@@ -69,6 +77,7 @@ impl<'a> ModuleChecker<'a> {
             }
             return;
         }
+        self.check_metadata_import_annotations(class);
         let scope = self.values.clone();
         // Parameter decorators are legacy only; elsewhere they are not valid.
         for shell in &class.members {
@@ -117,18 +126,29 @@ impl<'a> ModuleChecker<'a> {
                 continue;
             }
             let first = &shell.decorators[0].span;
-            if shell
-                .key
-                .first()
-                .is_some_and(|key| matches!(key.kind, TokenKind::String | TokenKind::Number))
+            if self.experimental_decorators
+                && shell
+                    .key
+                    .first()
+                    .is_some_and(|key| key.text.starts_with('#'))
             {
-                self.type_error(
-                    first,
-                    "decorators on computed or literal member names are not supported yet".into(),
-                    DiagnosticCode::UnsupportedSyntax,
-                );
+                for decorator in &shell.decorators {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            DiagnosticCode::InvalidDeclarationFile,
+                            SourceSpan::new(
+                                &decorator.span.module,
+                                decorator.span.start,
+                                decorator.span.start + 1,
+                            ),
+                            "Decorators are not valid here.",
+                        )
+                        .with_typescript(1206, Vec::new()),
+                    );
+                }
                 continue;
             }
+
             let target = match shell.kind {
                 ClassMemberKind::Constructor
                 | ClassMemberKind::StaticBlock
@@ -200,7 +220,9 @@ impl<'a> ModuleChecker<'a> {
     ) {
         // The expression is ordinary code: its own errors are reported.
         self.check_direct_runtime_expression(&decorator.tokens, scope, &decorator.span);
-        let callee = self.decorator_callee(&decorator.tokens, scope);
+        let callee = self
+            .resolve_decorator_callee(decorator, target, class, member)
+            .unwrap_or_else(|| self.decorator_callee(&decorator.tokens, scope));
         match callee {
             Callee::Unknown => {}
             Callee::NotCallable(actual) => self.type_error(
@@ -211,7 +233,11 @@ impl<'a> ModuleChecker<'a> {
                 ),
                 DiagnosticCode::TypeMismatch,
             ),
-            Callee::Function { parameters, result } => {
+            Callee::Function {
+                parameters,
+                result,
+                arguments_checked,
+            } => {
                 if self.experimental_decorators {
                     self.check_legacy_signature(decorator, target, &parameters, &result);
                     self.check_decorator_replacement(decorator, target, class, member, &result);
@@ -252,7 +278,9 @@ impl<'a> ModuleChecker<'a> {
                 } else {
                     self.check_decorator_replacement(decorator, target, class, member, &result);
                 }
-                self.check_decorator_context(decorator, target, class, member, &parameters);
+                if !arguments_checked {
+                    self.check_decorator_context(decorator, target, class, member, &parameters);
+                }
             }
         }
     }
@@ -382,10 +410,7 @@ impl<'a> ModuleChecker<'a> {
         if let Some(open) = tokens.iter().position(|token| token.is("(")) {
             let callee_tokens = &tokens[..open];
             if callee_tokens.len() == 1 && tokens.last().is_some_and(|token| token.is(")")) {
-                return match self.named_callee(&callee_tokens[0].text, scope) {
-                    Callee::Function { result, .. } => self.callee_of_value(result),
-                    _ => Callee::Unknown,
-                };
+                return self.callee_of_value(self.infer_expression(tokens, scope));
             }
             return Callee::Unknown;
         }
@@ -404,6 +429,7 @@ impl<'a> ModuleChecker<'a> {
             return Callee::Function {
                 parameters: signature.parameters.clone(),
                 result: signature.return_type.clone(),
+                arguments_checked: false,
             };
         }
         match scope.get(name).or_else(|| self.values.get(name)) {
@@ -417,6 +443,7 @@ impl<'a> ModuleChecker<'a> {
             Type::Function { parameters, result } => Callee::Function {
                 parameters,
                 result: *result,
+                arguments_checked: false,
             },
             Type::Number
             | Type::String

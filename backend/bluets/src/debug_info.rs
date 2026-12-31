@@ -4,7 +4,7 @@
 
 //! Static TypeScript debugger metadata independent of a JavaScript VM.
 
-use crate::checker::{type_label, CheckedProject, SymbolKind, Type};
+use crate::checker::{type_identity, type_label, CheckedProject, SymbolKind, Type};
 use crate::compiler::CompilerOptions;
 use crate::contracts::ContractPlan;
 use crate::diagnostic::SourceSpan;
@@ -276,32 +276,47 @@ pub(crate) fn build(checked: &CheckedProject, options: &CompilerOptions) -> Blue
     let mut symbols = Vec::new();
     let mut contracts = Vec::new();
     let mut contracts_by_declaration = BTreeMap::new();
+    let mut spans_by_source = BTreeMap::<&str, Vec<&SourceSpan>>::new();
+    for checked_module in checked.modules.values() {
+        for span in checked_module
+            .symbols
+            .iter()
+            .map(|symbol| &symbol.span)
+            .chain(
+                checked_module.module.declarations.iter().filter_map(
+                    |declaration| match declaration {
+                        Declaration::TypeAlias(alias) => Some(&alias.span),
+                        Declaration::Interface(interface) => Some(&interface.span),
+                        _ => None,
+                    },
+                ),
+            )
+        {
+            spans_by_source.entry(&span.module).or_default().push(span);
+        }
+    }
+    let positions_by_source = checked
+        .modules
+        .iter()
+        .map(|(module_id, checked_module)| {
+            let spans = spans_by_source
+                .remove(module_id.as_str())
+                .unwrap_or_default();
+            (
+                module_id.clone(),
+                SourcePositionIndex::new(&checked_module.module.source, spans),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
 
     for (module_id, checked_module) in &checked.modules {
         let source = source_ids[module_id];
-        let positions = SourcePositionIndex::new(
-            &checked_module.module.source,
-            checked_module
-                .symbols
-                .iter()
-                .map(|symbol| &symbol.span)
-                .chain(
-                    checked_module
-                        .module
-                        .declarations
-                        .iter()
-                        .filter_map(|declaration| match declaration {
-                            Declaration::TypeAlias(alias) => Some(&alias.span),
-                            Declaration::Interface(interface) => Some(&interface.span),
-                            _ => None,
-                        }),
-                ),
-        );
+        let positions = &positions_by_source[module_id];
         let local_contracts = local_contracts(
             module_id,
             source,
             &checked_module.module,
-            &positions,
+            positions,
             &mut contracts,
         );
         contracts_by_declaration.extend(
@@ -321,15 +336,14 @@ pub(crate) fn build(checked: &CheckedProject, options: &CompilerOptions) -> Blue
                 kind: symbol.kind,
                 exported: symbol.exported,
                 span: symbol.span.clone(),
-                location: positions.location(&symbol.span),
+                location: positions_by_source[&symbol.span.module].location(&symbol.span),
                 static_type,
-                source,
-                contract: matches!(symbol.kind, SymbolKind::TypeAlias | SymbolKind::Interface)
-                    .then(|| {
-                        contracts_by_declaration.get(&(module_id.clone(), symbol.name.clone()))
-                    })
-                    .flatten()
-                    .copied(),
+                source: source_ids[&symbol.span.module],
+                contract: (symbol.span.module == *module_id
+                    && matches!(symbol.kind, SymbolKind::TypeAlias | SymbolKind::Interface))
+                .then(|| contracts_by_declaration.get(&(module_id.clone(), symbol.name.clone())))
+                .flatten()
+                .copied(),
             });
         }
     }
@@ -436,11 +450,12 @@ fn intern_type(
     types: &mut Vec<DebugType>,
 ) -> TypeId {
     let display = type_label(value);
-    if let Some(id) = interned_types.get(&display) {
+    let identity = type_identity(value);
+    if let Some(id) = interned_types.get(&identity) {
         return *id;
     }
     let id = TypeId(types.len() as u32);
-    interned_types.insert(display.clone(), id);
+    interned_types.insert(identity, id);
     types.push(DebugType { id, display });
     id
 }
@@ -482,6 +497,25 @@ fn hash(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{source_hash, source_locations_for_spans, SourceId};
+
+    #[test]
+    fn opaque_type_ids_keep_distinct_values_with_identical_display_text() {
+        use crate::{StringLiteral, Type, Utf16String};
+        let high = Type::StringLiteral(StringLiteral::generated(Utf16String::from_units(vec![
+            0xd800,
+        ])));
+        let replacement =
+            Type::StringLiteral(StringLiteral::generated(Utf16String::from_units(vec![
+                0xfffd,
+            ])));
+        let mut ids = std::collections::BTreeMap::new();
+        let mut types = Vec::new();
+        let first = super::intern_type(&high, &mut ids, &mut types);
+        let second = super::intern_type(&replacement, &mut ids, &mut types);
+        assert_ne!(first, second);
+        assert_eq!(types[0].display, types[1].display);
+        assert_eq!(super::intern_type(&high, &mut ids, &mut types), first);
+    }
     use crate::{compile, CompilerOptions, MapLoader, ModuleSource, SourceSpan};
 
     #[test]

@@ -9,30 +9,68 @@ use crate::checker::CheckedModule;
 use crate::parser::{ImportDeclaration, VariableDeclaration, VariableKind};
 use std::collections::BTreeSet;
 
+mod callable_identities;
+mod diagnostics;
+mod origins;
+mod render;
+mod string_mapping;
+mod unions;
+use origins::{
+    declared_function, declares_symbol_value, exported_local, fresh_variable, public_type_name,
+    record_annotation,
+};
+
 pub(super) struct Context<'a> {
+    checked: &'a CheckedModule,
     module: &'a Module,
     project: &'a Project,
     used_imports: BTreeSet<String>,
     variables: BTreeMap<usize, (String, bool)>,
+    annotations: BTreeMap<usize, String>,
     value_types: BTreeMap<String, Type>,
     return_types: BTreeMap<usize, String>,
     parameter_types: BTreeMap<usize, String>,
     private_aliases: BTreeMap<String, String>,
+    interface_fields: BTreeMap<usize, Vec<crate::parser::TypeField>>,
+    checking: crate::CheckingOptions,
+    max_expansions: usize,
+    output_options: CompilerOptions,
+    map_origins: BTreeMap<usize, Type>,
     value_query_types: &'a BTreeMap<String, Type>,
     rendering_queries: BTreeSet<String>,
 }
 
 impl<'a> Context<'a> {
+    pub(super) fn is_global_script(&self) -> bool {
+        !self.project.is_external_module(self.module)
+    }
+
+    pub(super) fn hides_global_implementation(&self, start: usize) -> bool {
+        self.checked
+            .global_overload_implementations
+            .contains(&start)
+    }
+
+    pub(super) fn take_map_origins(&mut self) -> BTreeMap<usize, Type> {
+        std::mem::take(&mut self.map_origins)
+    }
+
     pub(super) fn new(
         checked: &'a CheckedModule,
         project: &'a Project,
+        order: &literal_order::Order,
+        options: &CompilerOptions,
     ) -> Result<Self, Diagnostic> {
         let module = &checked.module;
+        let script = !project.is_external_module(module);
         let mut context = Self {
+            checked,
+            output_options: options.clone(),
             module,
             project,
             used_imports: BTreeSet::new(),
             variables: BTreeMap::new(),
+            annotations: BTreeMap::new(),
             value_types: checked
                 .symbols
                 .iter()
@@ -50,6 +88,10 @@ impl<'a> Context<'a> {
             return_types: BTreeMap::new(),
             parameter_types: BTreeMap::new(),
             private_aliases: BTreeMap::new(),
+            interface_fields: BTreeMap::new(),
+            checking: checked.checking,
+            max_expansions: options.limits.max_type_expansions,
+            map_origins: BTreeMap::new(),
             value_query_types: &checked.value_query_types,
             rendering_queries: BTreeSet::new(),
         };
@@ -58,7 +100,8 @@ impl<'a> Context<'a> {
                 continue;
             };
             if variable.declared
-                || !(variable.exported
+                || !(script
+                    || variable.exported
                     || is_default_export_name(module, &variable.name)
                     || is_value_export_name(module, &variable.name))
             {
@@ -66,6 +109,8 @@ impl<'a> Context<'a> {
             }
             if let Some(annotation) = &variable.annotation {
                 context.references(annotation);
+                let text = context.render(annotation, 0, &variable.span)?;
+                context.annotations.insert(variable.span.start, text);
                 continue;
             }
             let value = checked
@@ -82,14 +127,29 @@ impl<'a> Context<'a> {
                 &checked.class_expression_surfaces,
                 &variable.span,
             )?;
-            let expanded = super::inferred_returns::canonical(&expanded);
+            let expanded =
+                crate::checker::tuple_compositions::display_type(&expanded, checked.checking);
+            let expanded = order.variable(module, variable, &expanded);
+            let expanded = super::inference_literals::declaration_union(
+                expanded,
+                checked.fresh_variables.contains(&variable.span.start),
+            );
+            let expanded = super::inference_literals::inferred_array(expanded);
             let value = &expanded;
+            if options.declaration_map {
+                context
+                    .map_origins
+                    .insert(variable.span.start, value.clone());
+            }
             let value = if variable.kind == VariableKind::Const
                 && matches!(value, Type::Named { name, arguments } if name == "symbol" && arguments.is_empty())
                 && context.fresh_symbol_initializer(variable)
             {
                 "unique symbol".to_string()
             } else if let Some(name) = context.function_initializer(variable) {
+                context.retain(&name);
+                format!("typeof {name}")
+            } else if let Some(name) = context.copied_function_name(value) {
                 context.retain(&name);
                 format!("typeof {name}")
             } else {
@@ -108,9 +168,11 @@ impl<'a> Context<'a> {
                     if text.starts_with(['\'', '"', '`']) || text.parse::<f64>().is_ok() || matches!(text.as_str(), "true" | "false"));
             let initializer = variable.kind == VariableKind::Const
                 && literal
+                && !value.starts_with("import(")
                 && !module.declarations.iter().any(|declaration| matches!(declaration,
                     Declaration::DefaultExport(export) if export.expression && export.name == variable.name))
                 && (!primitive
+                    || checked.fresh_variables.contains(&variable.span.start)
                     || fresh_variable(module, variable, project, &mut BTreeSet::new(), 0));
             context
                 .variables
@@ -119,8 +181,13 @@ impl<'a> Context<'a> {
         // Value imports also appear in annotations, class heritage and signatures.
         for (declaration, _) in super::runtime_declarations(&module.declarations) {
             match declaration {
-                Declaration::TypeAlias(alias) if alias.exported => {
-                    context.references(&alias.value);
+                Declaration::TypeAlias(alias) if script || alias.exported => {
+                    context.references(&Type::GenericFunction {
+                        type_parameters: alias.type_parameters.clone(),
+                        parameters: Vec::new(),
+                        result: Box::new(alias.value.clone()),
+                        span: alias.span.clone(),
+                    });
                 }
                 Declaration::TypeExport(export) if export.specifier.is_none() => {
                     for binding in &export.bindings {
@@ -133,10 +200,18 @@ impl<'a> Context<'a> {
                     }
                 }
                 Declaration::Function(function)
-                    if function.exported
+                    if script
+                        || function.exported
+                        || context.used_imports.contains(&function.name)
                         || is_default_export_name(module, &function.name)
                         || is_value_export_name(module, &function.name) =>
                 {
+                    context.references(&Type::GenericFunction {
+                        type_parameters: function.type_parameters.clone(),
+                        parameters: Vec::new(),
+                        result: Box::new(Type::Void),
+                        span: function.span.clone(),
+                    });
                     for parameter in &function.parameters {
                         if let Some(value) = &parameter.annotation {
                             context.references(value);
@@ -156,7 +231,7 @@ impl<'a> Context<'a> {
                         }
                     } else if let Some(value) = checked.inferred_returns.get(&function.span.start) {
                         let value = super::class_expressions::declaration_type(
-                            &super::inferred_returns::canonical(value),
+                            &order.function(function, value),
                             &checked.class_expression_surfaces,
                             &function.span,
                         )?;
@@ -164,30 +239,56 @@ impl<'a> Context<'a> {
                             &value,
                             &function.type_parameters,
                         );
+                        if options.declaration_map {
+                            context
+                                .map_origins
+                                .insert(function.span.start, value.clone());
+                        }
                         let rendered = context.render(&value, 0, &function.span)?;
                         context.return_types.insert(function.span.start, rendered);
                     }
                 }
-                Declaration::Interface(interface) if interface.exported => {
+                Declaration::Interface(interface)
+                    if script
+                        || interface.exported
+                        || context.used_imports.contains(&interface.name) =>
+                {
                     for parent in &interface.heritage {
                         context.references(parent);
                     }
                     for field in &interface.fields {
                         context.references(&field.value);
                     }
+                    let fields = context.render_fields(&interface.fields, 0, &interface.span)?;
+                    context
+                        .interface_fields
+                        .insert(interface.span.start, fields);
                 }
                 Declaration::Class(class)
-                    if class.exported
+                    if script
+                        || class.exported
                         || is_default_export_name(module, &class.name)
                         || is_value_export_name(module, &class.name) =>
                 {
                     if let Some(name) = &class.extends_name {
                         context.retain(name);
                     }
+                    for (value, _) in &class.implements {
+                        context.references(value);
+                    }
                     for member in &class.members {
                         if let Some(field) = &member.field {
                             if let Some(value) = &field.annotation {
                                 context.references(value);
+                            }
+                            if let Some(value) = field
+                                .declared_type()
+                                .or_else(|| checked.inferred_fields.get(&field.span.start).cloned())
+                            {
+                                if record_annotation(&value) {
+                                    let rendered = context.render(&value, 4, &field.span)?;
+                                    context.annotations.insert(field.span.start, rendered);
+                                }
                             }
                         }
                         if let Some(accessor) = &member.accessor {
@@ -223,6 +324,10 @@ impl<'a> Context<'a> {
                                 checked.inferred_returns.get(&method.span.start)
                             {
                                 context.references(value);
+                                if record_annotation(value) {
+                                    let rendered = context.render(value, 4, &method.span)?;
+                                    context.return_types.insert(method.span.start, rendered);
+                                }
                             }
                         }
                     }
@@ -231,27 +336,85 @@ impl<'a> Context<'a> {
             }
         }
         for symbol in &checked.symbols {
-            if symbol.exported {
+            if script || symbol.exported {
                 if let Some(value) = &symbol.value_type {
                     context.references(value);
                 }
             }
         }
         for _ in 0..module.declarations.len() {
-            let before = context.private_aliases.len();
+            let before = (context.private_aliases.len(), context.used_imports.len());
             for declaration in &module.declarations {
+                if let Declaration::Interface(interface) = declaration {
+                    if interface.exported || context.used_imports.contains(&interface.name) {
+                        for parent in &interface.heritage {
+                            context.references(parent);
+                        }
+                        for field in &interface.fields {
+                            context.references(&field.value);
+                        }
+                    }
+                }
+                if let Declaration::Variable(variable) = declaration {
+                    if context.used_imports.contains(&variable.name)
+                        && !context.variables.contains_key(&variable.span.start)
+                    {
+                        if let Some(value) = context.value_types.get(&variable.name).cloned() {
+                            if matches!(&value, Type::Named { name, .. } if name.starts_with("typeof "))
+                            {
+                                let rendered = context.render(&value, 0, &variable.span)?;
+                                context
+                                    .variables
+                                    .insert(variable.span.start, (rendered, false));
+                            }
+                            if let Type::CallableRecord { signatures, .. } = value.object_type() {
+                                if let Some(name) = signatures.iter().find_map(|signature| {
+                                    match &signature.result {
+                                        Type::Named { name, .. } if signature.construct => {
+                                            Some(name.clone())
+                                        }
+                                        _ => None,
+                                    }
+                                }) {
+                                    let value = Type::Named {
+                                        name,
+                                        arguments: Vec::new(),
+                                    };
+                                    context.references(&value);
+                                    let rendered = context.render(&value, 0, &variable.span)?;
+                                    context.variables.insert(
+                                        variable.span.start,
+                                        (format!("typeof {rendered}"), false),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Declaration::Class(class) = declaration {
+                    if context.used_imports.contains(&class.name) {
+                        if let Some(parent) = &class.extends_name {
+                            context.retain(parent);
+                        }
+                    }
+                }
                 if let Declaration::TypeAlias(alias) = declaration {
                     if !alias.exported
                         && context.used_imports.contains(&alias.name)
                         && !context.private_aliases.contains_key(&alias.name)
                     {
-                        context.references(&alias.value);
+                        context.references(&Type::GenericFunction {
+                            type_parameters: alias.type_parameters.clone(),
+                            parameters: Vec::new(),
+                            result: Box::new(alias.value.clone()),
+                            span: alias.span.clone(),
+                        });
                         let rendered = context.render(&alias.value, 0, &alias.span)?;
                         context.private_aliases.insert(alias.name.clone(), rendered);
                     }
                 }
             }
-            if context.private_aliases.len() == before {
+            if (context.private_aliases.len(), context.used_imports.len()) == before {
                 break;
             }
         }
@@ -262,12 +425,20 @@ impl<'a> Context<'a> {
         self.used_imports.contains(name)
     }
 
+    pub(super) fn interface_fields(&self, start: usize) -> Option<&[crate::parser::TypeField]> {
+        self.interface_fields.get(&start).map(Vec::as_slice)
+    }
+
     pub(super) fn private_alias(&self, name: &str) -> Option<&str> {
         self.private_aliases.get(name).map(String::as_str)
     }
 
     pub(super) fn variable(&self, variable: &VariableDeclaration) -> Option<&(String, bool)> {
         self.variables.get(&variable.span.start)
+    }
+
+    pub(super) fn annotation(&self, start: usize) -> Option<&str> {
+        self.annotations.get(&start).map(String::as_str)
     }
 
     /// A broad computed method name is represented as a function-valued property.
@@ -324,6 +495,14 @@ impl<'a> Context<'a> {
     }
 
     fn references(&mut self, value: &Type) {
+        if let Type::StringMapping(mapping) = value {
+            if let Some(reference) = self.string_mapping_reference(mapping) {
+                self.references(&reference);
+            } else {
+                self.references(&mapping.operand);
+            }
+            return;
+        }
         if let Some(children) = value.operator_children() {
             for child in children {
                 self.references(child);
@@ -373,7 +552,7 @@ impl<'a> Context<'a> {
                 }
             }
             Type::Named { name, arguments } => {
-                self.retain(name);
+                self.retain_type(name);
                 for argument in arguments {
                     self.references(argument);
                 }
@@ -387,6 +566,9 @@ impl<'a> Context<'a> {
             }
             Type::Record(fields) => {
                 for field in fields {
+                    if let Some(entity) = crate::symbol_keys::entity(&field.name) {
+                        self.retain(entity);
+                    }
                     self.references(&field.value);
                 }
             }
@@ -440,6 +622,9 @@ impl<'a> Context<'a> {
             _ => return None,
         };
         let first = name.split('.').next()?;
+        if declared_function(self.module, &name, self.project, &mut BTreeSet::new(), 0) {
+            return Some(name);
+        }
         let import = self
             .module
             .declarations
@@ -463,270 +648,6 @@ impl<'a> Context<'a> {
         declared_function(source, &local, self.project, &mut BTreeSet::new(), 0).then_some(name)
     }
 
-    fn render_operator(
-        &mut self,
-        value: &Type,
-        indent: usize,
-        span: &SourceSpan,
-    ) -> Option<Result<String, Diagnostic>> {
-        let mut failure = None;
-        let mapped = value.map_operator(|child, _| {
-            match self.render(
-                child,
-                indent + usize::from(matches!(value, Type::Mapped(_))) * 4,
-                span,
-            ) {
-                Ok(text) => Type::Literal(text),
-                Err(error) => {
-                    failure = Some(error);
-                    Type::Unknown
-                }
-            }
-        })?;
-        if let Some(error) = failure {
-            return Some(Err(error));
-        }
-        let text = mapped
-            .operator_text(|value| {
-                if let Type::Literal(text) = value {
-                    text.clone()
-                } else {
-                    type_to_ts(value)
-                }
-            })
-            .expect("mapped operator");
-        Some(Ok(if matches!(value, Type::Mapped(_)) {
-            let member = text
-                .strip_prefix("{ ")
-                .and_then(|text| text.strip_suffix(" }"))
-                .expect("mapped spelling");
-            format!(
-                "{{\n{}{member}\n{}}}",
-                " ".repeat(indent + 4),
-                " ".repeat(indent)
-            )
-        } else {
-            text
-        }))
-    }
-
-    fn render_fields(
-        &mut self,
-        fields: &[crate::parser::TypeField],
-        indent: usize,
-        span: &SourceSpan,
-    ) -> Result<Vec<crate::parser::TypeField>, Diagnostic> {
-        let mut rendered = Vec::with_capacity(fields.len());
-        for field in fields {
-            let mut field = field.clone();
-            match &mut field.value {
-                Type::Function { parameters, result }
-                | Type::GenericFunction {
-                    parameters, result, ..
-                } if field.method => {
-                    for parameter in parameters {
-                        parameter.annotation = parameter
-                            .annotation
-                            .as_ref()
-                            .map(|value| self.render(value, indent + 4, span).map(Type::Literal))
-                            .transpose()?;
-                    }
-                    **result = Type::Literal(self.render(result, indent + 4, span)?);
-                }
-                value => *value = Type::Literal(self.render(value, indent + 4, span)?),
-            }
-            rendered.push(field);
-        }
-        Ok(rendered)
-    }
-
-    fn render(
-        &mut self,
-        value: &Type,
-        indent: usize,
-        span: &SourceSpan,
-    ) -> Result<String, Diagnostic> {
-        if let Some(rendered) = self.render_operator(value, indent, span) {
-            return rendered;
-        }
-        Ok(match value {
-            Type::Predicate(predicate) => {
-                let target = predicate
-                    .target
-                    .as_deref()
-                    .map(|target| self.render(target, indent, span))
-                    .transpose()?;
-                predicate.text(|_| target.unwrap_or_default())
-            }
-            Type::CallableRecord { fields, signatures } => {
-                let fields = self.render_fields(fields, indent, span)?;
-                let mut mapped = Vec::new();
-                for signature in signatures {
-                    let mut signature = signature.clone();
-                    for parameter in &mut signature.parameters {
-                        parameter.annotation = parameter
-                            .annotation
-                            .as_ref()
-                            .map(|value| self.render(value, indent + 4, span).map(Type::Literal))
-                            .transpose()?;
-                    }
-                    signature.result =
-                        Type::Literal(self.render(&signature.result, indent + 4, span)?);
-                    mapped.push(signature);
-                }
-                if fields.is_empty() && mapped.len() == 1 && mapped[0].constructor_arrow {
-                    callable_objects::render(&fields, &mapped)
-                } else {
-                    callable_objects::render_with_indent(&fields, &mapped, &[], indent)
-                }
-            }
-            Type::Named { name, arguments } => {
-                let name = if let Some(value) = self.value_query_types.get(name).cloned() {
-                    if !self.rendering_queries.insert(name.clone()) {
-                        if let Some(query) = self.public_value_query(name) {
-                            return Ok(format!("typeof {query}"));
-                        }
-                        return Err(Diagnostic::error(DiagnosticCode::TypeMismatch, span.clone(), "TS4023: recursive private value query cannot be named in an exported declaration"));
-                    }
-                    let rendered = self.render(&value, indent, span);
-                    self.rendering_queries.remove(name);
-                    return rendered;
-                } else if name.starts_with("#typeparam@") {
-                    crate::parser::source_type_name(name).to_string()
-                } else if let Some((bare, id)) = name.split_once('@') {
-                    let (root, suffix) = bare
-                        .split_once('.')
-                        .map_or((bare, "".to_string()), |(root, rest)| {
-                            (root, format!(".{rest}"))
-                        });
-                    let source = self.project.modules.get(id);
-                    let public = source.and_then(|source| public_type_name(source, root));
-                    let specifier =
-                        self.module
-                            .declarations
-                            .iter()
-                            .find_map(|declaration| match declaration {
-                                Declaration::Import(import)
-                                    if self
-                                        .project
-                                        .resolved_import(&self.module.id, import)
-                                        .is_some_and(|source| source == id) =>
-                                {
-                                    Some(import.specifier.clone())
-                                }
-                                _ => None,
-                            });
-                    let Some((public, specifier)) = public.zip(specifier) else {
-                        return Err(Diagnostic::error(DiagnosticCode::TypeMismatch, span.clone(), format!("TS4023: exported variable uses external type `{root}` which cannot be named")));
-                    };
-                    format!("import(\"{specifier}\").{public}{suffix}")
-                } else {
-                    self.retain(name);
-                    crate::parser::source_type_name(name).to_string()
-                };
-                if arguments.is_empty() {
-                    name
-                } else {
-                    format!(
-                        "{name}<{}>",
-                        arguments
-                            .iter()
-                            .map(|value| self.render(value, indent, span))
-                            .collect::<Result<Vec<_>, _>>()?
-                            .join(", ")
-                    )
-                }
-            }
-            Type::Record(fields) => {
-                let fields = self.render_fields(fields, indent, span)?;
-                callable_objects::render_with_indent(&fields, &[], &[], indent)
-            }
-            Type::Array(element) => {
-                let text = self.render(element, indent, span)?;
-                format!(
-                    "{}[]",
-                    if matches!(
-                        element.as_ref(),
-                        Type::Union(_) | Type::Intersection(_) | Type::Function { .. }
-                    ) {
-                        format!("({text})")
-                    } else {
-                        text
-                    }
-                )
-            }
-            Type::Readonly(inner) => format!("readonly {}", self.render(inner, indent, span)?),
-            Type::Tuple(elements) => {
-                let mut members = Vec::new();
-                for element in elements {
-                    let annotation = self.render(&element.annotation, indent, span)?;
-                    members.push(if let Some(label) = &element.label {
-                        format!(
-                            "{}{label}{}: {annotation}",
-                            if element.rest { "..." } else { "" },
-                            if element.optional { "?" } else { "" },
-                        )
-                    } else {
-                        format!(
-                            "{}{annotation}{}",
-                            if element.rest { "..." } else { "" },
-                            if element.optional { "?" } else { "" },
-                        )
-                    });
-                }
-                format!("[{}]", members.join(", "))
-            }
-            Type::Function { parameters, result }
-            | Type::GenericFunction {
-                parameters, result, ..
-            } => {
-                let mut binders = String::new();
-                if let Type::GenericFunction {
-                    type_parameters, ..
-                } = value
-                {
-                    emit_type_parameters(&mut binders, type_parameters);
-                }
-                let mut members = Vec::new();
-                for parameter in parameters {
-                    let annotation = self.render(
-                        parameter.annotation.as_ref().unwrap_or(&Type::Unknown),
-                        indent,
-                        span,
-                    )?;
-                    members.push(format!(
-                        "{}{}{}: {annotation}",
-                        if parameter.rest { "..." } else { "" },
-                        parameter.name,
-                        if parameter.optional { "?" } else { "" },
-                    ));
-                }
-                format!(
-                    "{binders}({}) => {}",
-                    members.join(", "),
-                    self.render(result, indent, span)?
-                )
-            }
-            Type::Union(options) | Type::Intersection(options) => options
-                .iter()
-                .map(|option| self.render(option, indent, span))
-                .collect::<Result<Vec<_>, _>>()?
-                .join(if matches!(value, Type::Union(_)) {
-                    " | "
-                } else {
-                    " & "
-                }),
-            Type::Literal(name) => {
-                self.retain(name);
-                name.clone()
-            }
-            _ => {
-                self.references(value);
-                type_to_ts(value)
-            }
-        })
-    }
-
     pub(super) fn import(&self, import: &ImportDeclaration) -> Option<String> {
         let specifier = &self.module.source[import.specifier_span.start..import.specifier_span.end];
         if !import.type_only
@@ -746,14 +667,15 @@ impl<'a> Context<'a> {
         let bindings: Vec<_> = import
             .bindings
             .iter()
-            .filter(|binding| self.used_imports.contains(&binding.local))
+            .filter(|binding| import.exported || self.used_imports.contains(&binding.local))
             .collect();
         if bindings.is_empty() {
             return None;
         }
         if import.equals_require {
             return Some(format!(
-                "import {}{} = require({specifier});\n",
+                "{}import {}{} = require({specifier});\n",
+                if import.exported { "export " } else { "" },
                 if import.type_only { "type " } else { "" },
                 bindings[0].local
             ));
@@ -804,192 +726,5 @@ impl<'a> Context<'a> {
             if import.type_only { "type " } else { "" },
             clauses.join(", ")
         ))
-    }
-}
-
-fn public_type_name(module: &Module, name: &str) -> Option<String> {
-    for declaration in &module.declarations {
-        let direct = match declaration {
-            Declaration::Interface(item) => item.exported && item.name == name,
-            Declaration::TypeAlias(item) => item.exported && item.name == name,
-            Declaration::Class(item) => item.exported && item.name == name,
-            Declaration::Enum(item) => item.exported && item.name == name,
-            _ => false,
-        };
-        if direct {
-            return Some(name.to_string());
-        }
-        if let Declaration::TypeExport(export) = declaration {
-            if export.specifier.is_none() {
-                for binding in &export.bindings {
-                    if binding.local == name {
-                        return Some(binding.exported.clone());
-                    }
-                }
-            }
-        }
-        if let Declaration::ValueExport(export) = declaration {
-            if let Some(binding) = export.bindings.iter().find(|binding| binding.local == name) {
-                return Some(binding.exported.clone());
-            }
-        }
-    }
-    None
-}
-
-fn exported_local(module: &Module, exported: &str) -> String {
-    for declaration in &module.declarations {
-        match declaration {
-            Declaration::DefaultExport(item) if exported == "default" => return item.name.clone(),
-            Declaration::Function(item) if item.default_export && exported == "default" => {
-                return item.name.clone()
-            }
-            Declaration::ValueExport(item) => {
-                if let Some(binding) = item
-                    .bindings
-                    .iter()
-                    .find(|binding| binding.exported == exported)
-                {
-                    return binding.local.clone();
-                }
-            }
-            _ => {}
-        }
-    }
-    exported.to_string()
-}
-
-fn declared_function(
-    module: &Module,
-    name: &str,
-    project: &Project,
-    seen: &mut BTreeSet<(String, String)>,
-    depth: usize,
-) -> bool {
-    if depth >= 128 || !seen.insert((module.id.clone(), name.to_string())) {
-        return false;
-    }
-    for declaration in &module.declarations {
-        match declaration {
-            Declaration::Function(function) if function.name == name => return true,
-            Declaration::Variable(variable)
-                if variable.name == name && variable.annotation.is_none() =>
-            {
-                if let [source] = variable.initializer.as_slice() {
-                    return declared_function(module, &source.text, project, seen, depth + 1);
-                }
-            }
-            Declaration::Import(import) => {
-                if let Some(binding) = import.bindings.iter().find(|binding| binding.local == name)
-                {
-                    if let Some(source) = project
-                        .resolved_import(&module.id, import)
-                        .and_then(|id| project.modules.get(id))
-                    {
-                        return declared_function(
-                            source,
-                            &exported_local(source, &binding.imported),
-                            project,
-                            seen,
-                            depth + 1,
-                        );
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
-fn fresh_variable(
-    module: &Module,
-    variable: &VariableDeclaration,
-    project: &Project,
-    seen: &mut BTreeSet<(String, String)>,
-    depth: usize,
-) -> bool {
-    if depth >= 128
-        || variable.annotation.is_some()
-        || variable.kind != VariableKind::Const
-        || !seen.insert((module.id.clone(), variable.name.clone()))
-    {
-        return false;
-    }
-    let [value] = variable.initializer.as_slice() else {
-        return false;
-    };
-    if matches!(
-        value.kind,
-        crate::syntax::TokenKind::Number
-            | crate::syntax::TokenKind::String
-            | crate::syntax::TokenKind::Template
-    ) || value.is("true")
-        || value.is("false")
-    {
-        return true;
-    }
-    for declaration in &module.declarations {
-        if let Declaration::Variable(local) = declaration {
-            if local.name == value.text {
-                return fresh_variable(module, local, project, seen, depth + 1);
-            }
-        }
-        if let Declaration::Import(import) = declaration {
-            if let Some(binding) = import
-                .bindings
-                .iter()
-                .find(|binding| binding.local == value.text)
-            {
-                let source = project
-                    .resolved_import(&module.id, import)
-                    .and_then(|id| project.modules.get(id));
-                if let Some(source) = source {
-                    let local = exported_local(source, &binding.imported);
-                    if let Some(variable) =
-                        source
-                            .declarations
-                            .iter()
-                            .find_map(|declaration| match declaration {
-                                Declaration::Variable(variable) if variable.name == local => {
-                                    Some(variable)
-                                }
-                                _ => None,
-                            })
-                    {
-                        return fresh_variable(source, variable, project, seen, depth + 1);
-                    }
-                }
-            }
-        }
-    }
-    false
-}
-
-fn declares_symbol_value(module: &Module) -> bool {
-    module
-        .declarations
-        .iter()
-        .any(|declaration| match declaration {
-            Declaration::Variable(value) => value.name == "Symbol",
-            Declaration::Function(value) => value.name == "Symbol",
-            Declaration::Class(value) => value.name == "Symbol",
-            Declaration::Enum(value) => value.name == "Symbol",
-            Declaration::Namespace(value) => value.name == "Symbol",
-            Declaration::Import(value) => value
-                .bindings
-                .iter()
-                .any(|binding| binding.local == "Symbol"),
-            _ => false,
-        })
-}
-
-fn record_annotation(value: &Type) -> bool {
-    match value {
-        Type::Record(_) | Type::Mapped(_) => true,
-        Type::Named { arguments, .. } => arguments.iter().any(record_annotation),
-        Type::Predicate(predicate) => predicate.target.as_deref().is_some_and(record_annotation),
-        Type::Union(parts) | Type::Intersection(parts) => parts.iter().any(record_annotation),
-        _ => false,
     }
 }

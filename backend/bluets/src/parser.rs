@@ -11,7 +11,12 @@ use crate::syntax::{
 use std::collections::BTreeMap;
 
 mod assertions;
+mod runtime_qualifiers;
+mod string_types;
 mod type_forms;
+mod type_mapping;
+pub(crate) use runtime_qualifiers::RuntimeQualifiers;
+pub use string_types::{IntrinsicKind, IntrinsicType, StringMappingType};
 pub use type_forms::{
     ConditionalType, IndexSignature, MappedModifier, MappedType, TemplateLiteralType, Variance,
 };
@@ -55,17 +60,26 @@ pub struct Module {
     pub(crate) class_expressions: BTreeMap<usize, ClassExpression>,
     /// Named type uses, including erased assertions, at their original tokens.
     pub(crate) type_references: Vec<TypeReference>,
+    /// Erased module queries retain owner-resolved graph edges and exact spans.
+    pub(crate) import_types: Vec<ImportTypeReference>,
     /// Annotations on declarations retained inside opaque control flow.
     pub(crate) expression_variable_types: BTreeMap<usize, Type>,
     /// Retained static `as` targets, keyed by the assertion keyword.
     pub(crate) type_assertions: BTreeMap<usize, Type>,
+    /// Shorthand property names retained while scanning owned runtime operands.
+    /// Their keys stay unchanged when an ES5 value binding is renamed.
+    pub(crate) object_shorthands: BTreeMap<usize, String>,
 }
 
+#[path = "parser/import_types.rs"]
+mod import_types;
 mod module_kind;
+pub(crate) use import_types::ImportTypeReference;
 
 mod class_expressions;
-pub(crate) use class_expressions::type_parameter_identity;
+mod class_methods;
 pub use class_expressions::ClassExpression;
+pub(crate) use class_expressions::{type_parameter_identity, type_parameter_origin};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TypeReference {
@@ -423,6 +437,8 @@ impl ClassDeclaration {
             .iter()
             .filter_map(|member| member.accessor.as_ref())
             .map(|accessor| ClassMethod {
+                async_function: false,
+                generator: false,
                 name: accessor.name.clone(),
                 name_span: accessor.name_span.clone(),
                 visibility: accessor.visibility,
@@ -577,6 +593,8 @@ pub struct ParameterPropertyInsertion {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClassMethod {
+    pub async_function: bool,
+    pub generator: bool,
     pub name: String,
     pub name_span: SourceSpan,
     pub visibility: Visibility,
@@ -695,7 +713,7 @@ pub struct VariableDeclaration {
     pub span: SourceSpan,
 }
 
-/// A flat variable binding pattern and its optional final rest binding.
+/// A variable binding pattern and its optional final rest binding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VariableBindingPattern {
     pub pattern: BindingPattern,
@@ -704,7 +722,7 @@ pub struct VariableBindingPattern {
 
 /// A destructuring pattern in the supported subset: shorthand, renamed and
 /// defaulted object properties, and named, defaulted or skipped array
-/// elements. Nested patterns, rest elements and computed keys are outside it.
+/// elements. Nested patterns retain their own binding and default boundaries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BindingPattern {
     Object(Vec<ObjectBinding>),
@@ -717,6 +735,8 @@ pub struct ObjectBinding {
     pub key: String,
     /// The local name it is bound to.
     pub name: String,
+    /// A nested target in place of a leaf name.
+    pub nested: Option<Box<VariableBindingPattern>>,
     pub default: Option<Vec<Token>>,
     pub span: SourceSpan,
 }
@@ -724,6 +744,7 @@ pub struct ObjectBinding {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ElementBinding {
     pub name: String,
+    pub nested: Option<Box<VariableBindingPattern>>,
     pub default: Option<Vec<Token>>,
     pub span: SourceSpan,
 }
@@ -808,6 +829,8 @@ pub struct Parameter {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FunctionBodyItem {
     Variable(VariableDeclaration),
+    /// An erased type declaration with the lexical scope of its body.
+    TypeAlias(Box<TypeAliasDeclaration>),
     /// A semicolon-terminated runtime expression statement. Its original
     /// tokens preserve BlueTSC emission while allowing the BlueTS-to-BlueJS
     /// bridge to lower the expression without parsing emitted JavaScript.
@@ -971,7 +994,7 @@ pub(crate) fn require_tuple_positions_before_suffix(elements: &mut [TupleTypeEle
 /// two queries with the same spelling can resolve different shadowed values.
 /// Diagnostics and declaration output retain the source spelling.
 pub(crate) fn source_type_name(name: &str) -> &str {
-    if name.starts_with("\0ambient:") {
+    if name.starts_with("\0ambient:") || name.starts_with("\0import:") {
         return name.rsplit_once('\0').map_or(name, |(_, source)| source);
     }
     if let Some(source) = class_expressions::parameter_source_name(name) {
@@ -1064,12 +1087,26 @@ pub enum Type {
     ConstAssertion,
     String,
     Literal(String),
+    /// Generated literals keep semantic UTF-16 units through checking.
+    StringLiteral(crate::utf16::StringLiteral),
+    /// A validated alias body; expansion uses the defining kind and origin.
+    Intrinsic(IntrinsicType),
+    StringMapping(Box<StringMappingType>),
     Named {
         name: String,
         arguments: Vec<Type>,
     },
     Array(Box<Type>),
     Readonly(Box<Type>),
+    /// An inferred value's static type and retained runtime-origin evidence.
+    /// Source syntax cannot construct this wrapper or grant write authority.
+    RuntimeQualified {
+        semantic: Box<Type>,
+        opaque: bool,
+        may_readonly: bool,
+    },
+    /// A static inference boundary; ordinary relations still inspect its base.
+    InferenceBarrier(Box<Type>),
     Tuple(Vec<TupleTypeElement>),
     Record(Vec<TypeField>),
     IndexedRecord {
@@ -1124,57 +1161,14 @@ pub(crate) struct TextEdit {
     pub replacement: String,
 }
 
-/// Parses one source record.  The caller owns resolution and can decide which
-/// source records are authorized to participate in the project.
-pub fn parse_module(
-    id: impl Into<String>,
-    source: impl Into<String>,
-) -> Result<Module, Vec<Diagnostic>> {
-    parse_module_with_limits(id, source, ParserLimits::default())
-}
-
-pub(crate) fn parse_module_with_limits(
-    id: impl Into<String>,
-    source: impl Into<String>,
-    limits: ParserLimits,
-) -> Result<Module, Vec<Diagnostic>> {
-    parse_module_with_namespaces(id, source, limits, &[])
-}
-
-/// Parses a module that imports namespaces, given each by its local name and
-/// what it exports, so a reference to one of their members is one token.
-pub(crate) fn parse_module_with_namespaces(
-    id: impl Into<String>,
-    source: impl Into<String>,
-    limits: ParserLimits,
-    imported_namespaces: &[(String, NamespaceTree)],
-) -> Result<Module, Vec<Diagnostic>> {
-    let id = id.into();
-    let source = source.into();
-    let tokens = if limits == ParserLimits::default() {
-        lex(&id, &source)?
-    } else {
-        lex_with_limits(&id, &source, limits.max_source_bytes, limits.max_tokens)?
-    };
-    // A module with namespaces is parsed twice: the first pass learns which
-    // names are namespaces and what they export, and the second merges each
-    // qualified reference (`N.x`) into one token before parsing again.
-    let first = Parser::new(
-        id.clone(),
-        source.clone(),
-        tokens.clone(),
-        limits.max_type_depth,
-    )
-    .parse_module()?;
-    let Some(names) =
-        namespace_names::NamespaceNames::collect(&first.declarations, imported_namespaces)
-    else {
-        return Ok(first);
-    };
-    Parser::new(id, source, tokens, limits.max_type_depth)
-        .with_namespace_names(&names)
-        .parse_module()
-}
+mod entry;
+pub use entry::parse_module;
+pub(crate) use entry::{
+    parse_module_for_compilation, parse_module_with_limits, parse_module_with_namespaces,
+    ParseFailure, RecoveredSyntax,
+};
+mod jsdoc;
+pub(crate) use jsdoc::{checking_directive, is_javascript};
 
 #[path = "parser/implementation.rs"]
 mod implementation;

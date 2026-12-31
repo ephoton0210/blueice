@@ -28,6 +28,10 @@ pub struct IndexSignature {
     pub name: String,
     pub key: Type,
     pub value: Type,
+    /// Mapped keys retain their original domain (and aliases) for `keyof`.
+    /// An explicit string index also admits numeric keys; a mapped string
+    /// domain does not acquire that additional constituent.
+    pub mapped_domain: Option<Type>,
     pub readonly: bool,
     pub span: SourceSpan,
     pub key_span: SourceSpan,
@@ -65,33 +69,97 @@ pub struct TemplateLiteralType {
     pub head: String,
     pub spans: Vec<(Type, String)>,
     pub span: SourceSpan,
+    /// Generated chunks retain escaped semantic units until presentation.
+    pub generated: bool,
 }
 
 impl Type {
+    pub(crate) fn inference_barrier(value: Type) -> Type {
+        if value.inference_barrier_target() {
+            Self::InferenceBarrier(Box::new(value))
+        } else {
+            value
+        }
+    }
+
+    fn inference_barrier_target(&self) -> bool {
+        match self {
+            Self::InferenceBarrier(_) => false,
+            Self::Record(fields) => !fields.is_empty(),
+            Self::Union(parts) | Self::Intersection(parts) => {
+                parts.iter().any(Self::inference_barrier_target)
+            }
+            Self::TemplateLiteral(template) => template
+                .spans
+                .iter()
+                .any(|(value, _)| value.inference_barrier_target()),
+            Self::Named { .. }
+            | Self::Array(_)
+            | Self::Readonly(_)
+            | Self::Tuple(_)
+            | Self::IndexedRecord { .. }
+            | Self::CallableRecord { .. }
+            | Self::Function { .. }
+            | Self::GenericFunction { .. }
+            | Self::KeyOf(_)
+            | Self::IndexedAccess { .. }
+            | Self::Conditional(_)
+            | Self::Infer(_)
+            | Self::Mapped(_) => true,
+            Self::StringMapping(_) => true,
+            _ => false,
+        }
+    }
+
     pub(crate) fn object_type(&self) -> &Self {
         let mut current = self;
-        while let Self::IndexedRecord { object, .. } = current {
-            current = object;
+        loop {
+            match current {
+                Self::IndexedRecord { object, .. } | Self::InferenceBarrier(object) => {
+                    current = object
+                }
+                _ => return current,
+            }
         }
-        current
     }
 
     pub(crate) fn object_type_mut(&mut self) -> &mut Self {
         let mut current = self;
         loop {
             match current {
-                Self::IndexedRecord { object, .. } => current = object,
+                Self::IndexedRecord { object, .. } | Self::InferenceBarrier(object) => {
+                    current = object
+                }
                 _ => return current,
             }
         }
     }
 
+    /// Low-precedence operands need an explicit grouping after a key operator.
+    pub(crate) fn needs_parentheses_after_keyof(&self) -> bool {
+        matches!(
+            self,
+            Self::Union(_)
+                | Self::Intersection(_)
+                | Self::Conditional(_)
+                | Self::Function { .. }
+                | Self::GenericFunction { .. }
+        ) || matches!(self, Self::CallableRecord {fields,signatures}
+                if fields.is_empty() && signatures.len()==1 && signatures[0].constructor_arrow)
+    }
+
     /// A shallow visitor, used where operator children have no local binding.
     pub(crate) fn operator_children(&self) -> Option<Vec<&Type>> {
         Some(match self {
-            Self::Readonly(value) => vec![value],
+            Self::Readonly(value) | Self::InferenceBarrier(value) => vec![value],
+            Self::RuntimeQualified { semantic, .. } => vec![semantic],
+            Self::StringMapping(value) => vec![&value.operand],
             Self::IndexedRecord { object, indices } => std::iter::once(object.as_ref())
-                .chain(indices.iter().flat_map(|index| [&index.key, &index.value]))
+                .chain(indices.iter().flat_map(|index| {
+                    [&index.key, &index.value]
+                        .into_iter()
+                        .chain(index.mapped_domain.iter())
+                }))
                 .collect(),
             Self::Conditional(value) => vec![
                 &value.check,
@@ -132,7 +200,12 @@ impl Type {
                     if let Some(value) = &field.accessor_write_type {
                         value.collect_infer(into);
                     }
-                })
+                });
+                if let Self::CallableRecord { signatures, .. } = self {
+                    for signature in signatures {
+                        signature.function_type().collect_infer(into);
+                    }
+                }
             }
             Self::Function { parameters, result }
             | Self::GenericFunction {
@@ -169,6 +242,20 @@ impl Type {
     ) -> Option<Type> {
         Some(match self {
             Self::Readonly(value) => Self::Readonly(Box::new(map(value, &[]))),
+            Self::RuntimeQualified {
+                semantic,
+                opaque,
+                may_readonly,
+            } => Self::RuntimeQualified {
+                semantic: Box::new(map(semantic, &[])),
+                opaque: *opaque,
+                may_readonly: *may_readonly,
+            },
+            Self::InferenceBarrier(value) => Self::InferenceBarrier(Box::new(map(value, &[]))),
+            Self::StringMapping(value) => Self::StringMapping(Box::new(StringMappingType {
+                operand: map(&value.operand, &[]),
+                ..(**value).clone()
+            })),
             Self::IndexedRecord { object, indices } => Self::IndexedRecord {
                 object: Box::new(map(object, &[])),
                 indices: indices
@@ -176,6 +263,7 @@ impl Type {
                     .map(|index| IndexSignature {
                         key: map(&index.key, &[]),
                         value: map(&index.value, &[]),
+                        mapped_domain: index.mapped_domain.as_ref().map(|value| map(value, &[])),
                         ..index.clone()
                     })
                     .collect(),
@@ -230,6 +318,10 @@ impl Type {
 
     pub(crate) fn operator_text(&self, render: impl Fn(&Type) -> String) -> Option<String> {
         Some(match self {
+            Self::InferenceBarrier(value) => format!("NoInfer<{}>", render(value)),
+            Self::StringMapping(value) => {
+                format!("{}<{}>", value.operation.name(), render(&value.operand))
+            }
             Self::Readonly(value) => format!("readonly {}", render(value)),
             Self::IndexedRecord { object, indices } => {
                 let members = indices
@@ -297,9 +389,18 @@ impl Type {
                 )
             }
             Self::TemplateLiteral(value) => {
-                let mut text = format!("`{}", value.head);
+                let chunk = |raw: &str| {
+                    if value.generated {
+                        crate::utf16::Utf16String::parse_template_chunk(raw)
+                            .expect("generated template units")
+                            .native_template_chunk()
+                    } else {
+                        raw.to_string()
+                    }
+                };
+                let mut text = format!("`{}", chunk(&value.head));
                 for (value, tail) in &value.spans {
-                    text.push_str(&format!("${{{}}}{tail}", render(value)));
+                    text.push_str(&format!("${{{}}}{}", render(value), chunk(tail)));
                 }
                 text.push('`');
                 text

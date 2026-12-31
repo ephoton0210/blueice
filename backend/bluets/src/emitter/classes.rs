@@ -174,7 +174,10 @@ fn parameters_to_ts(parameters: &[Parameter]) -> String {
             format!(
                 "{}{}{}: {}",
                 if parameter.rest { "..." } else { "" },
-                parameter.name,
+                parameter.pattern.as_ref().map_or_else(
+                    || parameter.name.clone(),
+                    super::binding_patterns::declaration
+                ),
                 if parameter.optional || parameter.default.is_some() {
                     "?"
                 } else {
@@ -191,7 +194,22 @@ fn parameters_to_ts(parameters: &[Parameter]) -> String {
                             .as_deref()
                             .and_then(|tokens| widen_literal_tokens(tokens, false))
                     })
-                    .map(|annotation| type_to_ts(&annotation))
+                    .map(|annotation| match (&parameter.pattern, &annotation) {
+                        (Some(_), Type::Record(fields)) => format!(
+                            "{{\n{}\n    }}",
+                            fields
+                                .iter()
+                                .map(|field| format!(
+                                    "        {}{}: {};",
+                                    field.name,
+                                    if field.optional { "?" } else { "" },
+                                    type_to_ts(&field.value)
+                                ))
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        ),
+                        _ => type_to_ts(&annotation),
+                    })
                     .unwrap_or_else(|| "unknown".to_string())
             )
         })
@@ -310,6 +328,7 @@ pub(super) fn emit_class_declaration(
         })
         .collect();
     for (index, member) in class.members.iter().enumerate() {
+        let output_start = output.len();
         if options.strip_internal
             && super::output_options::leading_jsdoc(source, member.span.start)
                 .iter()
@@ -398,13 +417,6 @@ pub(super) fn emit_class_declaration(
                 output,
                 options,
             );
-            let Some(value) = field.declared_type() else {
-                return Err(Diagnostic::error(
-                    DiagnosticCode::UnsupportedSyntax,
-                    field.span.clone(),
-                    "declaration output requires a class field type",
-                ));
-            };
             output.push_str("    ");
             output.push_str(visibility_prefix(field.visibility));
             if member.abstract_modifier.is_some() {
@@ -428,6 +440,13 @@ pub(super) fn emit_class_declaration(
                 output.push_str(";\n");
                 continue;
             }
+            let Some(value) = field.declared_type() else {
+                return Err(Diagnostic::error(
+                    DiagnosticCode::UnsupportedSyntax,
+                    field.span.clone(),
+                    "declaration output requires a class field type",
+                ));
+            };
             // TypeScript prints a `readonly` field with a literal initializer
             // and no annotation as its literal value, not as a type.
             if let (true, None, Type::Literal(literal)) =
@@ -437,7 +456,11 @@ pub(super) fn emit_class_declaration(
                 output.push_str(&declaration_literal(literal, &field.span)?);
             } else {
                 output.push_str(": ");
-                output.push_str(&type_to_ts(&value));
+                output.push_str(
+                    context
+                        .and_then(|context| context.annotation(field.span.start))
+                        .unwrap_or(&type_to_ts(&value)),
+                );
             }
             output.push_str(";\n");
         } else if let Some(accessor) = &member.accessor {
@@ -576,6 +599,9 @@ pub(super) fn emit_class_declaration(
                 );
                 output.push_str(";\n");
             }
+        }
+        if output.len() != output_start {
+            super::output_options::trailing_comments(source, member.span.end, output, options);
         }
     }
     output.push_str("}\n");

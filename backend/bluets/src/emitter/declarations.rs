@@ -12,7 +12,13 @@ pub(super) fn emit_declaration(
     inferred: Option<&inferred_declarations::Context<'_>>,
     options: &CompilerOptions,
 ) -> Result<String, Diagnostic> {
-    let mut output = String::new();
+    let script = inferred.is_some_and(|context| context.is_global_script());
+    let header = output_options::declaration_header(module);
+    let mut output = if options.remove_comments {
+        output_options::detached_header(module)
+    } else {
+        String::new()
+    };
     let enum_evaluations = crate::enum_eval::evaluate_enums(module);
     let mut enum_position = 0usize;
     let mut private_alias = false;
@@ -31,6 +37,14 @@ pub(super) fn emit_declaration(
             continue;
         }
         let start = output.len();
+        if output.is_empty()
+            && module
+                .declarations
+                .first()
+                .is_some_and(|first| first.span() == declaration.span())
+        {
+            output.push_str(&header);
+        }
         if !options.remove_comments {
             for comment in &comments {
                 output.push_str(comment);
@@ -39,10 +53,7 @@ pub(super) fn emit_declaration(
         }
         let body_start = output.len();
         match declaration {
-            Declaration::Ambient(global)
-                if global.specifier.is_none()
-                    && crate::checker::namespace_is_type_only(&global.body) =>
-            {
+            Declaration::Ambient(global) if global.specifier.is_none() => {
                 output.push_str(&global_declarations::emit(
                     module, global, symbols, inferred, options,
                 )?);
@@ -53,7 +64,8 @@ pub(super) fn emit_declaration(
                 }
             }
             Declaration::TypeAlias(alias)
-                if alias.exported
+                if script
+                    || alias.exported
                     || inferred
                         .and_then(|context| context.private_alias(&alias.name))
                         .is_some() =>
@@ -72,13 +84,20 @@ pub(super) fn emit_declaration(
                         .and_then(|context| context.private_alias(&alias.name))
                         .map(str::to_string)
                         .unwrap_or_else(|| {
-                            declaration_alias_to_ts(&alias.value, &module.source, options)
+                            let text =
+                                declaration_alias_to_ts(&alias.value, &module.source, options);
+                            if crate::parser::is_javascript(&module.id) {
+                                canonical_import_type(&text)
+                            } else {
+                                text
+                            }
                         }),
                 );
                 output.push_str(";\n");
             }
             Declaration::Interface(interface)
-                if interface.exported
+                if script
+                    || interface.exported
                     || inferred.is_some_and(|context| context.retained(&interface.name)) =>
             {
                 private_alias |=
@@ -104,23 +123,36 @@ pub(super) fn emit_declaration(
                     );
                 }
                 output.push(' ');
+                let mut rendered_interface = interface.clone();
+                if let Some(fields) =
+                    inferred.and_then(|context| context.interface_fields(interface.span.start))
+                {
+                    rendered_interface.fields = fields.to_vec();
+                }
                 output.push_str(&callable_objects::render_interface(
-                    interface,
+                    &rendered_interface,
                     &module.source,
                     options,
                 ));
                 output.push('\n');
             }
             Declaration::Variable(variable)
-                if !variable.declared
-                    && (variable.exported
+                if (script
+                    || !variable.declared
+                    || variable.exported
+                    || inferred.is_some_and(|context| context.retained(&variable.name)))
+                    && (script
+                        || variable.exported
                         || is_default_export_name(module, &variable.name)
                         || is_value_export_name(module, &variable.name)
-                        || computed_key_dependencies.contains(&variable.name)) =>
+                        || computed_key_dependencies.contains(&variable.name)
+                        || inferred.is_some_and(|context| context.retained(&variable.name))) =>
             {
-                private_alias |=
-                    !variable.exported && computed_key_dependencies.contains(&variable.name);
-                if variable.exported && module.id.ends_with(".js") {
+                private_alias |= !variable.exported
+                    && (computed_key_dependencies.contains(&variable.name)
+                        || (!explicit_export_name(module, &variable.name)
+                            && inferred.is_some_and(|context| context.retained(&variable.name))));
+                if variable.exported && crate::parser::is_javascript(&module.id) {
                     output.push_str("export ");
                 } else if variable.exported {
                     output.push_str("export declare ");
@@ -134,17 +166,25 @@ pub(super) fn emit_declaration(
                     if let Some((text, initializer)) =
                         inferred.and_then(|context| context.variable(variable))
                     {
-                        output.push_str(if *initializer && !module.id.ends_with(".js") {
-                            " = "
-                        } else {
-                            ": "
-                        });
+                        output.push_str(
+                            if *initializer && !crate::parser::is_javascript(&module.id) {
+                                " = "
+                            } else {
+                                ": "
+                            },
+                        );
                         output.push_str(text);
                         output.push_str(";\n");
+                        output_options::trailing_comments(
+                            &module.source,
+                            declaration.span().end,
+                            &mut output,
+                            options,
+                        );
                         continue;
                     }
                 }
-                let inferred = symbols
+                let inferred_value = symbols
                     .iter()
                     .find(|symbol| {
                         symbol.kind == crate::checker::SymbolKind::Variable
@@ -152,7 +192,7 @@ pub(super) fn emit_declaration(
                             && symbol.span == variable.span
                     })
                     .and_then(|symbol| symbol.value_type.as_ref());
-                let value_type = variable.annotation.as_ref().or(inferred);
+                let value_type = variable.annotation.as_ref().or(inferred_value);
                 if variable.annotation.is_none()
                     && variable.kind == crate::parser::VariableKind::Const
                     && matches!(value_type, Some(Type::Literal(_)))
@@ -163,13 +203,22 @@ pub(super) fn emit_declaration(
                 }
                 output.push_str(
                     &value_type
-                        .map(declaration_type_to_ts)
+                        .map(|value| {
+                            inferred
+                                .and_then(|context| context.annotation(variable.span.start))
+                                .map(str::to_string)
+                                .unwrap_or_else(|| declaration_type_to_ts(value))
+                        })
                         .unwrap_or_else(|| "unknown".to_string()),
                 );
                 output.push_str(";\n");
             }
             Declaration::Function(function)
-                if (function.exported
+                if !inferred.is_some_and(|context| {
+                    context.hides_global_implementation(function.span.start)
+                }) && (script
+                    || function.exported
+                    || inferred.is_some_and(|context| context.retained(&function.name))
                     || is_default_export_name(module, &function.name)
                     || is_value_export_name(module, &function.name))
                     && (function.overload
@@ -181,9 +230,12 @@ pub(super) fn emit_declaration(
                             )
                         })) =>
             {
+                private_alias |= !function.exported
+                    && !explicit_export_name(module, &function.name)
+                    && inferred.is_some_and(|context| context.retained(&function.name));
                 if function.default_export {
                     output.push_str("export default function ");
-                } else if function.exported && module.id.ends_with(".js") {
+                } else if function.exported && crate::parser::is_javascript(&module.id) {
                     output.push_str("export function ");
                 } else if function.exported {
                     output.push_str("export declare function ");
@@ -202,29 +254,34 @@ pub(super) fn emit_declaration(
                     if parameter.rest {
                         output.push_str("...");
                     }
-                    output.push_str(&parameter.name);
+                    if let Some(pattern) = &parameter.pattern {
+                        output.push_str(&super::binding_patterns::declaration(pattern));
+                    } else {
+                        output.push_str(&parameter.name);
+                    }
                     if parameter.optional {
                         output.push('?');
                     }
                     output.push_str(": ");
-                    output.push_str(
-                        &inferred
-                            .and_then(|context| context.parameter_type(parameter.span.start))
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| {
-                                parameter
-                                    .annotation
-                                    .as_ref()
-                                    .map(type_to_ts)
-                                    .unwrap_or_else(|| {
-                                        if module.id.ends_with(".js") {
-                                            "any".to_string()
-                                        } else {
-                                            "unknown".to_string()
-                                        }
-                                    })
-                            }),
-                    );
+                    let rendered = inferred
+                        .and_then(|context| context.parameter_type(parameter.span.start))
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| {
+                            parameter
+                                .annotation
+                                .as_ref()
+                                .map(type_to_ts)
+                                .unwrap_or_else(|| {
+                                    if crate::parser::is_javascript(&module.id) {
+                                        "any".to_string()
+                                    } else {
+                                        "unknown".to_string()
+                                    }
+                                })
+                        });
+                    output.push_str(&super::authored_type::parameter(
+                        module, parameter, rendered,
+                    ));
                 }
                 output.push_str("): ");
                 output.push_str(
@@ -242,7 +299,9 @@ pub(super) fn emit_declaration(
                 output.push_str(";\n");
             }
             Declaration::Enum(declaration)
-                if declaration.exported || is_value_export_name(module, &declaration.name) =>
+                if script
+                    || declaration.exported
+                    || is_value_export_name(module, &declaration.name) =>
             {
                 let evaluation = enum_evaluations
                     .get(enum_index)
@@ -255,7 +314,9 @@ pub(super) fn emit_declaration(
                 ));
             }
             Declaration::Namespace(namespace)
-                if namespace.exported || is_value_export_name(module, &namespace.name) =>
+                if script
+                    || namespace.exported
+                    || is_value_export_name(module, &namespace.name) =>
             {
                 let prefix = if namespace.exported {
                     "export declare "
@@ -267,7 +328,8 @@ pub(super) fn emit_declaration(
                 )?);
             }
             Declaration::Class(class)
-                if class.exported
+                if script
+                    || class.exported
                     || is_default_export_name(module, &class.name)
                     || is_value_export_name(module, &class.name)
                     || computed_key_dependencies.contains(&class.name)
@@ -338,7 +400,19 @@ pub(super) fn emit_declaration(
                     if let Some(name) = &export.namespace {
                         output.push_str(&format!(" as {name}"));
                     }
-                    output.push_str(&format!(" from \"{}\"", export.specifier.as_ref().unwrap()));
+                    output.push_str(" from ");
+                    if let Some(raw) = export
+                        .specifier_span
+                        .as_ref()
+                        .and_then(|span| module.source.get(span.start..span.end))
+                    {
+                        output.push_str(raw);
+                    } else {
+                        output.push_str(
+                            &serde_json::to_string(export.specifier.as_ref().unwrap())
+                                .expect("module string"),
+                        );
+                    }
                     output.push_str(";\n");
                     continue;
                 }
@@ -350,7 +424,16 @@ pub(super) fn emit_declaration(
                 emit_export_bindings(module, &export.bindings, true, &mut output);
                 output.push_str(" }");
                 if let Some(specifier) = &export.specifier {
-                    output.push_str(&format!(" from \"{specifier}\""));
+                    output.push_str(" from ");
+                    if let Some(raw) = export
+                        .specifier_span
+                        .as_ref()
+                        .and_then(|span| module.source.get(span.start..span.end))
+                    {
+                        output.push_str(raw);
+                    } else {
+                        output.push_str(&serde_json::to_string(specifier).expect("module string"));
+                    }
                 }
                 output.push_str(";\n");
             }
@@ -358,9 +441,16 @@ pub(super) fn emit_declaration(
         }
         if output.len() == body_start {
             output.truncate(start);
+        } else {
+            output_options::trailing_comments(
+                &module.source,
+                declaration.span().end,
+                &mut output,
+                options,
+            );
         }
     }
-    if private_alias
+    if !script && private_alias
         || (output.is_empty()
             && module.declarations.iter().any(|declaration| {
                 matches!(
@@ -441,6 +531,16 @@ pub(super) fn is_value_export_name(module: &Module, name: &str) -> bool {
 
 pub(super) fn emit_type_parameters(output: &mut String, parameters: &[TypeParameter]) {
     if !parameters.is_empty() {
+        let indent = output
+            .rsplit('\n')
+            .next()
+            .unwrap_or("")
+            .bytes()
+            .take_while(|byte| *byte == b' ')
+            .count();
+        let rendered = |value: &Type| {
+            declaration_type_to_ts(value).replace('\n', &format!("\n{}", " ".repeat(indent)))
+        };
         output.push('<');
         for (index, parameter) in parameters.iter().enumerate() {
             if index > 0 {
@@ -453,11 +553,11 @@ pub(super) fn emit_type_parameters(output: &mut String, parameters: &[TypeParame
             output.push_str(&parameter.name);
             if let Some(constraint) = &parameter.constraint {
                 output.push_str(" extends ");
-                output.push_str(&type_to_ts(constraint));
+                output.push_str(&rendered(constraint));
             }
             if let Some(default) = &parameter.default {
                 output.push_str(" = ");
-                output.push_str(&type_to_ts(default));
+                output.push_str(&rendered(default));
             }
         }
         output.push('>');
@@ -466,12 +566,88 @@ pub(super) fn emit_type_parameters(output: &mut String, parameters: &[TypeParame
 
 fn declaration_type_to_ts(value: &Type) -> String {
     match value {
-        Type::Record(fields) if !fields.is_empty() => callable_objects::render(fields, &[]),
+        Type::Conditional(_)
+        | Type::Infer(_)
+        | Type::TemplateLiteral(_)
+        | Type::Readonly(_)
+        | Type::IndexedRecord { .. } => value
+            .operator_text(declaration_type_to_ts)
+            .expect("operator type"),
+        Type::Union(parts) | Type::Intersection(parts) => parts
+            .iter()
+            .map(declaration_type_to_ts)
+            .collect::<Vec<_>>()
+            .join(if matches!(value, Type::Union(_)) {
+                " | "
+            } else {
+                " & "
+            }),
+        Type::Mapped(_) => {
+            let text = value
+                .operator_text(declaration_type_to_ts)
+                .expect("mapped type");
+            format!(
+                "{{\n    {}\n}}",
+                text.strip_prefix("{ ")
+                    .and_then(|text| text.strip_suffix(" }"))
+                    .unwrap_or(&text)
+            )
+        }
+        Type::Named { name, arguments } if !arguments.is_empty() => format!(
+            "{}<{}>",
+            crate::parser::source_type_name(name),
+            arguments
+                .iter()
+                .map(declaration_type_to_ts)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Type::Record(fields) => {
+            if fields.is_empty() {
+                "{}".into()
+            } else {
+                callable_objects::render(fields, &[])
+            }
+        }
         _ => type_to_ts(value),
     }
 }
 
 fn declaration_alias_to_ts(value: &Type, source: &str, options: &CompilerOptions) -> String {
+    if let Type::Union(parts) | Type::Intersection(parts) = value {
+        if parts
+            .iter()
+            .all(|part| matches!(part, Type::Record(_) | Type::CallableRecord { .. }))
+        {
+            return parts
+                .iter()
+                .map(|part| declaration_alias_to_ts(part, source, options))
+                .collect::<Vec<_>>()
+                .join(if matches!(value, Type::Union(_)) {
+                    " | "
+                } else {
+                    " & "
+                });
+        }
+    }
     callable_objects::render_alias(value, source, options)
         .unwrap_or_else(|| declaration_type_to_ts(value))
+}
+
+pub(super) fn canonical_import_type(text: &str) -> String {
+    let Ok(tokens) = crate::syntax::lex("<type>", text) else {
+        return text.into();
+    };
+    let mut result = text.to_string();
+    for window in tokens.windows(3).rev() {
+        if window[0].is("import") && window[1].is("(") {
+            if let Some(specifier) = crate::syntax::string_contents(&window[2]) {
+                result.replace_range(
+                    window[2].start..window[2].end,
+                    &serde_json::to_string(&specifier).expect("specifier JSON"),
+                );
+            }
+        }
+    }
+    result
 }

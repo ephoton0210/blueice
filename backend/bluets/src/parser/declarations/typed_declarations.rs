@@ -12,6 +12,15 @@ impl Parser {
         start: usize,
         exported: bool,
     ) {
+        let alias = self.parse_type_alias_declaration(start, exported);
+        self.declarations.push(Declaration::TypeAlias(alias));
+    }
+
+    pub(in crate::parser::implementation) fn parse_type_alias_declaration(
+        &mut self,
+        start: usize,
+        exported: bool,
+    ) -> TypeAliasDeclaration {
         let name = if self.peek("asserts") || self.peek("is") {
             let name = self.current().text.clone();
             self.bump();
@@ -21,7 +30,25 @@ impl Parser {
         };
         let type_parameters = self.parse_type_parameters();
         self.expect("=");
-        let value = self.parse_type_until(&[";"]);
+        let value = if self.peek("intrinsic") {
+            let origin = self.current().span(&self.id);
+            self.bump();
+            if let Some(kind) = IntrinsicKind::alias(&name, type_parameters.len()) {
+                Type::Intrinsic(IntrinsicType { kind, origin })
+            } else {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        DiagnosticCode::UnsupportedSyntax,
+                        origin,
+                        "The 'intrinsic' keyword can only be used to declare compiler provided intrinsic types.",
+                    )
+                    .with_typescript(2795, Vec::new()),
+                );
+                Type::Unknown
+            }
+        } else {
+            self.parse_type_until(&[";"])
+        };
         self.consume(";");
         let end = self.previous().end;
         self.edits.push(TextEdit {
@@ -29,14 +56,13 @@ impl Parser {
             end,
             replacement: String::new(),
         });
-        self.declarations
-            .push(Declaration::TypeAlias(TypeAliasDeclaration {
-                name,
-                type_parameters,
-                value,
-                exported,
-                span: SourceSpan::new(&self.id, start, end),
-            }));
+        TypeAliasDeclaration {
+            name,
+            type_parameters,
+            value,
+            exported,
+            span: SourceSpan::new(&self.id, start, end),
+        }
     }
 
     pub(in crate::parser::implementation) fn parse_interface(
@@ -112,9 +138,17 @@ impl Parser {
         declared: bool,
         kind: VariableKind,
     ) -> VariableDeclaration {
+        if let Some(declaration) = self.recover_reserved_variable(start, exported, declared, kind) {
+            return declaration;
+        }
         let (name, pattern) = if self.peek("{") || self.peek("[") {
             let open = self.index;
-            match patterns::parse_variable_pattern(&self.tokens, open, &self.id) {
+            match patterns::parse_variable_pattern(
+                &self.tokens,
+                open,
+                &self.id,
+                self.max_type_depth,
+            ) {
                 Some((pattern, close)) => {
                     let name =
                         self.source[self.tokens[open].start..self.tokens[close].end].to_string();
@@ -220,7 +254,13 @@ impl Parser {
         // `function* name`: a generator.
         let generator_span = self.current().span(&self.id);
         let generator = self.consume("*");
-        let name = self.require_identifier("expected a function name");
+        let name = if self.current().is("number") {
+            let name = self.current().text.clone();
+            self.bump();
+            name
+        } else {
+            self.require_identifier("expected a function name")
+        };
         let type_parameter_start = self.current().start;
         let type_parameters = self.parse_type_parameters();
         if !type_parameters.is_empty() {
@@ -245,12 +285,6 @@ impl Parser {
             None
         };
 
-        if generator && async_start && return_type.is_none() && !self.emitted_runtime {
-            self.unsupported(
-                generator_span.clone(),
-                "an async generator without an explicit return annotation is not supported yet",
-            );
-        }
         if generator
             && async_start
             && matches!(return_type.as_ref(), Some(Type::Named { name, .. }) if matches!(name.as_str(), "Generator" | "Iterator" | "IterableIterator" | "Iterable"))
@@ -402,7 +436,12 @@ impl Parser {
             let mut pattern = None;
             let parameter_name = if !rest && (self.peek("{") || self.peek("[")) {
                 let open = self.index;
-                match patterns::parse_binding_pattern(&self.tokens, open, &self.id) {
+                match patterns::parse_binding_pattern(
+                    &self.tokens,
+                    open,
+                    &self.id,
+                    self.max_type_depth,
+                ) {
                     Some((parsed, close)) => {
                         let text = self.source[self.tokens[open].start..self.tokens[close].end]
                             .to_string();

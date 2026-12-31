@@ -76,6 +76,13 @@ fn narrow_at(
                     )
                 {
                     if let Some((id, path)) = reference(scopes, subject, depth + 1) {
+                        if path.is_empty() && literal.is("null") && !equality {
+                            let mut next = state.clone();
+                            next.exclude_null(&id, loose);
+                            return filter(scopes, &next, id, &path, |value| {
+                                equality_filter(value, literal, equality, loose)
+                            });
+                        }
                         return filter(scopes, state, id, &path, |value| {
                             equality_filter(value, literal, equality, loose)
                         });
@@ -141,6 +148,40 @@ fn narrow_at(
         return Some(next);
     }
     if let [literal] = tokens {
+        if let Some(id) = scopes.flow_binding(&literal.text, literal.start) {
+            if let Some(alias) = scopes.flow_alias(&id) {
+                let condition = super::super::targets::strip(&alias);
+                if condition.first().is_some_and(|token| token.is("!"))
+                    || ["===", "!==", "==", "!=", "&&", "||"]
+                        .iter()
+                        .any(|operator| {
+                            super::super::targets::top_level(condition, operator).is_some()
+                        })
+                {
+                    let mutated = alias.iter().any(|token| {
+                        scopes
+                            .flow_binding(&token.text, token.start)
+                            .is_some_and(|root| {
+                                scopes.mutations.iter().any(|mutation| {
+                                    token.start < mutation.operator.start
+                                        && mutation.operator.start < literal.start
+                                        && scopes
+                                            .flow_binding(&root.1, mutation.operator.start)
+                                            .as_ref()
+                                            == Some(&root)
+                                        && mutation
+                                            .target
+                                            .first()
+                                            .is_some_and(|token| token.text == root.1)
+                                })
+                            })
+                    });
+                    if !mutated {
+                        return narrow_at(scopes, state, &alias, positive, depth + 1);
+                    }
+                }
+            }
+        }
         if matches!(
             literal.text.as_str(),
             "true" | "false" | "null" | "undefined"
@@ -151,7 +192,22 @@ fn narrow_at(
         }
     }
     if let Some((id, path)) = reference(scopes, tokens, depth + 1) {
-        return filter(scopes, state, id, &path, |value| truthy(value, positive));
+        let mut narrowed = filter(scopes, state, id.clone(), &path, |value| {
+            truthy(value, positive)
+        })?;
+        if let [token] = tokens {
+            // A constant alias holds the guarded value independently of its object.
+            if let Some(alias) = scopes.flow_binding(&token.text, token.start) {
+                if let Some(value) = narrowed
+                    .properties
+                    .get(&(id, properties::names(&path)))
+                    .cloned()
+                {
+                    narrowed.insert(alias, value);
+                }
+            }
+        }
+        return Some(narrowed);
     }
     Some(state.clone())
 }
@@ -188,10 +244,11 @@ pub(super) fn reference(
                     if !scopes.mutations.iter().any(|mutation| {
                         alias[0].start < mutation.operator.start
                             && mutation.operator.start < first.start
-                            && scopes
-                                .flow_binding(&root.1, mutation.operator.start)
-                                .as_ref()
-                                == Some(&root)
+                            && mutation.target.first().is_some_and(|target| {
+                                target.text == root.1
+                                    && scopes.flow_binding(&target.text, target.start).as_ref()
+                                        == Some(&root)
+                            })
                     }) {
                         return Some((root, path));
                     }
@@ -206,7 +263,7 @@ pub(super) fn expand(scopes: &ScopeModel<'_>, value: &Type) -> Type {
     let mut budget = TypeExpansionBudget::new(scopes.max_type_expansions);
     let mut visited = HashSet::new();
     let mut result = value.clone();
-    while matches!(result, Type::Named { .. }) {
+    while matches!(result, Type::Named { .. } | Type::Conditional(_)) {
         let Some(next) = instantiate_named(
             &result,
             &scopes.type_definitions,
@@ -234,6 +291,7 @@ pub(super) fn parts(scopes: &ScopeModel<'_>, value: &Type) -> Vec<Type> {
         {
             expand(scopes, value)
         }
+        Type::Conditional(_) => expand(scopes, value),
         _ => value.clone(),
     };
     match expanded {
@@ -252,7 +310,15 @@ pub(super) fn filter(
     let base = current(scopes, state, &id);
     let narrowed = union(parts(scopes, &base).iter().filter_map(|value| {
         if path.is_empty() {
-            return apply(value);
+            return apply(value).map(|value| match value {
+                Type::Union(values) => union(
+                    values
+                        .into_iter()
+                        .filter(|part| state.retains_refinement(&id, part)),
+                ),
+                value if state.retains_refinement(&id, &value) => value,
+                _ => Type::Never,
+            });
         }
         let property = properties::project(scopes, value, path)?;
         parts(scopes, &property)
@@ -297,6 +363,7 @@ fn typeof_filter(value: &Type, kind: &str, positive: bool) -> Option<Type> {
         };
     }
     let primitive = match value {
+        Type::StringLiteral(_) | Type::StringMapping(_) | Type::TemplateLiteral(_) => Type::String,
         Type::Literal(text) => literal_primitive(text),
         value => value.clone(),
     };
@@ -325,6 +392,9 @@ fn equality_filter(value: &Type, literal: &Token, positive: bool, loose: bool) -
         nullish
     } else {
         match (value, &expected) {
+            (left, right) if left.string_value().is_some() && right.string_value().is_some() => {
+                left.string_value() == right.string_value()
+            }
             (Type::Literal(left), Type::Literal(right)) => {
                 left.trim_matches(['\'', '"']) == right.trim_matches(['\'', '"'])
             }
@@ -341,13 +411,23 @@ fn equality_filter(value: &Type, literal: &Token, positive: bool, loose: bool) -
 
 fn truthy(value: &Type, positive: bool) -> Option<Type> {
     match value {
+        Type::RuntimeQualified { semantic, .. } => truthy_type(semantic, positive)
+            .map(|value_type| value_type.with_runtime_qualifiers(value.runtime_qualifiers())),
         Type::Null | Type::Undefined | Type::Void | Type::Never => {
             (!positive).then(|| value.clone())
         }
         Type::Boolean => Some(Type::Literal(
             if positive { "true" } else { "false" }.into(),
         )),
-        Type::String | Type::Number | Type::Unknown | Type::Any => Some(value.clone()),
+        Type::String
+        | Type::StringMapping(_)
+        | Type::TemplateLiteral(_)
+        | Type::Number
+        | Type::Unknown
+        | Type::Any => Some(value.clone()),
+        Type::StringLiteral(literal) => {
+            (literal.value().units().is_empty() != positive).then(|| value.clone())
+        }
         Type::Literal(text) => {
             let truth = !matches!(
                 text.as_str(),
@@ -359,7 +439,7 @@ fn truthy(value: &Type, positive: bool) -> Option<Type> {
     }
 }
 
-pub(super) fn truthy_type(value: &Type, positive: bool) -> Option<Type> {
+pub(in crate::checker) fn truthy_type(value: &Type, positive: bool) -> Option<Type> {
     let parts = match value {
         Type::Union(parts) => parts.as_slice(),
         value => std::slice::from_ref(value),

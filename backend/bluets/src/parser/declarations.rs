@@ -9,6 +9,10 @@ use super::*;
 
 #[path = "declarations/ambient.rs"]
 mod ambient;
+#[path = "declarations/binding_recovery.rs"]
+mod binding_recovery;
+#[path = "declarations/statement_diagnostics.rs"]
+mod statement_diagnostics;
 
 impl Parser {
     pub(crate) fn new(
@@ -36,9 +40,12 @@ impl Parser {
             nested_function_depth: 0,
             class_expressions: BTreeMap::new(),
             type_references: Vec::new(),
+            import_types: Vec::new(),
             expression_variable_types: BTreeMap::new(),
             type_assertions: BTreeMap::new(),
+            object_shorthands: BTreeMap::new(),
             diagnostics: Vec::new(),
+            recovered_primitive_values: Vec::new(),
             max_type_depth,
             type_depth: 0,
             infer_depth: 0,
@@ -62,7 +69,12 @@ impl Parser {
         self
     }
 
-    pub(crate) fn parse_module(mut self) -> Result<Module, Vec<Diagnostic>> {
+    pub(crate) fn parse_module(self) -> Result<Module, Vec<Diagnostic>> {
+        self.parse_module_recovered()
+            .map_err(|failure| failure.diagnostics)
+    }
+
+    pub(crate) fn parse_module_recovered(mut self) -> Result<Module, ParseFailure> {
         self.diagnose_unparenthesized_nullish_logical_mixing();
         self.diagnose_unparenthesized_unary_exponentiation();
         self.parse_items();
@@ -71,25 +83,35 @@ impl Parser {
         if self.diagnostics.is_empty() {
             self.audit_erased_function_annotations();
         }
+        self.edits.sort_by_key(|edit| (edit.start, edit.end));
+        let mut module = Module {
+            id: self.id,
+            source: self.source,
+            declarations: self.declarations,
+            edits: self.edits,
+            generic_call_type_arguments: self.generic_call_type_arguments,
+            generic_call_type_argument_spans: self.generic_call_type_argument_spans,
+            nested_functions: self.nested_functions,
+            class_expressions: self.class_expressions,
+            type_references: self.type_references,
+            import_types: self.import_types,
+            expression_variable_types: self.expression_variable_types,
+            type_assertions: self.type_assertions,
+            object_shorthands: self.object_shorthands,
+        };
         if self.diagnostics.is_empty() {
-            self.edits.sort_by_key(|edit| (edit.start, edit.end));
-            let mut module = Module {
-                id: self.id,
-                source: self.source,
-                declarations: self.declarations,
-                edits: self.edits,
-                generic_call_type_arguments: self.generic_call_type_arguments,
-                generic_call_type_argument_spans: self.generic_call_type_argument_spans,
-                nested_functions: self.nested_functions,
-                class_expressions: self.class_expressions,
-                type_references: self.type_references,
-                expression_variable_types: self.expression_variable_types,
-                type_assertions: self.type_assertions,
-            };
             module.bind_class_expression_captures();
             Ok(module)
         } else {
-            Err(self.diagnostics)
+            Err(ParseFailure {
+                diagnostics: self.diagnostics,
+                recovered: (!self.recovered_primitive_values.is_empty()).then(|| {
+                    Box::new(RecoveredSyntax {
+                        module,
+                        primitive_values: self.recovered_primitive_values,
+                    })
+                }),
+            })
         }
     }
 
@@ -130,7 +152,13 @@ impl Parser {
             }
             self.pending_decorators.clear();
             if !decorators.is_empty() {
-                if self.peek("class") {
+                if self.peek("class")
+                    || (self.peek("abstract")
+                        && self
+                            .tokens
+                            .get(self.index + 1)
+                            .is_some_and(|token| token.is("class")))
+                {
                     self.pending_decorators = decorators;
                 } else {
                     self.error_at(
@@ -192,11 +220,22 @@ impl Parser {
             }
 
             if self.peek("import") {
-                if exported {
+                let equals = self
+                    .tokens
+                    .get(self.index + 2)
+                    .is_some_and(|token| token.is("="));
+                if exported && !equals {
                     self.error_here(DiagnosticCode::ParseError, "an import cannot be exported");
                 }
-                self.parse_import(start);
-            } else if self.consume("type") {
+                self.parse_import(start, exported && equals);
+            } else if self.peek("type")
+                && self.tokens.get(self.index + 1).is_some_and(|token| {
+                    token.kind == TokenKind::Identifier
+                        || matches!(token.text.as_str(), "of" | "type" | "asserts" | "is")
+                        || (exported && (token.is("{") || token.is("*")))
+                })
+            {
+                self.bump();
                 if exported && (self.peek("{") || self.peek("*")) {
                     self.parse_type_export(start);
                 } else {
@@ -244,7 +283,9 @@ impl Parser {
                 } else if self.consume("function") {
                     self.parse_function(start, exported, false, declared, async_start);
                 } else if self.consume("class") {
-                    if declared || async_start {
+                    if (declared && !crate::compiler::is_declaration_module(&self.id))
+                        || async_start
+                    {
                         self.unsupported(
                             self.previous().span(&self.id),
                             "declared and async classes are not in the first class form",
@@ -306,6 +347,14 @@ impl Parser {
                         self.bump();
                         self.parse_namespace(start, exported, declared);
                     }
+                } else if self.peek("namespace")
+                    && self
+                        .tokens
+                        .get(self.index + 1)
+                        .is_some_and(|token| token.is("{"))
+                {
+                    self.diagnose_missing_namespace_name();
+                    self.skip_statement();
                 } else if self.peek_any(&[
                     "namespace",
                     "module",
@@ -357,7 +406,6 @@ impl Parser {
     /// merges into the class's instance type.
     fn merge_class_interfaces(&mut self) {
         let mut merged: Vec<(usize, Vec<TypeField>)> = Vec::new();
-        let mut refused: Vec<(SourceSpan, &'static str)> = Vec::new();
         for (index, declaration) in self.declarations.iter().enumerate() {
             let Declaration::Class(class) = declaration else {
                 continue;
@@ -370,21 +418,11 @@ impl Parser {
                 if interface.name != class.name {
                     continue;
                 }
-                if !interface.type_parameters.is_empty() {
-                    refused.push((
-                        interface.span.clone(),
-                        "an interface with type parameters merged with a class is not supported yet",
-                    ));
-                    continue;
-                }
                 fields.extend(interface.fields.iter().cloned());
             }
             if !fields.is_empty() {
                 merged.push((index, fields));
             }
-        }
-        for (span, message) in refused {
-            self.unsupported(span, message);
         }
         for (index, fields) in merged {
             if let Declaration::Class(class) = &mut self.declarations[index] {
@@ -395,6 +433,9 @@ impl Parser {
 
     pub(super) fn parse_raw(&mut self, start: usize) {
         let raw_start = self.index;
+        if self.peek("throw") {
+            self.diagnose_throw_operand(raw_start);
+        }
         let (end_index, next_index, end) = if let Some(end) =
             raw_boundaries::end(&self.tokens, raw_start, self.tokens.len() - 1)
         {

@@ -23,6 +23,9 @@ pub(super) fn build(
                 for (id, value) in captured.iter() {
                     if scopes.flow_capture_allowed(id, graph.creation, graph.hoisted) {
                         seed.insert(id.clone(), value.clone());
+                        if let Some(excluded) = captured.nullish_exclusions.get(id) {
+                            seed.nullish_exclusions.insert(id.clone(), *excluded);
+                        }
                     }
                 }
             }
@@ -60,6 +63,7 @@ fn run_graph(
                 state
                     .len()
                     .saturating_add(state.properties.len())
+                    .saturating_add(state.nullish_exclusions.len())
                     .saturating_add(1),
             );
         if *remaining < cost {
@@ -88,9 +92,15 @@ fn run_graph(
                 }
             }
         }
+        let mut transfer_only = FlowModel::default();
+        let observations = if node.record_facts {
+            &mut *model
+        } else {
+            &mut transfer_only
+        };
         let state = expression(
             scopes,
-            model,
+            observations,
             &node.tokens,
             &preferred_state,
             node.expression_statement,
@@ -155,21 +165,7 @@ fn run_graph(
     graph
         .exits
         .iter()
-        .filter_map(|exit| {
-            incoming[*exit].as_ref().map(|state| {
-                expression(
-                    scopes,
-                    model,
-                    &graph.nodes[*exit].tokens,
-                    state,
-                    graph.nodes[*exit].expression_statement,
-                    infer,
-                    graph.execution,
-                    depth + 1,
-                    remaining,
-                )
-            })
-        })
+        .filter_map(|exit| outgoing[*exit].clone())
         .reduce(|left, right| join(scopes, &left, &right))
         .unwrap_or_else(|| {
             let mut dead = seed;
@@ -221,7 +217,9 @@ fn expression(
     }
     // Comma operands have their own call effects even within an initializer
     // or argument; parentheses around a call preserve its separate eligibility.
-    if let Some(index) = super::super::targets::top_level(tokens, ",") {
+    if let Some(index) =
+        super::super::targets::top_level_ignoring(tokens, ",", |token| scopes.erased(token))
+    {
         let left = expression(
             scopes,
             model,
@@ -245,7 +243,9 @@ fn expression(
             remaining,
         );
     }
-    if let Some(equal) = super::super::targets::top_level(tokens, "=") {
+    if let Some(equal) =
+        super::super::targets::top_level_ignoring(tokens, "=", |token| scopes.erased(token))
+    {
         let target = if tokens
             .first()
             .is_some_and(|token| matches!(token.text.as_str(), "const" | "let" | "var"))
@@ -272,10 +272,21 @@ fn expression(
                 let mut actual = predicates::reference(scopes, &tokens[equal + 1..], 0)
                     .and_then(|(id, path)| properties::read(scopes, &after, &id, &path))
                     .unwrap_or_else(|| {
+                        let own_initializer = tokens.first().is_some_and(|token| {
+                            matches!(token.text.as_str(), "const" | "let" | "var")
+                        });
+                        // An unannotated initializer has no contextual type.
+                        // Its provisional declaration must not feed back into
+                        // result inference and widen a fresh call result.
+                        let context = if own_initializer && !scopes.flow_annotated(&id) {
+                            &Type::Unknown
+                        } else {
+                            &declared
+                        };
                         infer(
                             &tokens[equal + 1..],
                             &values(scopes, &after, name.start),
-                            &declared,
+                            context,
                         )
                     });
                 if actual == Type::Unknown {
@@ -305,9 +316,19 @@ fn expression(
                         Type::Union(_) | Type::Unknown | Type::Any
                     ) && actual != Type::Unknown
                 {
-                    actual = declared;
+                    actual = if declared == Type::Any {
+                        declared
+                    } else {
+                        declared.retaining_runtime_qualifiers(&actual)
+                    };
                 }
                 if actual != Type::Unknown || reset_unknown {
+                    actual = assignments::named_union_assignment(
+                        scopes,
+                        actual,
+                        &scopes.flow_declared(&id),
+                        tokens,
+                    );
                     let mut next = after;
                     next.invalidate(&id);
                     if actual == scopes.flow_declared(&id) {
@@ -435,6 +456,32 @@ fn expression(
             }
             index = end.max(index + 1);
             continue;
+        }
+        if token.is("{") {
+            if let Some(end) = super::super::targets::close(tokens, index) {
+                let mut members = &tokens[index + 1..end];
+                while !members.is_empty() {
+                    let boundary =
+                        super::super::targets::top_level(members, ",").unwrap_or(members.len());
+                    let member = &members[..boundary];
+                    let value = super::super::targets::top_level(member, ":")
+                        .map_or(member, |colon| &member[colon + 1..]);
+                    next = expression(
+                        scopes,
+                        model,
+                        value,
+                        &next,
+                        false,
+                        infer,
+                        execution,
+                        depth + 1,
+                        remaining,
+                    );
+                    members = members.get(boundary + 1..).unwrap_or(&[]);
+                }
+                index = end + 1;
+                continue;
+            }
         }
         if matches!(token.text.as_str(), "(" | "[") {
             if let Some(end) = super::super::targets::close(tokens, index) {

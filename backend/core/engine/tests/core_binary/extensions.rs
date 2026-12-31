@@ -78,9 +78,7 @@ fn installed_extension_storage_v1_v2_v3_keep_their_separate_lifetimes() {
         .spawn()
         .expect("failed to spawn core with a storage extension");
 
-    assert!(wait_for(&core_socket, Duration::from_secs(5)));
-    assert!(wait_for(&extension_socket, Duration::from_secs(5)));
-    let mut frontend = UnixStream::connect(&core_socket).unwrap();
+    let mut frontend = connect_with_retry(&core_socket, Duration::from_secs(5)).unwrap();
     blueice_ipc::client_handshake(&mut frontend).unwrap();
     let hello = || ExtensionRequest::Hello {
         extension_id: extension_id.clone(),
@@ -95,7 +93,8 @@ fn installed_extension_storage_v1_v2_v3_keep_their_separate_lifetimes() {
         capability_versions: BTreeMap::from([("storage".to_string(), 3)]),
     };
 
-    let mut first_connection = UnixStream::connect(&extension_socket).unwrap();
+    let mut first_connection =
+        connect_with_retry(&extension_socket, Duration::from_secs(5)).unwrap();
     write_extension_request(&mut first_connection, &hello()).unwrap();
     assert_eq!(
         read_extension_reply(&mut first_connection).unwrap(),
@@ -235,11 +234,10 @@ fn installed_extension_storage_v1_v2_v3_keep_their_separate_lifetimes() {
         .env("XDG_DATA_HOME", &data_dir)
         .spawn()
         .expect("failed to restart core with the same storage extension");
-    assert!(wait_for(&core_socket, Duration::from_secs(5)));
-    assert!(wait_for(&extension_socket, Duration::from_secs(5)));
-    let mut restarted_frontend = UnixStream::connect(&core_socket).unwrap();
+    let mut restarted_frontend = connect_with_retry(&core_socket, Duration::from_secs(5)).unwrap();
     blueice_ipc::client_handshake(&mut restarted_frontend).unwrap();
-    let mut restarted_extension = UnixStream::connect(&extension_socket).unwrap();
+    let mut restarted_extension =
+        connect_with_retry(&extension_socket, Duration::from_secs(5)).unwrap();
     write_extension_request(&mut restarted_extension, &hello_v3()).unwrap();
     assert_eq!(
         read_extension_reply(&mut restarted_extension).unwrap(),

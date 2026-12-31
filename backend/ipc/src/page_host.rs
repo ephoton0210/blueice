@@ -157,6 +157,9 @@ pub use drag_drop::{
 /// events and post-default drag string tasks. V54 adds document-bound native
 /// file-selection event dispatch. (These three were V49/V46/V45 on the
 /// browsable-web branch and were renumbered after the BlueTS V45-V53 family.)
+/// V62 distinguishes a retained emitted map that never passed child program
+/// admission from stale and mismatched admitted artifacts. No caller-supplied
+/// map operation is added.
 /// V51 adds an all-or-nothing private System three-frame generated/original
 /// location projection, without granting public debugger access.
 /// V50 adds exact System generated-token lookup through a separately
@@ -172,7 +175,7 @@ pub use drag_drop::{
 /// static scope-symbol/type relation wire. V40 adds the complete linked-module
 /// private frame, stack, source-span, arm, and resume family. The public
 /// debugger wire remains independently versioned.
-pub const PAGE_HOST_PROTOCOL_VERSION: u32 = 61;
+pub const PAGE_HOST_PROTOCOL_VERSION: u32 = 62;
 
 /// Private candidate limits; core independently checks the original source.
 pub const PAGE_HOST_REPORT_POSITION_MAX_MODULE_ID_BYTES: usize = 2_048;
@@ -231,6 +234,7 @@ pub use debugger_shapes::*;
 /// page loader. `source_hash` is verified by the child against `source`; it
 /// is never a client-supplied assertion that the child blindly trusts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PageHostSource {
     pub canonical_module_id: String,
     pub source: String,
@@ -265,6 +269,7 @@ pub struct PageHostStaticResolution {
 
 /// A closed, caller-authorized source graph for one page declaration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PageHostModuleGraph {
     pub entry: String,
     pub modules: Vec<PageHostSource>,
@@ -334,6 +339,7 @@ pub enum PageHostScriptLanguage {
 /// One declaration in document order. Its graph is fully supplied before the
 /// child parses or executes anything.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PageHostScript {
     pub ordinal: u32,
     pub language: PageHostScriptLanguage,
@@ -373,6 +379,7 @@ pub enum PageHostBlueTsEmissionProfile {
 /// text and canonical origin. A page cannot add, remove, rename, or widen
 /// these bindings through this private protocol.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PageHostDocument {
     pub tab_id: u64,
     pub document_generation: u64,
@@ -1401,6 +1408,9 @@ pub enum PageHostFileSelectionEvent {
 pub enum PageHostErrorCode {
     ProtocolVersion,
     Authentication,
+    /// A map exists but was never admitted for the live compiler-generated
+    /// program; callers cannot assert one through this protocol.
+    UnauthorizedArtifact,
     InvalidRequest,
     StaleDocument,
     UnknownRealm,

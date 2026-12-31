@@ -10,32 +10,7 @@ use crate::parser::{BindingPattern, ClassDeclaration, TypeParameter, VariableDec
 impl ScopeModel<'_> {
     pub(super) fn declarations(&mut self, declarations: &[Declaration], scope: ScopeId) {
         let cyclic = cyclic_classes(declarations);
-        let mut signatures =
-            BTreeMap::<String, (Vec<FunctionSignature>, Option<FunctionSignature>)>::new();
-        for declaration in declarations {
-            if let Declaration::Function(function) = declaration {
-                let signature = FunctionSignature {
-                    parameters: function.parameters.clone(),
-                    type_parameters: function.type_parameters.clone(),
-                    return_type: function.return_type.clone().unwrap_or(Type::Unknown),
-                };
-                let set = signatures.entry(function.name.clone()).or_default();
-                if function.declared || function.overload {
-                    set.0.push(signature);
-                } else {
-                    set.1 = Some(signature);
-                }
-            }
-        }
-        let function_values = signatures
-            .into_iter()
-            .map(|(name, (mut overloads, implementation))| {
-                if overloads.is_empty() {
-                    overloads.extend(implementation);
-                }
-                (name, function_value_type(&overloads))
-            })
-            .collect::<BTreeMap<_, _>>();
+        let overloads = super::function_queries::overloads(declarations);
         for declaration in declarations {
             let name = match declaration {
                 Declaration::Function(d) => Some(&d.name),
@@ -60,14 +35,25 @@ impl ScopeModel<'_> {
                 }
                 Declaration::Variable(variable) => self.variable(variable, scope),
                 Declaration::Function(function) => {
-                    self.value(
-                        scope,
-                        &function.name,
-                        0,
-                        false,
-                        false,
-                        function_values[&function.name].clone(),
-                    );
+                    let bound = || {
+                        (scope == 0)
+                            .then(|| {
+                                self.scopes[0]
+                                    .values
+                                    .get(&function.name)
+                                    .map(|binding| binding.declared_type.clone())
+                            })
+                            .flatten()
+                    };
+                    // Module bindings already contain the complete callable type.
+                    let value = overloads
+                        .get(&function.name)
+                        .cloned()
+                        .or_else(bound)
+                        .unwrap_or_else(|| {
+                            function_type(&function.parameters, &function.return_type)
+                        });
+                    self.value(scope, &function.name, 0, false, false, value);
                     self.binding_kind(scope, &function.name, BindingKind::Function);
                     self.function(function, scope);
                 }
@@ -318,6 +304,8 @@ impl ScopeModel<'_> {
         parameters: &[TypeParameter],
     ) -> ScopeId {
         let scope = self.child(Some(parent), span.clone(), false, false);
+        // Alias/interface binders belong to their type instantiation, rather
+        // than the function/class parameter identities used by runtime flow.
         self.scopes[scope]
             .types
             .extend(parameters.iter().map(|parameter| parameter.name.clone()));
@@ -325,6 +313,19 @@ impl ScopeModel<'_> {
     }
 
     pub(super) fn variable(&mut self, variable: &VariableDeclaration, scope: ScopeId) {
+        if variable.span.start == variable.span.end {
+            // A computed heritage alias has no declaration token in the input.
+            // Its initializer still participates in lexical value-use analysis.
+            let value = self.scopes[scope]
+                .values
+                .get(&variable.name)
+                .map(|binding| binding.declared_type.clone())
+                .unwrap_or(Type::Unknown);
+            self.value(scope, &variable.name, variable.span.end, true, false, value);
+            self.binding_kind(scope, &variable.name, BindingKind::Const);
+            self.expression(&variable.initializer, scope);
+            return;
+        }
         let tokens = self.tokens_in(&variable.span);
         if let Some(keyword) = tokens
             .iter()
@@ -335,55 +336,79 @@ impl ScopeModel<'_> {
         self.statements(&tokens, scope);
     }
 
+    fn parameter_pattern(&mut self, pattern: &BindingPattern, scope: ScopeId) {
+        match pattern {
+            BindingPattern::Object(bindings) => {
+                for binding in bindings {
+                    if let Some(nested) = &binding.nested {
+                        self.parameter_pattern(&nested.pattern, scope);
+                    } else {
+                        self.value(
+                            scope,
+                            &binding.name,
+                            binding.span.end,
+                            false,
+                            false,
+                            Type::Unknown,
+                        );
+                    }
+                    if let Some(default) = &binding.default {
+                        self.expression(default, scope);
+                    }
+                }
+            }
+            BindingPattern::Array(bindings) => {
+                for binding in bindings.iter().flatten() {
+                    if let Some(nested) = &binding.nested {
+                        self.parameter_pattern(&nested.pattern, scope);
+                    } else {
+                        self.value(
+                            scope,
+                            &binding.name,
+                            binding.span.end,
+                            false,
+                            false,
+                            Type::Unknown,
+                        );
+                    }
+                    if let Some(default) = &binding.default {
+                        self.expression(default, scope);
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) fn parameters(&mut self, parameters: &[Parameter], scope: ScopeId) {
         for parameter in parameters {
             if parameter.pattern.is_none() && parameter.name != "this" {
                 self.parameters
                     .insert((scope, parameter.name.clone()), parameter.span.clone());
             }
-            let value = parameter.annotation.clone().unwrap_or(Type::Unknown);
+            let value = parameter
+                .annotation
+                .as_ref()
+                .map_or(Type::Unknown, |annotation| {
+                    if parameter.optional && parameter.default.is_none() {
+                        Type::Union(vec![annotation.clone(), Type::Undefined])
+                    } else {
+                        annotation.clone()
+                    }
+                });
             if let Some(annotation) = &parameter.annotation {
                 self.type_scopes(annotation, &parameter.span, scope);
             }
-            match &parameter.pattern {
-                Some(BindingPattern::Object(bindings)) => {
-                    for binding in bindings {
-                        self.value(
-                            scope,
-                            &binding.name,
-                            binding.span.end,
-                            false,
-                            false,
-                            Type::Unknown,
-                        );
-                        if let Some(default) = &binding.default {
-                            self.expression(default, scope);
-                        }
-                    }
-                }
-                Some(BindingPattern::Array(bindings)) => {
-                    for binding in bindings.iter().flatten() {
-                        self.value(
-                            scope,
-                            &binding.name,
-                            binding.span.end,
-                            false,
-                            false,
-                            Type::Unknown,
-                        );
-                        if let Some(default) = &binding.default {
-                            self.expression(default, scope);
-                        }
-                    }
-                }
-                None => self.value(
+            if let Some(pattern) = &parameter.pattern {
+                self.parameter_pattern(pattern, scope);
+            } else {
+                self.value(
                     scope,
                     &parameter.name,
                     parameter.span.end,
                     false,
                     false,
                     value,
-                ),
+                );
             }
             if parameter.pattern.is_none() {
                 self.scopes[scope]
@@ -400,9 +425,7 @@ impl ScopeModel<'_> {
 
     pub(super) fn function(&mut self, function: &FunctionDeclaration, parent: ScopeId) {
         let scope = self.child(Some(parent), function.span.clone(), true, true);
-        self.scopes[scope]
-            .types
-            .extend(function.type_parameters.iter().map(|p| p.name.clone()));
+        self.declare_type_parameters(scope, &function.type_parameters);
         self.value(scope, "arguments", 0, false, false, Type::Unknown);
         self.parameters(&function.parameters, scope);
         if let Some(result) = &function.return_type {
@@ -460,6 +483,10 @@ impl ScopeModel<'_> {
                     self.local_functions
                         .insert(function.span.start, (**function).clone());
                 }
+                FunctionBodyItem::TypeAlias(alias) => {
+                    self.local_type_aliases
+                        .insert(alias.span.start, (**alias).clone());
+                }
                 FunctionBodyItem::If(statement) => {
                     self.register_body(&statement.consequent);
                     match &statement.alternate {
@@ -513,9 +540,7 @@ impl ScopeModel<'_> {
         }
         let scope = self.child(Some(parent), class.span.clone(), false, false);
         self.private_class(class, scope);
-        for parameter in &class.type_parameters {
-            self.scopes[scope].types.insert(parameter.name.clone());
-        }
+        self.declare_type_parameters(scope, &class.type_parameters);
         let constructor = self.scopes[parent]
             .values
             .get(&class.name)
@@ -588,12 +613,7 @@ impl ScopeModel<'_> {
             }
             if let Some(method) = &member.method {
                 let inner = self.child(Some(scope), method.span.clone(), true, true);
-                self.scopes[inner].types.extend(
-                    method
-                        .type_parameters
-                        .iter()
-                        .map(|parameter| parameter.name.clone()),
-                );
+                self.declare_type_parameters(inner, &method.type_parameters);
                 self.class_this(inner, &class.name, method.is_static);
                 self.value(inner, "arguments", 0, false, false, Type::Unknown);
                 self.parameters(&method.parameters, inner);
@@ -619,6 +639,7 @@ impl ScopeModel<'_> {
     pub(super) fn type_scopes(&mut self, value: &Type, span: &SourceSpan, scope: ScopeId) {
         match value {
             Type::Readonly(value) => self.type_scopes(value, span, scope),
+            Type::StringMapping(value) => self.type_scopes(&value.operand, span, scope),
             Type::IndexedRecord { object, indices } => {
                 self.type_scopes(object, span, scope);
                 for index in indices {
@@ -776,6 +797,7 @@ fn body_item_span(item: &FunctionBodyItem) -> &SourceSpan {
     match item {
         FunctionBodyItem::Variable(item) => &item.span,
         FunctionBodyItem::Function(item) => &item.span,
+        FunctionBodyItem::TypeAlias(item) => &item.span,
         FunctionBodyItem::If(item) => &item.span,
         FunctionBodyItem::While(item) => &item.span,
         FunctionBodyItem::Try(item) => &item.span,

@@ -32,8 +32,28 @@ impl<'a> ModuleChecker<'a> {
             *value = canonical_parameter_references(value, &self.types);
         }
         let previous_spreads = self.allowed_tuple_spread_parameters.clone();
-        self.allowed_tuple_spread_parameters = BTreeMap::new();
         self.bind_lexical_type_parameters(&function.type_parameters);
+        for item in &function.body {
+            if let FunctionBodyItem::TypeAlias(alias) = item {
+                let mut enclosing_types = self.types.clone();
+                for parameter in &alias.type_parameters {
+                    enclosing_types.remove(&parameter.name);
+                }
+                self.types.insert(
+                    alias.name.clone(),
+                    TypeDefinition {
+                        kind: TypeDefinitionKind::Alias,
+                        parameters: alias.type_parameters.clone(),
+                        value: canonical_parameter_references(&alias.value, &enclosing_types),
+                    },
+                );
+            }
+        }
+        for item in &function.body {
+            if let FunctionBodyItem::TypeAlias(alias) = item {
+                self.check_type_with_parameters(&alias.value, &alias.span, &alias.type_parameters);
+            }
+        }
         self.check_function_flags(function, &scope);
         for (index, parameter) in function.parameters.iter().enumerate() {
             if parameter.rest && index + 1 != function.parameters.len() {
@@ -135,10 +155,11 @@ impl<'a> ModuleChecker<'a> {
                 scope.extend(self.variable_pattern_bindings(local, &scope));
                 continue;
             }
-            let inferred = local
-                .annotation
-                .clone()
-                .unwrap_or_else(|| self.infer_expression(&local.initializer, &scope));
+            let actual = self.infer_expression(&local.initializer, &scope);
+            let inferred = local.annotation.as_ref().map_or_else(
+                || actual.clone(),
+                |annotation| annotation.clone().retaining_runtime_qualifiers(&actual),
+            );
             scope.insert(
                 local.name.clone(),
                 canonical_parameter_references(&inferred, &self.types),
@@ -274,7 +295,11 @@ impl<'a> ModuleChecker<'a> {
                     };
                     let bound =
                         self.defaulted_binding_type(bound, &binding.default, &binding.span, scope);
-                    scope.insert(binding.name.clone(), bound);
+                    if let Some(nested) = &binding.nested {
+                        self.bind_nested_pattern(nested, &bound, &binding.span, scope);
+                    } else {
+                        scope.insert(binding.name.clone(), bound);
+                    }
                 }
             }
             BindingPattern::Array(elements) => {
@@ -309,7 +334,11 @@ impl<'a> ModuleChecker<'a> {
                     };
                     let bound =
                         self.defaulted_binding_type(bound, &element.default, &element.span, scope);
-                    scope.insert(element.name.clone(), bound);
+                    if let Some(nested) = &element.nested {
+                        self.bind_nested_pattern(nested, &bound, &element.span, scope);
+                    } else {
+                        scope.insert(element.name.clone(), bound);
+                    }
                 }
             }
         }
@@ -435,6 +464,7 @@ impl<'a> ModuleChecker<'a> {
                 },
                 FunctionBodyItem::Variable(_)
                 | FunctionBodyItem::Expression { .. }
+                | FunctionBodyItem::TypeAlias(_)
                 | FunctionBodyItem::Function(_)
                 | FunctionBodyItem::While(_) => {}
             }
@@ -548,7 +578,9 @@ impl<'a> ModuleChecker<'a> {
                 }
                 FunctionBodyItem::Variable(_) => {}
                 // A nested function's returns belong to that function.
-                FunctionBodyItem::Throw { .. } | FunctionBodyItem::Function(_) => {}
+                FunctionBodyItem::Throw { .. }
+                | FunctionBodyItem::TypeAlias(_)
+                | FunctionBodyItem::Function(_) => {}
             }
         }
     }
@@ -608,11 +640,21 @@ impl<'a> ModuleChecker<'a> {
             }
             return;
         }
+        if strip_outer_parentheses(returned)
+            .first()
+            .is_some_and(|token| self.module.nested_functions.contains_key(&token.start))
+        {
+            if let Some(expected) = return_type {
+                // Establish a returned closure's parameter context before its
+                // body/implicit-any checks. Validation still uses its result.
+                let _ = self.infer_in_context(returned, scope, expected);
+            }
+        }
         self.check_direct_runtime_expression(returned, scope, function_span);
         let Some(return_type) = return_type else {
             return;
         };
-        if self.check_fresh_properties(returned, return_type, scope, function_span) {
+        if self.check_fresh_return_properties(returned, return_type, scope, function_span) {
             return;
         }
         let actual = self.infer_in_context(returned, scope, return_type);
@@ -628,6 +670,19 @@ impl<'a> ModuleChecker<'a> {
             || self.is_assignable_bounded(&actual, return_type, function_span);
         self.strict_catch_unknown = previous_unknown;
         if !return_is_assignable {
+            let before = self.diagnostics.len();
+            if Self::literal_elements(returned).is_some()
+                && self.literal_composition_error(returned, return_type, scope, 0)
+            {
+                // Preserve the public BTS return-error category while the
+                // native counterpart points at the incompatible tuple element.
+                for diagnostic in &mut self.diagnostics[before..] {
+                    if diagnostic.code == DiagnosticCode::TypeMismatch {
+                        diagnostic.code = DiagnosticCode::ReturnTypeMismatch;
+                    }
+                }
+                return;
+            }
             self.assignment_error(
                 function_span,
                 format!(
@@ -803,10 +858,12 @@ fn hoist_from_if(statement: &FunctionIfStatement, scope: &mut BTreeMap<String, T
 
 /// The `T` of `Promise<T>`, when `value` is that type.
 pub(in crate::checker::module) fn promise_value_type(value: &Type) -> Option<Type> {
-    match value {
-        Type::Named { name, arguments } if name == "Promise" && arguments.len() == 1 => {
-            Some(arguments[0].clone())
-        }
+    match value.semantic_type() {
+        Type::Named { name, arguments } if name == "Promise" && arguments.len() == 1 => Some(
+            arguments[0]
+                .clone()
+                .with_runtime_qualifiers(value.runtime_qualifiers()),
+        ),
         _ => None,
     }
 }

@@ -6,11 +6,12 @@
 
 use super::*;
 mod compatibility;
+mod conditions;
 mod more_types;
 mod operators;
 
 impl ModuleChecker<'_> {
-    fn scope_values(&self) -> BTreeMap<String, Type> {
+    pub(in crate::checker::module) fn scope_values(&self) -> BTreeMap<String, Type> {
         let mut values = self.values.clone();
         for (name, signatures) in &self.functions {
             if !matches!(values.get(name), Some(Type::Intersection(parts)) if parts.iter().any(|part| matches!(part, Type::Record(_))))
@@ -78,6 +79,7 @@ impl ModuleChecker<'_> {
                 },
             );
         }
+        self.types.extend(scopes.flow_type_parameters());
         self.scopes = Some(scopes);
         let flow = scopes::flow::FlowModel::build(
             self.scopes.as_ref().expect("lexical scopes are bound"),
@@ -85,6 +87,10 @@ impl ModuleChecker<'_> {
         );
         self.diagnostics.extend(flow.diagnostics.iter().cloned());
         self.flow = Some(flow);
+        // Binding-time inference has no expression-local flow facts. Publish
+        // again only after those facts exist, never reuse provisional results.
+        self.return_inference.results.borrow_mut().clear();
+        self.infer_module_return_signatures();
     }
 
     pub(crate) fn dedupe_name_diagnostics(&mut self) {
@@ -106,9 +112,12 @@ impl ModuleChecker<'_> {
         self.diagnostics.reverse();
     }
 
-    /// Avoid cascaded assignability errors after lexical lookup has already
-    /// diagnosed an unresolved annotation at its identifier token.
+    /// Avoid cascaded assignability errors after lookup or generic-arity
+    /// validation has already diagnosed an invalid annotation.
     pub(in crate::checker::module) fn type_is_bound(&self, value: &Type) -> bool {
+        if self.instantiation.contains(value) {
+            return false;
+        }
         match value {
             Type::KeyOf(value) => self.type_is_bound(value),
             Type::IndexedAccess { object, index, .. } => {
@@ -116,7 +125,9 @@ impl ModuleChecker<'_> {
             }
             Type::Predicate(predicate) => predicate.return_position,
             Type::Named { name, arguments } => {
-                (self.types.contains_key(name) || self.type_parameters.contains(name))
+                (self.types.get(name).is_some_and(|definition| {
+                    complete_type_arguments(&definition.parameters, arguments).is_some()
+                }) || self.type_parameters.contains(name) && arguments.is_empty())
                     && arguments
                         .iter()
                         .all(|argument| self.type_is_bound(argument))
@@ -150,6 +161,9 @@ impl ModuleChecker<'_> {
     pub(in crate::checker::module) fn check_type(&mut self, value: &Type, span: &SourceSpan) {
         self.check_additional_type(value, span);
         self.check_operator(value);
+        if self.check_condition_scope(value, span) {
+            return;
+        }
         if let Some(children) = value.operator_children() {
             let previous = self.type_parameters.clone();
             if let Type::Mapped(value) = value {
@@ -183,7 +197,18 @@ impl ModuleChecker<'_> {
                                 .scopes
                                 .as_ref()
                                 .and_then(|scopes| scopes.query_type(value_name, position))
-                                .or_else(|| self.values.get(value_name).cloned());
+                                .or_else(|| self.values.get(value_name).cloned())
+                                .or_else(|| {
+                                    let root = value_name.split('.').next()?;
+                                    if self.scopes.as_ref().is_some_and(|scopes| {
+                                        scopes.query_has_value_binding(root, position)
+                                    }) {
+                                        return None;
+                                    }
+                                    self.types
+                                        .get(&format!("typeof {value_name}"))
+                                        .map(|definition| definition.value.clone())
+                                });
                             if let Some(value) = value {
                                 self.types.insert(
                                     name.clone(),
@@ -201,7 +226,10 @@ impl ModuleChecker<'_> {
                     return;
                 }
                 if let Some(definition) = self.types.get(name).cloned() {
-                    self.check_type_arguments(name, arguments, &definition, span);
+                    if !self.check_import_type_arguments(name, arguments, &definition, span) {
+                        self.check_type_arguments(name, arguments, &definition, span);
+                    }
+                    self.check_demanded_type(value, span);
                 }
             }
             Type::Array(value) => self.check_type(value, span),
@@ -262,6 +290,7 @@ impl ModuleChecker<'_> {
             }
             Type::Record(fields) => {
                 for field in fields {
+                    self.check_computed_type_key(field);
                     self.check_type(&field.value, &field.span);
                 }
             }
@@ -271,19 +300,15 @@ impl ModuleChecker<'_> {
                 result,
                 ..
             } => {
-                let previous = self.type_parameters.clone();
-                for parameter in type_parameters {
-                    self.type_parameters.remove(&parameter.name);
-                }
-                self.check_type_parameters(type_parameters);
-                self.check_type(
-                    &Type::Function {
-                        parameters: parameters.clone(),
-                        result: result.clone(),
-                    },
-                    span,
-                );
-                self.type_parameters = previous;
+                self.with_lexical_type_scope(type_parameters, |checker| {
+                    checker.check_type(
+                        &Type::Function {
+                            parameters: parameters.clone(),
+                            result: result.clone(),
+                        },
+                        span,
+                    );
+                });
             }
             Type::Function { parameters, result } => {
                 for parameter in parameters {
@@ -392,6 +417,7 @@ impl ModuleChecker<'_> {
                 },
                 vec![display_name, required.to_string(), total.to_string()],
             );
+            self.point_last_named_type(name, span);
         }
         for argument in arguments {
             self.check_type(argument, span);
@@ -413,16 +439,13 @@ impl ModuleChecker<'_> {
                 .get(&parameter.name)
                 .expect("completed generic arguments contain every parameter");
             let expected = substitute_type(constraint, &substitutions);
-            let actual_bound = match actual {
-                Type::Named { name, arguments } if arguments.is_empty() => self
-                    .allowed_tuple_spread_parameters
-                    .get(name)
-                    .cloned()
-                    .unwrap_or_else(|| actual.clone()),
-                _ => actual.clone(),
-            };
-            if !self.is_assignable_bounded(&actual_bound, &expected, span) {
-                self.type_error(
+            // Lexical definitions include the current conditional branch's
+            // proven bounds. Substituting the original spread constraint here
+            // would erase those refinements before comparing the argument.
+            if !self.is_assignable_bounded(actual, &expected, span) {
+                let expected_text =
+                    crate::diagnostic::type_text::render_in(&expected, self.project);
+                self.typescript_type_error(
                     span,
                     format!(
                         "type argument `{}` does not satisfy constraint `{}` for `{}`",
@@ -431,8 +454,35 @@ impl ModuleChecker<'_> {
                         parameter.name,
                     ),
                     DiagnosticCode::TypeMismatch,
+                    2344,
+                    vec![
+                        crate::diagnostic::type_text::render_in(actual, self.project),
+                        expected_text.clone(),
+                    ],
                 );
                 self.point_last_type_argument(span, Some(index));
+                self.explain_missing_constraint_signature(actual, &expected);
+                if let Type::Named { name, arguments } = actual {
+                    if let Some(parameter) = self
+                        .bound_parameters
+                        .get(name)
+                        .filter(|parameter| parameter.constraint.is_none() && arguments.is_empty())
+                    {
+                        let related = crate::TypeScriptRelatedInformation {
+                            code: 2208,
+                            message: format!("This type parameter might need an `extends {expected_text}` constraint."),
+                            span: SourceSpan::new(&parameter.span.module, parameter.span.start, parameter.span.start + parameter.name.len()),
+                            position: None,
+                        };
+                        if let Some(counterpart) = self
+                            .diagnostics
+                            .last_mut()
+                            .and_then(|diagnostic| diagnostic.typescript.as_mut())
+                        {
+                            counterpart.related_information.push(related);
+                        }
+                    }
+                }
             }
         }
     }

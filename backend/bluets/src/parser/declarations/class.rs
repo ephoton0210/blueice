@@ -14,6 +14,11 @@ mod keys;
 use keys::*;
 #[path = "class/indices.rs"]
 mod indices;
+#[path = "class/methods.rs"]
+mod methods;
+use methods::method_prefix;
+#[path = "class/heritage.rs"]
+mod heritage;
 
 impl Parser {
     pub(in crate::parser::implementation) fn parse_class(
@@ -40,28 +45,31 @@ impl Parser {
         }
 
         let heritage = if self.consume("extends") {
-            if self.current().kind != TokenKind::Identifier {
+            if self.computed_heritage_ahead() {
+                self.parse_computed_heritage(&name_token.text, start)
+            } else if self.current().kind != TokenKind::Identifier {
                 self.error_here(DiagnosticCode::ParseError, "expected a class heritage name");
                 self.index = self.tokens.len() - 1;
                 return;
-            }
-            let mut token = self.current().clone();
-            self.bump();
-            // A qualified name, `N.Base`, is one token, as the second parse pass
-            // merges it for a namespace member.
-            while self.peek(".")
-                && self
-                    .tokens
-                    .get(self.index + 1)
-                    .is_some_and(|member| member.kind == TokenKind::Identifier)
-            {
+            } else {
+                let mut token = self.current().clone();
                 self.bump();
-                let member = self.current().clone();
-                self.bump();
-                token.text = format!("{}.{}", token.text, member.text);
-                token.end = member.end;
+                // A qualified name, `N.Base`, is one token, as the second parse pass
+                // merges it for a namespace member.
+                while self.peek(".")
+                    && self
+                        .tokens
+                        .get(self.index + 1)
+                        .is_some_and(|member| member.kind == TokenKind::Identifier)
+                {
+                    self.bump();
+                    let member = self.current().clone();
+                    self.bump();
+                    token.text = format!("{}.{}", token.text, member.text);
+                    token.end = member.end;
+                }
+                Some(token)
             }
-            Some(token)
         } else {
             None
         };
@@ -204,6 +212,35 @@ impl Parser {
         let name_span = name_token.span(&self.id);
         self.index = closing + 1;
         let decorators = std::mem::take(&mut self.pending_decorators);
+        if crate::compiler::is_declaration_module(&self.id)
+            && (!decorators.is_empty()
+                || members.iter().any(|member| {
+                    !member.decorators.is_empty()
+                        || member.static_block.is_some()
+                        || member
+                            .constructor
+                            .as_ref()
+                            .is_some_and(|value| value.body.is_some())
+                        || member
+                            .method
+                            .as_ref()
+                            .is_some_and(|value| value.body.is_some())
+                        || member
+                            .accessor
+                            .as_ref()
+                            .is_some_and(|value| value.body_present)
+                        || member
+                            .field
+                            .as_ref()
+                            .is_some_and(|value| value.initializer.is_some())
+                }))
+        {
+            self.error_at(
+                span.clone(),
+                DiagnosticCode::InvalidDeclarationFile,
+                "declaration class cannot contain runtime bodies, initializers or decorators",
+            );
+        }
         self.declarations.push(Declaration::Class(ClassDeclaration {
             default_export: false,
             anonymous: false,
@@ -522,7 +559,7 @@ impl Parser {
             (None, None)
         };
         // The accessor grammar: a getter has no parameters; a setter has one
-        // plain parameter, no default, and no result annotation.
+        // value parameter (possibly destructured), no default or result annotation.
         let receiver_error = self.reject_receiver_parameters(
             &parameters,
             2784,
@@ -536,8 +573,8 @@ impl Parser {
             Some("a setter cannot have a return type annotation")
         } else if parameters.len() != 1 {
             Some("a setter must have exactly one parameter")
-        } else if parameters[0].rest || parameters[0].optional || parameters[0].pattern.is_some() {
-            Some("a setter parameter cannot be a rest, optional, defaulted or destructured parameter")
+        } else if parameters[0].rest || parameters[0].optional || parameters[0].default.is_some() {
+            Some("a setter parameter cannot be a rest, optional or defaulted parameter")
         } else {
             None
         };
@@ -560,11 +597,9 @@ impl Parser {
                 } else {
                     None
                 };
-                diagnostic = if let Some(code) = code {
-                    diagnostic.with_typescript(code, Vec::new())
-                } else {
-                    diagnostic.blue_only("BlueTSC's class setter subset does not accept destructured parameters; TypeScript permits them.")
-                };
+                if let Some(code) = code {
+                    diagnostic = diagnostic.with_typescript(code, Vec::new());
+                }
             }
             self.diagnostics.push(diagnostic);
         }
@@ -575,7 +610,10 @@ impl Parser {
             let mut locals = Vec::new();
             self.parse_function_body(body_start, &mut body, &mut returns, &mut locals);
             true
-        } else if member.abstract_modifier.is_some() && self.consume(";") {
+        } else if (member.abstract_modifier.is_some()
+            || crate::compiler::is_declaration_module(&self.id))
+            && self.consume(";")
+        {
             false
         } else {
             self.error_here(DiagnosticCode::ParseError, "expected an accessor body");
@@ -612,7 +650,8 @@ impl Parser {
         };
         self.erase_visibility_keyword(&modifiers);
         let is_static = modifiers.is_static;
-        let name_index = modifiers.name_index;
+        let (name_index, async_function, generator) =
+            method_prefix(&self.tokens, modifiers.name_index, end);
         let Some(key_end) = class_key_end(&self.tokens, name_index, end) else {
             return;
         };
@@ -677,6 +716,8 @@ impl Parser {
             return;
         }
         member.method = Some(ClassMethod {
+            async_function,
+            generator,
             name,
             name_span,
             optional,
@@ -835,6 +876,7 @@ fn class_member_shells(module: &str, tokens: &[Token]) -> Vec<ClassMemberShell> 
         let name_index = modifiers
             .as_ref()
             .map_or(index, |modifiers| modifiers.name_index);
+        let (name_index, _, _) = method_prefix(tokens, name_index, tokens.len());
         let name_token = &tokens[name_index];
         // `get name(` / `set name(` is an accessor; a member named `get`
         // followed by `(` is an ordinary method.

@@ -24,6 +24,13 @@ pub(super) fn parameter_source_name(name: &str) -> Option<&str> {
         .flatten()
 }
 
+pub(crate) fn type_parameter_origin(name: &str) -> Option<(&str, usize)> {
+    let identity = name.strip_prefix("#typeparam@")?;
+    let (origin, _) = identity.rsplit_once(':')?;
+    let (module, offset) = origin.rsplit_once(':')?;
+    Some((module, offset.parse().ok()?))
+}
+
 impl ClassDeclaration {
     pub fn export_name(&self) -> &str {
         if self.default_export {
@@ -72,6 +79,8 @@ fn parameter_reference(parameter: &TypeParameter) -> Type {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClassExpression {
+    /// A local class declaration uses the same closed class structure and a local TDZ binding.
+    pub statement: bool,
     /// A name bound only within the class body; anonymous expressions have none.
     pub name: Option<String>,
     /// The class structure uses a unique internal name for its static identity.

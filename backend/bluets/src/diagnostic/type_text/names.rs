@@ -10,9 +10,41 @@ pub(super) fn display(name: &str, project: Option<&Project>) -> String {
         return crate::parser::source_type_name(name).into();
     }
     let name = crate::parser::source_type_name(name);
+    if name.starts_with("import(") {
+        if let Some((_, member)) = name.rsplit_once(").") {
+            return member.rsplit('.').next().unwrap_or(member).into();
+        }
+    }
+    if let Some(name) = crate::standard_library::presentation::namespace_name(name) {
+        return name.into();
+    }
     let Some(project) = project else {
         return name.into();
     };
+    if let Some(name) = project.modules.values().find_map(|module| {
+        module
+            .class_expressions
+            .values()
+            .find(|expression| {
+                expression.class.name == name
+                    || format!("{}@{}", expression.class.name, module.id) == name
+            })
+            .and_then(|expression| expression.name.as_ref())
+    }) {
+        return name.clone();
+    }
+    if let Some((local, owner)) = name.split_once('@') {
+        if project.imported_type_declaration(owner, local).is_some()
+            || project.modules.get(owner).is_some_and(|module| {
+                module.declarations.iter().any(|item| {
+                matches!(item, Declaration::TypeAlias(alias) if alias.name == local)
+                    || matches!(item, Declaration::Interface(interface) if interface.name == local)
+            })
+            })
+        {
+            return local.into();
+        }
+    }
     if let Some(owner) = name
         .strip_prefix("super ")
         .and_then(|owner| owner.split('@').next())

@@ -3,12 +3,52 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use super::*;
-use std::io::{Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
+
+fn read_page_request_target(stream: impl Read) -> io::Result<String> {
+    let mut reader = BufReader::new(stream.take(4096));
+    let mut request_line = String::new();
+    reader.read_line(&mut request_line)?;
+    let Some((target, "HTTP/1.0" | "HTTP/1.1")) = request_line
+        .strip_prefix("GET ")
+        .and_then(|line| line.strip_suffix("\r\n"))
+        .and_then(|line| line.split_once(' '))
+    else {
+        return Err(io::ErrorKind::InvalidData.into());
+    };
+
+    let mut header = String::new();
+    loop {
+        header.clear();
+        match reader.read_line(&mut header)? {
+            0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+            _ if header == "\r\n" => return Ok(target.to_owned()),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn page_fixture_routes_only_complete_request_targets() {
+    let first = &b"GET /repl"[..];
+    let second = &b"acement HTTP/1.1\r\nHost: localhost\r\n\r\n"[..];
+    assert_eq!(
+        read_page_request_target(first.chain(second)).unwrap(),
+        "/replacement"
+    );
+    let with_referrer = &b"GET / HTTP/1.1\r\nReferer: http://localhost/replacement\r\n\r\n"[..];
+    assert_eq!(read_page_request_target(with_referrer).unwrap(), "/");
+    let incomplete = &b"GET /replacement HTTP/1.1\r\nHost: localhost\r\n"[..];
+    assert_eq!(
+        read_page_request_target(incomplete).unwrap_err().kind(),
+        io::ErrorKind::UnexpectedEof
+    );
+}
 
 struct Pages {
     url: String,
@@ -46,14 +86,14 @@ impl Pages {
             while !stopped.load(Ordering::Acquire) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        stream.set_nonblocking(false).unwrap();
                         stream
                             .set_read_timeout(Some(Duration::from_secs(2)))
                             .unwrap();
-                        let mut request = [0; 4096];
-                        let read = stream.read(&mut request).unwrap_or(0);
-                        let body = if String::from_utf8_lossy(&request[..read])
-                            .contains("/replacement")
-                        {
+                        let Ok(target) = read_page_request_target(&mut stream) else {
+                            continue;
+                        };
+                        let body = if target == "/replacement" {
                             "<p>successor</p><script>console.log('replacement');</script>"
                         } else if matches!(mode, PageMode::Rejections) {
                             "<button id=pending>handle late</button><script>
@@ -448,7 +488,7 @@ async fn real_mcp_reports_uncaught_page_values_and_keeps_native_event_delivery_a
     let batch: blueice_ipc::console::ConsoleMessages =
         serde_json::from_value(page_json(&result)).unwrap();
     assert!(batch.document_generation > generation);
-    assert_eq!(batch.records.len(), 1);
+    assert_eq!(batch.records.len(), 1, "{batch:?}");
     assert_eq!(batch.records[0].message, "replacement");
     let replacement = serde_json::to_value(&batch.records[0]).unwrap();
     assert_eq!(replacement["source"]["line"], 1);

@@ -85,6 +85,10 @@ pub(super) fn assignable(
             .is_some_and(|definition| definition.kind == TypeDefinitionKind::Parameter)
             && !matches!(actual, Type::Any | Type::Never)
         {
+            if !budget.checking.strict_null_checks && matches!(actual, Type::Null | Type::Undefined)
+            {
+                return Some(true);
+            }
             return Some(false);
         }
     }
@@ -105,6 +109,15 @@ pub(super) fn assignable(
         return None;
     }
     let definition = aliases.get(a)?;
+    // Quote spelling does not make two otherwise identical library
+    // instantiations different. Avoid repeatedly expanding recursive iterator
+    // protocols for this identity case; no subtype or budget rule is relaxed.
+    if definition.kind == TypeDefinitionKind::LibraryInterface
+        && aa.len() == ea.len()
+        && aa.iter().zip(ea).all(|(a, e)| same_argument(a, e))
+    {
+        return Some(true);
+    }
     if !definition
         .parameters
         .iter()
@@ -129,4 +142,65 @@ pub(super) fn assignable(
                 None => is_assignable(a, e, aliases, &mut visited.clone(), budget),
             }),
     )
+}
+
+pub(super) fn same_keyof_parameter(
+    actual: &Type,
+    expected: &Type,
+    aliases: &BTreeMap<String, TypeDefinition>,
+) -> bool {
+    let (Type::KeyOf(actual), Type::KeyOf(expected)) = (actual, expected) else {
+        return false;
+    };
+    // Lexical spelling and scoped declaration identity denote the same keys.
+    // Resolve only direct parameter references; constraints stay opaque.
+    parameter_reference(actual, aliases)
+        .is_some_and(|identity| parameter_reference(expected, aliases) == Some(identity))
+}
+
+fn parameter_reference<'a>(
+    value: &Type,
+    aliases: &'a BTreeMap<String, TypeDefinition>,
+) -> Option<&'a str> {
+    let Type::Named { name, arguments } = value else {
+        return None;
+    };
+    if !arguments.is_empty() {
+        return None;
+    }
+    let (name, definition) = aliases.get_key_value(name)?;
+    if definition.kind == TypeDefinitionKind::Parameter {
+        return Some(name);
+    }
+    if definition.kind != TypeDefinitionKind::Alias || !definition.parameters.is_empty() {
+        return None;
+    }
+    let Type::Named { name, arguments } = &definition.value else {
+        return None;
+    };
+    if !arguments.is_empty() {
+        return None;
+    }
+    let (name, definition) = aliases.get_key_value(name)?;
+    (definition.kind == TypeDefinitionKind::Parameter).then_some(name.as_str())
+}
+
+fn same_argument(actual: &Type, expected: &Type) -> bool {
+    if actual == expected {
+        return true;
+    }
+    if let (Some(actual), Some(expected)) = (actual.string_value(), expected.string_value()) {
+        return actual == expected;
+    }
+    if let (Type::Literal(actual), Type::Literal(expected)) = (actual, expected) {
+        if actual.starts_with(['\'', '"']) && expected.starts_with(['\'', '"']) {
+            if let (Some(actual), Some(expected)) = (
+                crate::enum_eval::decode_plain_string(actual),
+                crate::enum_eval::decode_plain_string(expected),
+            ) {
+                return actual == expected;
+            }
+        }
+    }
+    false
 }

@@ -22,15 +22,21 @@
 //!
 //! Computed keys, namespace and class-expression scopes, private descriptors and
 //! static super receivers are lowered before the existing target transforms.
-//! ESNext define semantics preserve proposals. Literal member names, decorators
-//! on constructors/static blocks/overload signatures, super in decorated private
-//! callables and static-initializer super writes retain precise refusals.
+//! ESNext define semantics preserve proposals. Literal/private callable keys and
+//! receiver-aware super references retain their own evaluation scope. Decorators
+//! on constructors/static blocks/overload signatures retain precise refusals.
 
 use std::collections::BTreeSet;
 
+pub(in crate::emitter) mod auto_accessors;
+mod class;
+pub(in crate::emitter) mod expressions;
+pub(in crate::emitter) mod member_origins;
+mod members;
+use members::{Kind, Names, Plan};
 mod private_members;
 mod scopes;
-mod super_members;
+pub(super) mod super_members;
 pub(super) mod targets;
 pub(super) use scopes::namespace_owner;
 
@@ -42,7 +48,7 @@ use crate::syntax::lex;
 use crate::{Token, TokenKind};
 
 /// The version of the emitted decorator helper text; part of the build fingerprint.
-pub const DECORATOR_HELPER_V1_VERSION: &str = "bluets-decorator-helper-v1";
+pub const DECORATOR_HELPER_V1_VERSION: &str = "bluets-decorator-helper-v2";
 
 const RUN_INITIALIZERS: &str = "__bluetsRunInitializers";
 const ES_DECORATE: &str = "__bluetsEsDecorate";
@@ -59,85 +65,6 @@ pub(super) fn is_helper_insertion(edit: &TextEdit) -> bool {
     edit.start == edit.end
         && edit.replacement.starts_with(RUN_INITIALIZERS_HELPER)
         && edit.replacement.contains(ES_DECORATE_HELPER)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Method,
-    Getter,
-    Setter,
-    Field,
-    Accessor,
-}
-
-impl Kind {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Method => "method",
-            Self::Getter => "getter",
-            Self::Setter => "setter",
-            Self::Field => "field",
-            Self::Accessor => "accessor",
-        }
-    }
-
-    fn is_field(self) -> bool {
-        matches!(self, Self::Field)
-    }
-}
-
-/// One member of the class, as the lowering sees it.
-struct Plan<'a> {
-    shell: &'a ClassMemberShell,
-    kind: Kind,
-    is_static: bool,
-    private: bool,
-    /// `x` or `#p`.
-    name: String,
-    /// The helper variable's stem: `_static_get_x`, `_private_p`.
-    var: String,
-    /// Captured property key, evaluated once at class definition.
-    runtime_key: Option<String>,
-}
-
-impl Plan<'_> {
-    fn decorated(&self) -> bool {
-        !self.shell.decorators.is_empty()
-    }
-
-    fn decorators_var(&self) -> String {
-        format!("{}_decorators", self.var)
-    }
-
-    fn initializers_var(&self) -> String {
-        format!("{}_initializers", self.var)
-    }
-
-    fn extra_initializers_var(&self) -> String {
-        format!("{}_extraInitializers", self.var)
-    }
-
-    /// The private name of an auto-accessor's backing field.
-    fn storage(&self) -> String {
-        format!("#{}_accessor_storage", self.name.trim_start_matches('#'))
-    }
-}
-
-struct Names {
-    used: BTreeSet<String>,
-}
-
-impl Names {
-    fn unique(&mut self, wanted: &str) -> String {
-        let mut candidate = wanted.to_string();
-        let mut count = 0;
-        while self.used.contains(&candidate) {
-            count += 1;
-            candidate = format!("{wanted}_{count}");
-        }
-        self.used.insert(candidate.clone());
-        candidate
-    }
 }
 
 fn unsupported(span: &SourceSpan, message: impl Into<String>) -> Diagnostic {
@@ -164,6 +91,9 @@ pub(super) fn class_keyword_start(class: &ClassDeclaration, source: &str) -> usi
 /// Whether the emitter lowers this class's decorators or auto-accessors (so the
 /// other passes leave its `export` and its name to this one).
 pub(super) fn lowers_class(class: &ClassDeclaration, options: &CompilerOptions) -> bool {
+    if options.experimental_decorators {
+        return super::legacy_decorators::lowers_class(class);
+    }
     needs_lowering(class) && !preserves_proposals(options)
 }
 
@@ -189,8 +119,43 @@ pub(super) fn lower_decorators(
     module: &Module,
     options: &CompilerOptions,
     edits: &mut Vec<TextEdit>,
+    wrapper: crate::ModuleKind,
 ) -> Result<(), Diagnostic> {
     if preserves_proposals(options) {
+        for (declaration, _) in super::runtime_declarations(&module.declarations) {
+            let Declaration::Class(class) = declaration else {
+                continue;
+            };
+            if class.exported || class.decorators.is_empty() {
+                continue;
+            }
+            let keyword = class_keyword_start(class, &module.source);
+            edits.push(TextEdit {
+                start: keyword,
+                end: keyword + "class".len(),
+                replacement: format!(
+                    "{}class{}",
+                    super::relocations::unmapped(),
+                    super::relocations::unmapped()
+                ),
+            });
+        }
+        for expression in module
+            .class_expressions
+            .values()
+            .filter(|expression| !expression.statement && !expression.class.decorators.is_empty())
+        {
+            let keyword = class_keyword_start(&expression.class, &module.source);
+            edits.push(TextEdit {
+                start: keyword,
+                end: keyword + "class".len(),
+                replacement: format!(
+                    "{}class{}",
+                    super::relocations::unmapped(),
+                    super::relocations::unmapped()
+                ),
+            });
+        }
         return Ok(());
     }
     if !has_standard_lowering(module) {
@@ -203,7 +168,12 @@ pub(super) fn lower_decorators(
         used: tokens
             .iter()
             .filter(|token| matches!(token.kind, TokenKind::Identifier | TokenKind::Keyword))
-            .map(|token| token.text.clone())
+            .flat_map(|token| {
+                [
+                    token.text.clone(),
+                    token.text.trim_start_matches('#').to_string(),
+                ]
+            })
             .collect(),
     };
     let mut first_class_start: Option<usize> = None;
@@ -217,10 +187,13 @@ pub(super) fn lower_decorators(
         Lowerer {
             module,
             options,
+            wrapper,
             names: &mut names,
             edits,
+            run_initializers: RUN_INITIALIZERS.into(),
+            es_decorate: ES_DECORATE.into(),
         }
-        .class(class, false)?;
+        .class(class, false, None)?;
         let helper_start = scopes::helper_start(module, class);
         first_class_start = Some(first_class_start.map_or(helper_start, |at| at.min(helper_start)));
     }
@@ -228,6 +201,14 @@ pub(super) fn lower_decorators(
         if !needs_lowering(&expression.class) {
             continue;
         }
+        let label = expression.name.as_ref().map_or_else(
+            || {
+                super::class_lowering::expressions::names::contextual_name(
+                    module, expression, &tokens,
+                )
+            },
+            |name| quoted(name),
+        );
         let mut class = expression.class.clone();
         class.name = expression
             .name
@@ -236,10 +217,13 @@ pub(super) fn lower_decorators(
         Lowerer {
             module,
             options,
+            wrapper,
             names: &mut names,
             edits,
+            run_initializers: RUN_INITIALIZERS.into(),
+            es_decorate: ES_DECORATE.into(),
         }
-        .class(&class, true)?;
+        .class(&class, !expression.statement, Some(&label))?;
         let at = scopes::helper_start(module, &class);
         first_class_start = Some(first_class_start.map_or(at, |first| first.min(at)));
     }
@@ -256,12 +240,18 @@ pub(super) fn lower_decorators(
 struct Lowerer<'a, 'e> {
     module: &'a Module,
     options: &'a CompilerOptions,
+    wrapper: crate::ModuleKind,
     names: &'a mut Names,
     edits: &'e mut Vec<TextEdit>,
+    run_initializers: String,
+    es_decorate: String,
 }
 
 fn quoted(text: &str) -> String {
-    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+    serde_json::to_string(text)
+        .expect("property text is a string")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
 }
 
 impl Lowerer<'_, '_> {
@@ -344,134 +334,29 @@ impl Lowerer<'_, '_> {
         {
             return Ok(format!(
                 "{}{}",
-                relocated(inner[0].start, inner[2].end),
+                relocated(inner[0].start, inner[0].end),
                 super::relocations::source_anchor(end)
             ));
         }
-        Ok(relocated(start, end))
-    }
-
-    fn plans<'c>(&mut self, class: &'c ClassDeclaration) -> Result<Vec<Plan<'c>>, Diagnostic> {
-        let mut plans = Vec::new();
-        for shell in &class.members {
-            if shell
-                .key
-                .first()
-                .is_some_and(|key| matches!(key.kind, TokenKind::String | TokenKind::Number))
+        if inner.len() == 1
+            && tokens.len() == 3
+            && matches!(inner[0].kind, TokenKind::Identifier | TokenKind::Keyword)
+        {
+            let leading = &self.module.source[tokens[0].end..inner[0].start];
+            let trailing = &self.module.source[inner[0].end..tokens[2].start];
+            if leading.chars().all(char::is_whitespace) && trailing.chars().all(char::is_whitespace)
             {
-                return Err(unsupported(
-                    &shell.span,
-                    "computed or literal member names in decorator lowering are not supported yet",
+                let space = if leading.is_empty() { "" } else { " " };
+                return Ok(format!(
+                    "{}({}{space}{}){}",
+                    super::relocations::source_anchor(start),
+                    super::relocations::source_anchor(inner[0].start),
+                    relocated(inner[0].start, inner[0].end),
+                    super::relocations::source_anchor(end)
                 ));
             }
-            let (kind, is_static, name) = match shell.kind {
-                ClassMemberKind::Method => {
-                    let Some(method) = &shell.method else {
-                        if shell.decorators.is_empty() {
-                            continue;
-                        }
-                        return Err(unsupported(
-                            &shell.span,
-                            "this decorated method shape is not lowered",
-                        ));
-                    };
-                    if method.body.is_none() {
-                        if let Some(decorator) = shell.decorators.first() {
-                            return Err(unsupported(
-                                &decorator.span,
-                                "a decorator can only decorate a method implementation, not an overload",
-                            ));
-                        }
-                        continue;
-                    }
-                    (Kind::Method, method.is_static, method.name.clone())
-                }
-                ClassMemberKind::Accessor => {
-                    let Some(accessor) = &shell.accessor else {
-                        continue;
-                    };
-                    (
-                        if accessor.getter {
-                            Kind::Getter
-                        } else {
-                            Kind::Setter
-                        },
-                        accessor.is_static,
-                        accessor.name.clone(),
-                    )
-                }
-                ClassMemberKind::Field => {
-                    let Some(field) = &shell.field else {
-                        continue;
-                    };
-                    (
-                        if field.accessor {
-                            Kind::Accessor
-                        } else {
-                            Kind::Field
-                        },
-                        field.is_static,
-                        field.name.clone(),
-                    )
-                }
-                ClassMemberKind::Constructor
-                | ClassMemberKind::StaticBlock
-                | ClassMemberKind::IndexSignature => {
-                    if let Some(decorator) = shell.decorators.first() {
-                        return Err(unsupported(
-                            &decorator.span,
-                            "decorators are not valid here",
-                        ));
-                    }
-                    continue;
-                }
-                ClassMemberKind::Opaque => {
-                    if let Some(decorator) = shell.decorators.first() {
-                        return Err(unsupported(
-                            &decorator.span,
-                            "this decorated member shape (computed or literal name, or a form the class parser does not structure) is not lowered",
-                        ));
-                    }
-                    continue;
-                }
-            };
-            let private = name.starts_with('#');
-            let mut stem = String::from("_");
-            if is_static {
-                stem.push_str("static_");
-            }
-            match kind {
-                Kind::Getter => stem.push_str("get_"),
-                Kind::Setter => stem.push_str("set_"),
-                _ => {}
-            }
-            if private {
-                stem.push_str("private_");
-            }
-            let computed = shell.key.first().is_some_and(|key| key.is("["));
-            stem.push_str(if computed {
-                "member"
-            } else {
-                name.trim_start_matches('#')
-            });
-            // Only decorated members get helper variables; keep their stems unique.
-            let var = if shell.decorators.is_empty() {
-                stem
-            } else {
-                self.names.unique(&stem)
-            };
-            let runtime_key = computed.then(|| self.names.unique("_computedKey"));
-            plans.push(Plan {
-                runtime_key,
-                shell,
-                kind,
-                is_static,
-                private,
-                name,
-                var,
-            });
         }
-        Ok(plans)
+        Ok(relocated(start, end))
     }
 
     /// The `{ has, get, set }` access object of a decorated member.
@@ -487,6 +372,17 @@ impl Lowerer<'_, '_> {
             };
         }
         let key = plan.name.clone();
+        let field_name = if matches!(plan.kind, Kind::Field | Kind::Getter)
+            && !plan.private
+            && !plan.literal()
+        {
+            Some((
+                super::relocations::source_anchor(plan.shell.key.first().expect("field key").start),
+                super::relocations::source_anchor(plan.shell.key.last().expect("field key").end),
+            ))
+        } else {
+            None
+        };
         let has = if plan.private {
             format!("obj => {key} in obj")
         } else {
@@ -494,436 +390,37 @@ impl Lowerer<'_, '_> {
         };
         let get = if plan.private {
             format!("obj => obj.{key}")
+        } else if plan.literal() {
+            format!("obj => obj[{}]", quoted(&plan.name))
         } else {
-            format!("obj => obj.{}", plan.name)
+            format!(
+                "obj => obj.{}{}{}",
+                if plan.kind == Kind::Getter {
+                    field_name.as_ref().map_or("", |(start, _)| start.as_str())
+                } else {
+                    ""
+                },
+                plan.name,
+                field_name.as_ref().map_or("", |(_, end)| end.as_str())
+            )
         };
         let set = if plan.private {
             format!("(obj, value) => {{ obj.{key} = value; }}")
+        } else if plan.literal() {
+            format!("(obj, value) => {{ obj[{}] = value; }}", quoted(&plan.name))
         } else {
-            format!("(obj, value) => {{ obj.{} = value; }}", plan.name)
+            format!(
+                "(obj, value) => {{ obj.{}{}{} = value; }}",
+                field_name.as_ref().map_or("", |(start, _)| start.as_str()),
+                plan.name,
+                field_name.as_ref().map_or("", |(_, end)| end.as_str())
+            )
         };
         match plan.kind {
             Kind::Method | Kind::Getter => format!("{{ has: {has}, get: {get} }}"),
             Kind::Setter => format!("{{ has: {has}, set: {set} }}"),
             Kind::Field | Kind::Accessor => format!("{{ has: {has}, get: {get}, set: {set} }}"),
         }
-    }
-
-    fn class(&mut self, class: &ClassDeclaration, expression: bool) -> Result<(), Diagnostic> {
-        let plans = self.plans(class)?;
-        let name_anchor = if expression {
-            String::new()
-        } else {
-            super::relocations::source_anchor(class.name_span.start)
-        };
-        let name_end_anchor = if expression {
-            String::new()
-        } else {
-            super::relocations::source_anchor(class.name_span.end)
-        };
-        let unmapped = super::relocations::unmapped();
-        let class_decorated = !class.decorators.is_empty();
-        let extends = class.extends_span.clone();
-        let class_this = if class_decorated {
-            self.names.unique("_classThis")
-        } else {
-            "this".to_string()
-        };
-        let class_decorators = self.names.unique("_classDecorators");
-        let class_descriptor = self.names.unique("_classDescriptor");
-        let class_extra = self.names.unique("_classExtraInitializers");
-        let class_super = extends.as_ref().map(|_| self.names.unique("_classSuper"));
-        let metadata = self.names.unique("_metadata");
-        let static_extra = plans
-            .iter()
-            .any(|plan| {
-                plan.decorated()
-                    && plan.is_static
-                    && !plan.kind.is_field()
-                    && plan.kind != Kind::Accessor
-            })
-            .then(|| self.names.unique("_staticExtraInitializers"));
-        let instance_extra = plans
-            .iter()
-            .any(|plan| {
-                plan.decorated()
-                    && !plan.is_static
-                    && !plan.kind.is_field()
-                    && plan.kind != Kind::Accessor
-            })
-            .then(|| self.names.unique("_instanceExtraInitializers"));
-
-        if let Some(base) = &class_super {
-            self.rewrite_static_super(class, base, &class_this)?;
-        }
-
-        // ---- the header --------------------------------------------------
-        let mut lets = String::new();
-        if class_decorated {
-            let decorators = class
-                .decorators
-                .iter()
-                .map(|decorator| self.decorator_expression(decorator))
-                .collect::<Result<Vec<_>, _>>()?
-                .join(", ");
-            lets.push_str(&format!(
-                "let {class_decorators} = [{decorators}]; {}let {class_descriptor}; let {class_extra} = []; let {class_this}; ",
-                super::relocations::unmapped()
-            ));
-        }
-        if let (Some(name), Some(span)) = (&class_super, &extends) {
-            lets.push_str(&format!(
-                "let {name} = {}; ",
-                relocated(span.start, span.end)
-            ));
-        }
-        if let Some(name) = &static_extra {
-            lets.push_str(&format!("let {name} = []; "));
-        }
-        if let Some(name) = &instance_extra {
-            lets.push_str(&format!("let {name} = []; "));
-        }
-        for plan in &plans {
-            if let Some(key) = &plan.runtime_key {
-                lets.push_str(&format!("let {key}; "));
-            }
-        }
-        for is_static in [true, false] {
-            for plan in plans
-                .iter()
-                .filter(|plan| plan.decorated() && plan.is_static == is_static)
-            {
-                lets.push_str(&format!("let {}; ", plan.decorators_var()));
-                if plan.private_descriptor() {
-                    lets.push_str(&format!("let {}; ", plan.descriptor_var()));
-                }
-                if matches!(plan.kind, Kind::Field | Kind::Accessor) {
-                    lets.push_str(&format!(
-                        "let {} = []; let {} = []; ",
-                        plan.initializers_var(),
-                        plan.extra_initializers_var()
-                    ));
-                }
-            }
-        }
-
-        // ---- the leading static block -------------------------------------
-        let mut leading = String::new();
-        leading.push_str(&format!(
-            "const {metadata} = typeof Symbol === \"function\" && Symbol.metadata ? Object.create({}) : void 0; ",
-            match &class_super {
-                Some(name) => format!("{name}[Symbol.metadata] ?? null"),
-                None => "null".to_string(),
-            }
-        ));
-        for plan in plans.iter().filter(|plan| plan.decorated()) {
-            let decorators = plan
-                .shell
-                .decorators
-                .iter()
-                .map(|decorator| self.decorator_expression(decorator))
-                .collect::<Result<Vec<_>, _>>()?
-                .join(", ");
-            if let Some(key) = &plan.runtime_key {
-                let tokens = &plan.shell.key;
-                let start = tokens.first().expect("a computed key has an opener").end;
-                let end = tokens.last().expect("a computed key has a closer").start;
-                let value = relocated(start, end);
-                self.push(tokens[0].start, tokens.last().unwrap().end,
-                    format!("[({} = [{decorators}], {key} = (typeof ({key} = {value}) === \"symbol\" ? {key} : \"\".concat({key})))]", plan.decorators_var()));
-            } else {
-                leading.push_str(&format!(
-                    "{} = [{decorators}]; {}",
-                    plan.decorators_var(),
-                    super::relocations::unmapped()
-                ));
-            }
-            if plan.private_descriptor() {
-                if plan.kind == Kind::Accessor {
-                    leading.push_str(&plan.private_accessor_descriptor());
-                } else {
-                    leading.push_str(&self.private_callable(class, plan)?);
-                }
-            }
-        }
-        let this_for = |plan: &Plan| -> &'static str {
-            if matches!(
-                plan.kind,
-                Kind::Method | Kind::Getter | Kind::Setter | Kind::Accessor
-            ) {
-                "this"
-            } else {
-                "null"
-            }
-        };
-        let decorate = |plan: &Plan,
-                        static_extra: &Option<String>,
-                        instance_extra: &Option<String>|
-         -> String {
-            let name = plan
-                .runtime_key
-                .clone()
-                .unwrap_or_else(|| quoted(&plan.name));
-            let mut access = Self::access(plan);
-            if plan.kind == Kind::Method && !plan.private && plan.runtime_key.is_none() {
-                let end = plan.shell.key.last().expect("method key").end;
-                let closing = access.rfind('}').expect("access object closing brace");
-                access.insert_str(closing, &super::relocations::source_anchor(end));
-            }
-            let context = format!(
-                "{{ kind: {}, name: {name}, static: {}, private: {}, access: {}, metadata: {metadata} }}",
-                quoted(plan.kind.label()),
-                plan.is_static,
-                plan.private,
-                access
-            );
-            let (initializers, extra) = match plan.kind {
-                Kind::Field | Kind::Accessor => {
-                    (plan.initializers_var(), plan.extra_initializers_var())
-                }
-                _ => (
-                    "null".to_string(),
-                    if plan.is_static {
-                        static_extra
-                            .clone()
-                            .expect("static extra initializers exist")
-                    } else {
-                        instance_extra
-                            .clone()
-                            .expect("instance extra initializers exist")
-                    },
-                ),
-            };
-            let (target, descriptor) = if plan.private_descriptor() {
-                ("null", plan.descriptor_var())
-            } else {
-                (this_for(plan), "null".to_string())
-            };
-            let anchor = super::relocations::source_anchor(
-                plan.shell
-                    .key
-                    .first()
-                    .expect("a decorated member has a key")
-                    .start,
-            );
-            format!(
-                "{anchor}{ES_DECORATE}({target}, {descriptor}, {}, {context}, {initializers}, {extra}); {}",
-                plan.decorators_var(),
-                super::relocations::unmapped()
-            )
-        };
-        let non_field = |plan: &&Plan| {
-            matches!(
-                plan.kind,
-                Kind::Method | Kind::Getter | Kind::Setter | Kind::Accessor
-            )
-        };
-        for (is_static, want_fields) in [(true, false), (false, false), (true, true), (false, true)]
-        {
-            for plan in plans.iter().filter(|plan| {
-                plan.decorated() && plan.is_static == is_static && non_field(plan) != want_fields
-            }) {
-                leading.push_str(&decorate(plan, &static_extra, &instance_extra));
-            }
-        }
-        if class_decorated {
-            let anchor =
-                super::relocations::source_anchor(class_keyword_start(class, &self.module.source));
-            leading.push_str(&format!(
-                "{anchor}{ES_DECORATE}(null, {class_descriptor} = {{ value: {class_this} }}, {class_decorators}, {{ kind: \"class\", name: {class_this}.name, metadata: {metadata} }}, null, {class_extra}); {}{} = {class_this} = {class_descriptor}.value; ",
-                super::relocations::unmapped(),
-                class.name
-            ));
-        }
-        leading.push_str(&format!(
-            "if ({metadata}) Object.defineProperty({class_this}, Symbol.metadata, {{ enumerable: true, configurable: true, writable: true, value: {metadata} }}); "
-        ));
-
-        // ---- the members -------------------------------------------------
-        let this_arg_static = if class_decorated {
-            class_this.clone()
-        } else {
-            "this".to_string()
-        };
-        let mut pending_static: Vec<String> = Vec::new();
-        let mut pending_instance: Vec<String> = Vec::new();
-        if let Some(name) = &static_extra {
-            pending_static.push(format!("{RUN_INITIALIZERS}({this_arg_static}, {name})"));
-        }
-        if let Some(name) = &instance_extra {
-            pending_instance.push(format!("{RUN_INITIALIZERS}(this, {name})"));
-        }
-        let mut has_static_initializers = false;
-        let mut constructor: Option<&ClassMemberShell> = None;
-        let body_open = class.body_span.start;
-        for shell in &class.members {
-            // Decorators are erased where they stand; their expressions were
-            // relocated into the arrays above.
-            for decorator in &shell.decorators {
-                self.push(decorator.span.start, decorator.span.end, String::new());
-            }
-            match shell.kind {
-                ClassMemberKind::Constructor => constructor = Some(shell),
-                ClassMemberKind::StaticBlock => {
-                    has_static_initializers = true;
-                    if !pending_static.is_empty() {
-                        let statements = std::mem::take(&mut pending_static).join(", ");
-                        self.push(
-                            shell.span.start,
-                            shell.span.start,
-                            format!("static {{ {statements}; }} "),
-                        );
-                    }
-                    if class_decorated {
-                        self.rewrite_this(class, shell, &class_this);
-                    }
-                }
-                ClassMemberKind::Field => {
-                    let plan = plans.iter().find(|plan| std::ptr::eq(plan.shell, shell));
-                    let Some(field) = &shell.field else { continue };
-                    if field.is_static
-                        && (field.initializer.is_some() || plan.is_some_and(Plan::decorated))
-                    {
-                        has_static_initializers = true;
-                    }
-                    let Some(plan) = plan else { continue };
-                    self.field(
-                        class,
-                        plan,
-                        class_decorated,
-                        &class_this,
-                        &this_arg_static,
-                        if plan.is_static {
-                            &mut pending_static
-                        } else {
-                            &mut pending_instance
-                        },
-                    )?;
-                }
-                _ => {}
-            }
-        }
-
-        // ---- constructor and trailing static block ----------------------------
-        let mut tail = String::new();
-        if !pending_instance.is_empty() {
-            let statements = pending_instance.join(", ");
-            match constructor {
-                Some(shell) => {
-                    let insertion = shell
-                        .constructor
-                        .as_ref()
-                        .and_then(|constructor| constructor.prologue_insertion)
-                        .ok_or_else(|| {
-                            unsupported(
-                                &shell.span,
-                                "a constructor of a decorated class needs its `super(...)` call as a top-level statement",
-                            )
-                        })?;
-                    self.push(
-                        insertion.offset,
-                        insertion.offset,
-                        format!(" {statements};"),
-                    );
-                }
-                None => {
-                    let super_call = if class.extends_name.is_some() {
-                        "super(...arguments); "
-                    } else {
-                        ""
-                    };
-                    tail.push_str(&format!(
-                        " constructor() {{ {super_call}{name_anchor}{statements}{name_end_anchor};{unmapped} }}"
-                    ));
-                }
-            }
-        }
-        let mut trailing: Vec<String> = pending_static;
-        if class_decorated {
-            trailing.push(format!(
-                "{}{RUN_INITIALIZERS}({class_this}, {class_extra})",
-                super::relocations::source_anchor(class.name_span.start)
-            ));
-        }
-        let mut leading_extra = String::new();
-        if !trailing.is_empty() {
-            let statements: String = trailing
-                .iter()
-                .map(|statement| format!("{statement}; "))
-                .collect();
-            if has_static_initializers {
-                tail.push_str(&format!(" static {{ {statements}{unmapped}}}"));
-            } else {
-                leading_extra.push_str(&format!("{statements}{unmapped}"));
-            }
-        }
-
-        // ---- assemble the header and the footer --------------------------------
-        let blocks = if class_decorated {
-            format!(
-                r#"static {{ Object.defineProperty(this, "name", {{ value: {}, configurable: true }}); {class_this} = this; }} static {{ {leading}{leading_extra}}} "#,
-                quoted(&class.name)
-            )
-        } else {
-            format!("static {{ {leading}{leading_extra}}} ")
-        };
-        let extends_clause = class_super
-            .as_ref()
-            .map(|name| format!(" extends {name}"))
-            .unwrap_or_default();
-        let opener = if class_decorated {
-            format!("var {} = class{extends_clause} {{ ", class.name)
-        } else {
-            format!(
-                "return class {name_anchor}{}{name_end_anchor}{extends_clause} {{ {unmapped}",
-                class.name
-            )
-        };
-        let header = if expression {
-            format!("(() => {{ {lets}{opener}{blocks}")
-        } else {
-            format!(
-                "let {name_anchor}{}{name_end_anchor} = (() => {{ {unmapped}{lets}{opener}{blocks}",
-                class.name
-            )
-        };
-        let header_end = body_open + 1;
-        let header = format!(
-            "{}{header}{}",
-            super::relocations::unmapped(),
-            self.newlines(class.span.start, header_end)
-        );
-        self.push(class.span.start, header_end, header);
-
-        let close = class.body_span.end - 1;
-        let export_suffix = if class.exported {
-            if let Some((namespace, _)) = namespace_owner(self.module, class) {
-                format!(" {namespace}.{0} = {0};", class.name)
-            } else if self.options.module_kind == crate::compiler::ModuleKind::CommonJs {
-                format!(" exports.{} = {};", class.export_name(), class.name)
-            } else if class.default_export {
-                format!(" export default {};", class.name)
-            } else {
-                format!(" export {{ {} }};", class.name)
-            }
-        } else {
-            String::new()
-        };
-        let terminator = if expression { "" } else { ";" };
-        let finish = if class_decorated {
-            format!(
-                "}}; return {} = {class_this}; }})(){terminator}{export_suffix}",
-                class.name
-            )
-        } else {
-            format!("}}; }})(){terminator}{export_suffix}")
-        };
-        self.push(
-            close,
-            close + 1,
-            format!("{}{tail} {finish}", super::relocations::unmapped()),
-        );
-        Ok(())
     }
 
     /// A field or auto-accessor: its initializer is wrapped in place, and what it
@@ -938,6 +435,7 @@ impl Lowerer<'_, '_> {
         pending: &mut Vec<String>,
     ) -> Result<(), Diagnostic> {
         let field = plan.shell.field.as_ref().expect("a field plan has a field");
+        let run_initializers = self.run_initializers.clone();
         let this_arg = if plan.is_static {
             this_arg_static
         } else {
@@ -956,7 +454,7 @@ impl Lowerer<'_, '_> {
             }
             if plan.decorated() {
                 prefix.push_str(&format!(
-                    "{RUN_INITIALIZERS}({this_arg}, {}, ",
+                    "{run_initializers}({this_arg}, {}, ",
                     plan.initializers_var()
                 ));
                 suffix.push(')');
@@ -969,7 +467,7 @@ impl Lowerer<'_, '_> {
         pending.clear();
         if plan.decorated() {
             pending.push(format!(
-                "{RUN_INITIALIZERS}({this_arg}, {})",
+                "{run_initializers}({this_arg}, {})",
                 plan.extra_initializers_var()
             ));
         }
@@ -990,9 +488,41 @@ impl Lowerer<'_, '_> {
             && (self.options.target != EcmaTarget::EsNext || plan.private)
         {
             let storage = plan.storage();
-            let name = &plan.name;
+            let name = if plan.literal() {
+                quoted(&plan.name)
+            } else {
+                plan.name.clone()
+            };
             let modifier = if plan.is_static { "static " } else { "" };
-            let accessors = if plan.private_descriptor() {
+            let original_named = self
+                .module
+                .source
+                .get(class.name_span.start..class.name_span.end)
+                .is_some_and(|name| name == class.name);
+            let direct =
+                !plan.private && plan.runtime_key.is_none() && !class_decorated && original_named;
+            let storage_prefix = if direct {
+                auto_accessors::storage_prefix(
+                    class,
+                    shell,
+                    field,
+                    &storage,
+                    false,
+                    self.options.target < EcmaTarget::Es2022,
+                )
+            } else {
+                format!("{modifier}{storage} = ")
+            };
+            let accessors = if direct {
+                auto_accessors::callable_pair(
+                    class,
+                    shell,
+                    field,
+                    &storage,
+                    false,
+                    self.options.target < EcmaTarget::Es2022,
+                )
+            } else if plan.private_descriptor() {
                 let descriptor = plan.descriptor_var();
                 format!("{modifier}get {name}() {{ return {descriptor}.get.call(this); }} {modifier}set {name}(value) {{ {descriptor}.set.call(this, value); }}")
             } else {
@@ -1004,7 +534,7 @@ impl Lowerer<'_, '_> {
                         shell.span.start,
                         start,
                         format!(
-                            "{modifier}{storage} = {prefix}{}",
+                            "{storage_prefix}{prefix}{}",
                             self.newlines(shell.span.start, start)
                         ),
                     );
@@ -1012,7 +542,9 @@ impl Lowerer<'_, '_> {
                         end,
                         shell.span.end,
                         format!(
-                            "{suffix}; {accessors}{}",
+                            "{}{suffix};{} {accessors}{}",
+                            super::relocations::source_anchor(end),
+                            super::relocations::source_anchor(shell.span.end),
                             self.newlines(end, shell.span.end)
                         ),
                     );
@@ -1027,7 +559,8 @@ impl Lowerer<'_, '_> {
                         shell.span.start,
                         shell.span.end,
                         format!(
-                            "{modifier}{storage} = {value}; {accessors}{}",
+                            "{storage_prefix}{value};{} {accessors}{}",
+                            super::relocations::source_anchor(shell.span.end),
                             self.newlines(shell.span.start, shell.span.end)
                         ),
                     );
@@ -1036,16 +569,26 @@ impl Lowerer<'_, '_> {
             return Ok(());
         }
         let _ = class;
+        let prefix_origin =
+            if self.options.defines_class_fields() && self.options.target < EcmaTarget::Es2022 {
+                super::relocations::unmapped().to_string()
+            } else {
+                super::relocations::source_anchor(field.name_span.end)
+            };
         match initializer_range {
             Some((start, end)) if wrapped => {
-                self.push(start, start, prefix);
-                self.push(end, end, suffix);
+                self.push(start, start, format!("{prefix_origin}{prefix}"));
+                self.push(
+                    end,
+                    end,
+                    format!("{}{suffix}", super::relocations::source_anchor(end)),
+                );
             }
             None if wrapped => {
                 self.push(
                     field.name_span.end,
                     field.name_span.end,
-                    format!(" = {prefix}void 0{suffix}"),
+                    format!("{prefix_origin} = {prefix}void 0{suffix}"),
                 );
             }
             _ => {}
@@ -1079,6 +622,22 @@ impl Lowerer<'_, '_> {
                 }
             }
             if token.is("this") && token.end > token.start {
+                if let Some(dot) = tokens.get(index + 1).filter(|token| token.is(".")) {
+                    let trivia = &self.module.source[token.end..dot.start];
+                    if trivia.chars().all(char::is_whitespace) {
+                        let anchor = super::relocations::source_anchor(token.start);
+                        self.push(
+                            token.start,
+                            dot.end,
+                            format!(
+                                "{anchor}{class_this}{anchor}{trivia}.{}",
+                                super::relocations::source_anchor(dot.end)
+                            ),
+                        );
+                        index += 2;
+                        continue;
+                    }
+                }
                 self.push(token.start, token.end, class_this.to_string());
             }
             index += 1;

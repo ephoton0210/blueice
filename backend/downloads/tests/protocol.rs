@@ -29,7 +29,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -1709,8 +1709,25 @@ fn a_stored_root_is_not_authorization_to_resume_outside_the_configured_folders()
     let data_dir = TempDir::new();
     let server = TestServer::start();
     server.serve("/done.bin", Resource::new(body(1_000)));
-    server.serve("/big.bin", slow(2 * MIB));
-    let first = TransferManager::open(config_for(&old_dir, &data_dir, &gate)).unwrap();
+    // Keep the response open after one chunk so shutdown always interrupts
+    // a partial download, even if the test thread gets scheduled late.
+    let body_release = Arc::new(Mutex::new(()));
+    let server_release = Arc::clone(&body_release);
+    let hold_body = body_release.lock().unwrap();
+    server.serve(
+        "/big.bin",
+        Resource {
+            chunk: 128 * KIB,
+            slow: Some(Arc::new(move |_| {
+                let _released = server_release.lock();
+                Duration::ZERO
+            })),
+            ..Resource::new(body(2 * MIB))
+        },
+    );
+    let mut config = config_for(&old_dir, &data_dir, &gate);
+    config.options.max_connections = 1;
+    let first = TransferManager::open(config).unwrap();
     let completed = first
         .start(&server.url("/done.bin"), None, false)
         .unwrap()
@@ -1720,8 +1737,12 @@ fn a_stored_root_is_not_authorization_to_resume_outside_the_configured_folders()
         .start(&server.url("/big.bin"), None, false)
         .unwrap()
         .id;
-    wait_until(|| first.get(id).unwrap().completed_bytes > 64 * KIB as u64);
+    wait_until(|| {
+        let info = first.get(id).unwrap();
+        info.state == TransferState::Active && info.completed_bytes > 64 * KIB as u64
+    });
     first.shutdown();
+    drop(hold_body);
     drop(first);
     let catalog = data_dir.join("transfers.json");
     let before = std::fs::read(&catalog).unwrap();

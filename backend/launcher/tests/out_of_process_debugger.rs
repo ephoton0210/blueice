@@ -53,8 +53,16 @@ mod generated_es5;
 mod generated_frozen_classic;
 #[path = "out_of_process_debugger/generated_frozen_standard.rs"]
 mod generated_frozen_standard;
+#[path = "out_of_process_debugger/generated_helper_matrix.rs"]
+mod generated_helper_matrix;
 #[path = "out_of_process_debugger/generated_legacy.rs"]
 mod generated_legacy;
+#[cfg(debug_assertions)]
+#[path = "out_of_process_debugger/generated_map_faults.rs"]
+mod generated_map_faults;
+#[cfg(debug_assertions)]
+#[path = "out_of_process_debugger/generated_map_substitution.rs"]
+mod generated_map_substitution;
 #[path = "out_of_process_debugger/generated_primitives.rs"]
 mod generated_primitives;
 #[path = "out_of_process_debugger/generated_system.rs"]
@@ -184,6 +192,7 @@ struct LauncherProcess {
     control_socket: PathBuf,
     debugger_socket: PathBuf,
     frame_dir: PathBuf,
+    stderr_log: PathBuf,
 }
 
 impl LauncherProcess {
@@ -203,6 +212,35 @@ impl LauncherProcess {
         policy: StaticMetadataPolicy,
         owner_http_policy: Option<&Path>,
     ) -> Self {
+        Self::spawn_with_binary(
+            gatekeeper_socket,
+            policy,
+            owner_http_policy,
+            Path::new(env!("CARGO_BIN_EXE_blueice-launcher")),
+            None,
+        )
+    }
+
+    fn spawn_with_binary(
+        gatekeeper_socket: &Path,
+        policy: StaticMetadataPolicy,
+        owner_http_policy: Option<&Path>,
+        launcher_binary: &Path,
+        map_fault_mode: Option<&str>,
+    ) -> Self {
+        // The launcher spawns `blueice-core` from its own directory. Cargo only
+        // builds that binary when its package is part of the invocation, so
+        // fail with the actual cause instead of a bare launcher exit status.
+        let core = launcher_binary.with_file_name(if cfg!(windows) {
+            "blueice-core.exe"
+        } else {
+            "blueice-core"
+        });
+        assert!(
+            core.is_file() || launcher_binary != Path::new(env!("CARGO_BIN_EXE_blueice-launcher")),
+            "sibling {} is missing; build it first (`cargo build -p blueice-engine --bin blueice-core`) or run the whole workspace",
+            core.display()
+        );
         let test_guard = LAUNCHER_DEBUGGER_TEST_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -210,12 +248,20 @@ impl LauncherProcess {
         let control_socket = unique_path("control");
         let debugger_socket = unique_path("debugger");
         let frame_dir = unique_frame_dir();
+        let stderr_log = unique_path("launcher-stderr");
         let _ = std::fs::remove_file(&rendezvous_socket);
         let _ = std::fs::remove_file(&control_socket);
         let _ = std::fs::remove_file(&debugger_socket);
         let _ = std::fs::remove_dir_all(&frame_dir);
 
-        let mut command = Command::new(env!("CARGO_BIN_EXE_blueice-launcher"));
+        let mut command = Command::new(launcher_binary);
+        if let Some(mode) = map_fault_mode {
+            command.env("BLUEICE_TEST_MAP_FAULT_MODE", mode);
+            command.env(
+                "BLUEICE_TEST_MAP_FAULT_EXECUTABLE",
+                std::env::current_exe().expect("fault child test executable path"),
+            );
+        }
         command.args([
             "--socket",
             rendezvous_socket.to_str().unwrap(),
@@ -329,6 +375,11 @@ impl LauncherProcess {
         if let Some(path) = owner_http_policy {
             command.arg("--page-http-policy-file").arg(path);
         }
+        // K.13.3.1: keep the launcher's (and its children's) stderr so an early
+        // exit under load is reported with its cause rather than a bare status.
+        command.stderr(std::process::Stdio::from(
+            std::fs::File::create(&stderr_log).expect("launcher stderr log must be created"),
+        ));
         let child = command.spawn().expect("blueice-launcher must spawn");
         let mut process = Self {
             _test_guard: test_guard,
@@ -337,6 +388,7 @@ impl LauncherProcess {
             control_socket,
             debugger_socket,
             frame_dir,
+            stderr_log,
         };
         process.wait_for_socket(&process.rendezvous_socket.clone(), "browser rendezvous");
         process.wait_for_socket(&process.control_socket.clone(), "control");
@@ -355,13 +407,27 @@ impl LauncherProcess {
                 .try_wait()
                 .expect("must be able to poll blueice-launcher")
             {
-                panic!("launcher exited before creating {name} socket: {status}");
+                panic!(
+                    "launcher exited before creating {name} socket: {status}\n{}",
+                    self.stderr_report()
+                );
             }
             if Instant::now() >= deadline {
                 self.wait_or_kill(Duration::from_secs(1));
-                panic!("launcher did not create {name} socket within {STARTUP_TIMEOUT:?}");
+                panic!(
+                    "launcher did not create {name} socket within {STARTUP_TIMEOUT:?}\n{}",
+                    self.stderr_report()
+                );
             }
             thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn stderr_report(&self) -> String {
+        match std::fs::read_to_string(&self.stderr_log) {
+            Ok(text) if text.trim().is_empty() => "launcher stderr: <empty>".to_string(),
+            Ok(text) => format!("launcher stderr:\n{text}"),
+            Err(error) => format!("launcher stderr unavailable: {error}"),
         }
     }
 
@@ -406,6 +472,7 @@ impl Drop for LauncherProcess {
         let _ = std::fs::remove_file(&self.control_socket);
         let _ = std::fs::remove_file(&self.debugger_socket);
         let _ = std::fs::remove_dir_all(&self.frame_dir);
+        let _ = std::fs::remove_file(&self.stderr_log);
     }
 }
 

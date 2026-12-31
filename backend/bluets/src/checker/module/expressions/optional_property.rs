@@ -91,13 +91,27 @@ pub(super) fn optional_property_type(
 
 /// Remove short-circuit alternatives, including those behind a type alias.
 /// Keep a non-nullable named receiver's identity for member diagnostics.
-fn optional_receiver_parts(
+pub(super) fn optional_receiver_parts(
     receiver: &Type,
     aliases: &BTreeMap<String, TypeDefinition>,
     visited: &mut HashSet<String>,
     budget: &mut TypeExpansionBudget,
 ) -> Result<(Vec<Type>, bool), OptionalPropertyError> {
     match receiver {
+        Type::RuntimeQualified { semantic, .. } => {
+            if !budget.consume() {
+                return Err(OptionalPropertyError::Exhausted);
+            }
+            let (parts, nullish) = optional_receiver_parts(semantic, aliases, visited, budget)?;
+            let qualifiers = receiver.runtime_qualifiers();
+            Ok((
+                parts
+                    .into_iter()
+                    .map(|part| part.with_runtime_qualifiers(qualifiers))
+                    .collect(),
+                nullish,
+            ))
+        }
         Type::Null | Type::Undefined => Ok((Vec::new(), true)),
         Type::Union(parts) => {
             let mut values = Vec::new();

@@ -62,6 +62,16 @@ impl<'a> ProjectBuilder<'a> {
     }
 
     pub(super) fn visit(&mut self, module_id: &str, depth: usize) {
+        let depth = if self
+            .project
+            .program_roots
+            .iter()
+            .any(|root| root == module_id)
+        {
+            0
+        } else {
+            depth
+        };
         if self.project.entry.is_empty() {
             self.project.entry = module_id.to_string();
         }
@@ -256,25 +266,35 @@ impl<'a> ProjectBuilder<'a> {
         } else {
             self.parsed_modules.insert(module_id.to_string());
             let failed_source = source.text.clone();
-            let parsed = if self.limits.parser == ParserLimits::default() {
-                parse_module(source.id.clone(), source.text)
-            } else {
-                parse_module_with_limits(source.id.clone(), source.text, self.limits.parser.clone())
-            };
+            let parsed = crate::parser::parse_module_for_compilation(
+                source.id.clone(),
+                source.text,
+                self.limits.parser.clone(),
+            );
             match parsed {
                 Ok(module) => module,
-                Err(mut parse_diagnostics) => {
+                Err(failure) => {
                     self.project
                         .failed_sources
                         .insert(module_id.to_string(), failed_source);
-                    self.diagnostics.append(&mut parse_diagnostics);
+                    self.diagnostics.extend(failure.diagnostics);
+                    if let Some(recovered) = failure.recovered {
+                        self.diagnostics.extend(checker::recovery_value_diagnostics(
+                            &self.project,
+                            &recovered.module,
+                            &recovered.primitive_values,
+                            self.limits.max_type_expansions,
+                        ));
+                    }
                     self.state.insert(module_id.to_string(), VisitState::Done);
                     return;
                 }
             }
         };
         self.visit_augmentations(&module, depth);
+        self.project.has_import_types |= !module.import_types.is_empty();
         self.visit_references(&module, depth);
+        let mut edges = Vec::new();
         for declaration in &module.declarations {
             let (specifier, span, mode) = match declaration {
                 crate::parser::Declaration::Import(import) => (
@@ -288,7 +308,12 @@ impl<'a> ProjectBuilder<'a> {
                                 .as_ref()
                                 .and_then(crate::ImportAttributes::resolution_mode)
                         })
-                        .flatten(),
+                        .flatten()
+                        .or_else(|| {
+                            import
+                                .equals_require
+                                .then_some(crate::package_resolution::ImportMode::Require)
+                        }),
                 ),
                 crate::parser::Declaration::TypeExport(export) => {
                     let Some(specifier) = &export.specifier else {
@@ -315,6 +340,15 @@ impl<'a> ProjectBuilder<'a> {
                 }
                 _ => continue,
             };
+            edges.push((specifier, span, mode));
+        }
+        edges.extend(
+            module
+                .import_types
+                .iter()
+                .map(|reference| (&reference.specifier, &reference.specifier_span, None)),
+        );
+        for (specifier, span, mode) in edges {
             if self.project.ambient_declaration_modules.contains(module_id) {
                 self.diagnostics.push(Diagnostic::error(
                     DiagnosticCode::InvalidDeclarationFile,

@@ -4,6 +4,7 @@
 
 //! Homomorphic modifiers survive key remapping and bounded property expansion.
 use super::*;
+mod materialize;
 
 fn modifier(value: MappedModifier, inherited: bool) -> bool {
     match value {
@@ -11,6 +12,21 @@ fn modifier(value: MappedModifier, inherited: bool) -> bool {
         MappedModifier::Add => true,
         MappedModifier::Remove => false,
     }
+}
+
+fn sequence_value(
+    value: &Type,
+    mapped: &MappedType,
+    aliases: &BTreeMap<String, TypeDefinition>,
+    visited: &mut HashSet<String>,
+    budget: &mut TypeExpansionBudget,
+) -> Type {
+    let value = if mapped.span.module.starts_with("<builtin:") {
+        super::super::inference::result_type(value, &BTreeMap::new(), aliases, budget)
+    } else {
+        expanded(value, aliases, visited, budget)
+    };
+    materialize::indexed(&value, aliases, budget)
 }
 
 pub(super) fn resolve(
@@ -40,8 +56,9 @@ pub(super) fn resolve(
                 Type::Array(_) => {
                     let substitutions =
                         BTreeMap::from([(value.parameter.name.clone(), Type::Number)]);
-                    let item = expanded(
+                    let item = sequence_value(
                         &substitute_type(&value.value, &substitutions),
+                        value,
                         aliases,
                         &mut visited.clone(),
                         budget,
@@ -58,13 +75,19 @@ pub(super) fn resolve(
                             value.parameter.name.clone(),
                             Type::Literal(format!("\"{index}\"")),
                         )]);
+                        let annotation = sequence_value(
+                            &substitute_type(&value.value, &substitutions),
+                            value,
+                            aliases,
+                            &mut visited.clone(),
+                            budget,
+                        );
                         result.push(TupleTypeElement {
-                            annotation: expanded(
-                                &substitute_type(&value.value, &substitutions),
-                                aliases,
-                                &mut visited.clone(),
-                                budget,
-                            ),
+                            annotation: if item.rest {
+                                Type::Array(Box::new(annotation))
+                            } else {
+                                annotation
+                            },
                             optional: modifier(value.optional, item.optional),
                             ..item.clone()
                         });
@@ -83,10 +106,52 @@ pub(super) fn resolve(
         }
     }
     let keys = expanded(constraint, aliases, &mut visited.clone(), budget);
+    let broad = match &keys {
+        Type::String | Type::Number | Type::Symbol => Some(vec![keys.clone()]),
+        Type::Union(parts)
+            if parts
+                .iter()
+                .all(|part| matches!(part, Type::String | Type::Number | Type::Symbol)) =>
+        {
+            Some(parts.clone())
+        }
+        _ => None,
+    };
+    if let Some(keys) = broad.filter(|_| value.name_type.is_none()) {
+        let mut indices = Vec::new();
+        for key in keys {
+            if !budget.consume() {
+                return None;
+            }
+            let substitutions = BTreeMap::from([(value.parameter.name.clone(), key.clone())]);
+            let mut property = expanded(
+                &substitute_type(&value.value, &substitutions),
+                aliases,
+                &mut visited.clone(),
+                budget,
+            );
+            if value.optional == MappedModifier::Add {
+                property = union([property, Type::Undefined]);
+            }
+            indices.push(crate::parser::IndexSignature {
+                name: value.parameter.name.clone(),
+                key,
+                value: property,
+                mapped_domain: Some(constraint.clone()),
+                readonly: modifier(value.readonly, false),
+                span: value.span.clone(),
+                key_span: value.parameter.span.clone(),
+            });
+        }
+        return Some(Type::IndexedRecord {
+            object: Box::new(Type::Record(vec![])),
+            indices,
+        });
+    }
     let keys = match keys {
         Type::Never => vec![],
         Type::Union(keys) => keys,
-        Type::Literal(_) => vec![keys],
+        Type::Literal(_) | Type::StringLiteral(_) => vec![keys],
         _ => return None,
     };
     let mut fields: Vec<TypeField> = Vec::new();
@@ -114,6 +179,7 @@ pub(super) fn resolve(
         };
         let property = substitute_type(&value.value, &substitutions);
         let mut property = expanded(&property, aliases, &mut visited.clone(), budget);
+        property = materialize::indexed(&property, aliases, budget);
         if value.optional == MappedModifier::Remove && inherited.is_some_and(|field| field.optional)
         {
             if let Type::Union(parts) = property {
@@ -128,6 +194,10 @@ pub(super) fn resolve(
             if let Some(field) = fields.iter_mut().find(|field| field.name == name) {
                 field.value = union([field.value.clone(), property.clone()]);
             } else {
+                let span = inherited
+                    .filter(|field| value.name_type.is_none() || field.name == name)
+                    .map(|field| field.span.clone())
+                    .unwrap_or_else(|| value.span.clone());
                 fields.push(TypeField {
                     accessor_write_type: None,
                     method: false,
@@ -141,10 +211,7 @@ pub(super) fn resolve(
                         value.optional,
                         inherited.is_some_and(|field| field.optional),
                     ),
-                    span: inherited
-                        .filter(|_| value.name_type.is_none())
-                        .map(|field| field.span.clone())
-                        .unwrap_or_else(|| value.span.clone()),
+                    span,
                 });
             }
         }
