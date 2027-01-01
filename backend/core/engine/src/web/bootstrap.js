@@ -534,15 +534,25 @@
   // Scripts inserted through the DOM run (inline now, external when the host
   // has fetched them); parser-inserted and innerHTML scripts never come here.
   const SCRIPT_TYPES = ['', 'text/javascript', 'application/javascript', 'text/ecmascript', 'application/ecmascript'];
-  const runInsertedScripts = (root) => {
+  const requestStylesheet = (el) => {
+    if (el.localName !== 'link' || !el.isConnected) return;
+    const rel = el.rel.toLowerCase().split(/\s+/);
+    const href = (el.getAttribute('href') || '').trim();
+    const url = href && rel.includes('stylesheet') && !rel.includes('alternate') ? resolveUrl(href) : '';
+    if (url && el._requestedStylesheet !== url) bi('loadDocumentResource', el._id, url);
+    el._requestedStylesheet = url;
+  };
+  const loadInsertedResources = (root) => {
     walkElements(root, (el) => {
-      if (el.localName !== 'script' || el._ran) return;
+      const tag = el.localName;
+      if (tag === 'link') requestStylesheet(el);
+      if (tag !== 'script' || el._ran) return;
       const type = (el.getAttribute('type') || '').trim().toLowerCase();
       if (!SCRIPT_TYPES.includes(type)) return;
       Object.defineProperty(el, '_ran', { value: true });
       const src = el.getAttribute('src');
       if (src) {
-        bi('loadScript', el._id, resolveUrl(src));
+        bi('loadDocumentResource', el._id, resolveUrl(src), !el.async);
         return;
       }
       const previous = document._currentScript;
@@ -653,7 +663,7 @@
       queueRecord(new MutationRecord({ type: 'childList', target: this, addedNodes: added, previousSibling: previousSibling, nextSibling: reference || null }));
       if (this.isConnected) {
         for (const n of added) connectedCallbacks(n, true);
-        for (const n of added) if (n.nodeType === 1) runInsertedScripts(n);
+        for (const n of added) if (n.nodeType === 1) loadInsertedResources(n);
       } else if (wasConnected && !fragmentKids) connectedCallbacks(child, false);
       return child;
     }
@@ -1887,16 +1897,20 @@
       name = toStr(name).toLowerCase();
       const old = bi('getAttr', this._id, name);
       bi('setAttr', this._id, name, toStr(value));
+      if (name === 'open' && old === null && this.localName === 'details') queueDetailsToggle(this, false);
       queueRecord(new MutationRecord({ type: 'attributes', target: this, attributeName: name, oldValue: old }));
       const def = this._upgraded && customRegistry.get(this.localName);
       if (def && def.observed.includes(name)) invokeCustom(this, 'attributeChangedCallback', name, old, toStr(value), null);
+      if (name === 'href' || name === 'rel') requestStylesheet(this);
     }
     removeAttribute(name) {
       name = toStr(name).toLowerCase();
       const old = bi('getAttr', this._id, name);
       if (old === null) return;
       bi('removeAttr', this._id, name);
+      if (name === 'open' && this.localName === 'details') queueDetailsToggle(this, true);
       queueRecord(new MutationRecord({ type: 'attributes', target: this, attributeName: name, oldValue: old }));
+      if (name === 'href' || name === 'rel') requestStylesheet(this);
       const def = this._upgraded && customRegistry.get(this.localName);
       if (def && def.observed.includes(name)) invokeCustom(this, 'attributeChangedCallback', name, old, null, null);
     }
@@ -1981,6 +1995,7 @@
       if (this.isConnected) {
         for (const n of removed) connectedCallbacks(n, false);
         for (const n of added) connectedCallbacks(n, true);
+        for (const n of added) if (n.nodeType === 1) walkElements(n, requestStylesheet);
       }
     }
     get outerHTML() {
@@ -2614,6 +2629,14 @@
   reflect(HTMLLabelElement.prototype, [['htmlFor', 'for']]);
   register(HTMLLabelElement, 'label');
   class HTMLScriptElement extends HTMLElement {
+    get async() {
+      return this._forceAsync === true || this.hasAttribute('async');
+    }
+    set async(value) {
+      this._forceAsync = false;
+      if (value) this.setAttribute('async', '');
+      else this.removeAttribute('async');
+    }
     get text() {
       return this.textContent;
     }
@@ -2621,7 +2644,7 @@
       this.textContent = v;
     }
   }
-  reflect(HTMLScriptElement.prototype, [['src', 'src', 'url'], ['type', 'type'], ['async', 'async', 'bool'], ['defer', 'defer', 'bool'], ['crossOrigin', 'crossorigin'], ['noModule', 'nomodule', 'bool']]);
+  reflect(HTMLScriptElement.prototype, [['src', 'src', 'url'], ['type', 'type'], ['defer', 'defer', 'bool'], ['crossOrigin', 'crossorigin'], ['noModule', 'nomodule', 'bool']]);
   register(HTMLScriptElement, 'script');
   class HTMLLinkElement extends HTMLElement {
     get sheet() {
@@ -4070,6 +4093,22 @@
     return this.assignedNodes(options).filter((n) => n.nodeType === 1);
   };
   const HTMLDetailsElement = simple('HTMLDetailsElement', 'details');
+  reflect(HTMLDetailsElement.prototype, [['open', 'open', 'bool']]);
+  const detailsToggles = new WeakMap();
+  const queueDetailsToggle = (element, wasOpen) => {
+    const newState = element.open ? 'open' : 'closed';
+    const queued = detailsToggles.get(element);
+    if (queued) {
+      queued.newState = newState;
+      return;
+    }
+    const states = { oldState: wasOpen ? 'open' : 'closed', newState };
+    detailsToggles.set(element, states);
+    setTimeout(() => {
+      detailsToggles.delete(element);
+      element.dispatchEvent(Object.assign(new Event('toggle'), states, { isTrusted: true }));
+    }, 0);
+  };
   const HTMLFieldSetElement = simple('HTMLFieldSetElement', 'fieldset');
   const HTMLLegendElement = simple('HTMLLegendElement', 'legend');
   const HTMLMainElement = simple('HTMLMainElement', 'main');
@@ -4444,6 +4483,7 @@
     createElement(name, options) {
       const el = wrap(bi('createElement', toStr(name)));
       if (options && options.is) el.setAttribute('is', options.is);
+      if (el.localName === 'script') el._forceAsync = true;
       return el;
     }
     createElementNS(ns, name) {
@@ -5815,6 +5855,16 @@
           }
         }
         el.dispatchEvent(new Event(ok ? 'load' : 'error'));
+      },
+      detailsToggled(id, wasOpen) {
+        const element = wrap(id);
+        if (element?.localName === 'details') queueDetailsToggle(element, wasOpen);
+      },
+      stylesheetLoaded(id, url, ok) {
+        const el = wrap(id);
+        if (el?.isConnected && el._requestedStylesheet === url) {
+          el.dispatchEvent(new Event(ok ? 'load' : 'error'));
+        }
       },
       setCurrentScript(id) {
         document._currentScript = id === null || id === undefined ? null : wrap(id);

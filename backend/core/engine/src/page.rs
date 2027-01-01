@@ -68,6 +68,7 @@ pub struct Page {
     /// How many layout passes reused something from the cache's last pass.
     layout_reuse: u32,
     fragment: Fragment,
+    document_height: f64,
     ua: Vec<Rule>,
     viewport_width: f64,
     viewport_height: f64,
@@ -91,6 +92,9 @@ pub struct Page {
     pub(crate) pending_linked_fonts: crate::fonts::FontCatalog,
     linked_scripts: crate::scripts_fetch::LinkedScripts,
     pending_linked_scripts: crate::scripts_fetch::LinkedScripts,
+    pending_page_assets: Option<crate::gatekeeper_client::LoadingPageAssets>,
+    pending_page_scripts:
+        Option<std::sync::mpsc::Receiver<crate::gatekeeper_client::DownloadedScripts>>,
     linked_modules: crate::scripts_fetch::LinkedModules,
     pending_linked_modules: crate::scripts_fetch::LinkedModules,
     /// The realm running this document's own scripts, when the embedder has
@@ -98,6 +102,8 @@ pub struct Page {
     web: Option<crate::web::worker::ScriptWorker>,
     /// Test hook overriding the process setting for background script turns.
     web_async_override: Option<bool>,
+    web_startup_pending: bool,
+    web_load_pending: bool,
     /// Every laid-out box by node, for a process that asks; cleared at each layout.
     web_rects: Option<std::collections::HashMap<NodeId, (f64, f64, f64, f64)>>,
     /// Counts layouts, so a process is sent the boxes once per layout.
@@ -118,6 +124,7 @@ pub struct Page {
     web_navigation: Option<String>,
     web_scroll_seen: f64,
     web_net: Option<web_scripts::WebNet>,
+    web_script_loads: web_scripts::WebScriptLoads,
     /// A script changed the DOM but its restyle and layout were put off to
     /// keep a busy page from relaying out many times a second.
     web_relayout_pending: bool,
@@ -142,6 +149,7 @@ pub struct Page {
     script_change_unpublished: bool,
     hovered: Option<NodeId>,
     focused: Option<NodeId>,
+    pointer_focus_preview: Option<NodeId>,
     native_editor: Option<native_editing::EditorSession>,
     native_drag: Option<native_drag::DragDestination>,
     native_drag_source: Option<native_drag::DragSource>,
@@ -212,6 +220,7 @@ impl Page {
             container_sizes: blueice_css::ContainerSizes::new(),
             layout_reuse: 0,
             fragment: Fragment::empty_block(),
+            document_height: 0.0,
             ua: ua_stylesheet(),
             viewport_width,
             viewport_height,
@@ -230,10 +239,14 @@ impl Page {
             pending_linked_fonts: Default::default(),
             linked_scripts: Default::default(),
             pending_linked_scripts: Default::default(),
+            pending_page_assets: None,
+            pending_page_scripts: None,
             linked_modules: Default::default(),
             pending_linked_modules: Default::default(),
             web: None,
             web_async_override: None,
+            web_startup_pending: false,
+            web_load_pending: false,
             web_rects: None,
             layout_generation: 1,
             web_rects_sent: 0,
@@ -247,6 +260,7 @@ impl Page {
             web_navigation: None,
             web_scroll_seen: 0.0,
             web_net: None,
+            web_script_loads: web_scripts::WebScriptLoads::default(),
             web_relayout_pending: false,
             web_fonts_changed: false,
             web_last_relayout: None,
@@ -261,6 +275,7 @@ impl Page {
             script_change_unpublished: false,
             hovered: None,
             focused: None,
+            pointer_focus_preview: None,
             native_editor: None,
             native_drag: None,
             native_drag_source: None,
@@ -310,10 +325,15 @@ impl Page {
         self.linked_fonts = std::mem::take(&mut self.pending_linked_fonts);
         self.linked_scripts = std::mem::take(&mut self.pending_linked_scripts);
         self.linked_modules = std::mem::take(&mut self.pending_linked_modules);
+        self.pending_page_assets = None;
+        self.pending_page_scripts = None;
         self.web = None;
+        self.web_startup_pending = false;
+        self.web_load_pending = false;
         self.canvas_pictures.clear();
         self.web_scroll_seen = 0.0;
         self.web_net = None;
+        self.web_script_loads = web_scripts::WebScriptLoads::default();
         // `parse_continuing_from` (not `parse`) so this replacement
         // document's NodeIds never collide with -- or get numerically
         // confused with -- the document it's replacing. A client that
@@ -350,6 +370,7 @@ impl Page {
         // the *previous* page.
         self.hovered = None;
         self.focused = None;
+        self.pointer_focus_preview = None;
         self.native_editor = None;
         self.clear_native_drag();
         self.native_drag_last_id = 0;
@@ -446,6 +467,7 @@ impl Page {
             &mut self.layout_cache,
         );
         self.web_rects = None;
+        self.document_height = scrollable_bottom(&self.fragment, 0.0);
         self.layout_generation += 1;
         if cached > 0 {
             self.layout_reuse += 1;
@@ -453,7 +475,7 @@ impl Page {
         let laid_out = started.elapsed();
         self.adjust_native_select_scroll();
         self.adjust_native_editor_scroll();
-        let max_scroll = (self.fragment.height - self.viewport_height).max(0.0);
+        let max_scroll = self.max_scroll_y();
         self.scroll_y = self.scroll_y.min(max_scroll);
         self.rebuild_find();
         self.rebuild_document_selection();
@@ -631,7 +653,7 @@ impl Page {
     pub(crate) fn refresh_html(&mut self, html: &str) {
         let scroll = self.scroll_y;
         self.load_html(html);
-        let max_scroll = (self.fragment.height - self.viewport_height).max(0.0);
+        let max_scroll = self.max_scroll_y();
         self.scroll_y = scroll.min(max_scroll);
     }
 
@@ -670,14 +692,21 @@ impl Page {
     ) {
         let fetched = clearance.into_subresources();
         self.pending_linked_styles = fetched.styles;
-        self.pending_linked_images = fetched.images;
-        self.pending_linked_fonts = fetched.fonts;
-        self.pending_linked_scripts = fetched.scripts;
-        self.pending_linked_modules = fetched.modules;
+        let mut loading = match fetched.assets {
+            crate::gatekeeper_client::PageAssetLoad::Ready(assets) => {
+                self.pending_linked_images = assets.images;
+                self.pending_linked_fonts = assets.fonts;
+                self.pending_linked_scripts = assets.scripts;
+                self.pending_linked_modules = assets.modules;
+                None
+            }
+            crate::gatekeeper_client::PageAssetLoad::Loading(receiver) => Some(receiver),
+        };
         self.web_review = fetched.review;
         self.load_html_translating(html, translations);
+        self.pending_page_scripts = loading.as_mut().and_then(|loading| loading.scripts.take());
+        self.pending_page_assets = loading;
         self.url = Some(url.to_string());
-        self.start_web_scripts();
     }
 
     /// Loads `html` with `translations` applied, like [`Self::load_html_str`]
@@ -844,12 +873,23 @@ impl Page {
             css_height: self.viewport_height,
             pixel_width,
             pixel_height,
+            scroll_y: self.scroll_y,
+            max_scroll_y: self.max_scroll_y(),
+        }
+    }
+
+    fn max_scroll_y(&self) -> f64 {
+        (self.document_height - self.viewport_height).max(0.0)
+    }
+
+    pub(crate) fn scroll_to(&mut self, y: f64) {
+        if !y.is_nan() {
+            self.scroll_y = y.clamp(0.0, self.max_scroll_y());
         }
     }
 
     pub fn scroll_by(&mut self, delta_y: f64) {
-        let max_scroll = (self.fragment.height - self.viewport_height).max(0.0);
-        self.scroll_y = (self.scroll_y + delta_y).clamp(0.0, max_scroll);
+        self.scroll_to(self.scroll_y + delta_y);
     }
 
     /// Hit-tests a click at viewport coordinates (already relative to
@@ -870,7 +910,7 @@ impl Page {
     /// (for example, a link navigation) to apply unless it is prevented.
     pub fn click_target(&self, x: f64, y: f64) -> Option<NodeId> {
         let content_y = y + self.scroll_y;
-        hit_test(&self.doc, &self.fragment, x, content_y)
+        hit_test(&self.doc, &self.styles, &self.fragment, x, content_y)
     }
 
     /// Applies the native default focus action for a pointer click. Only an
@@ -896,7 +936,7 @@ impl Page {
     /// hit-test to text nodes, but the first event profile exposes element
     /// listeners, so route to their nearest element ancestor.
     pub(crate) fn click_event_target(&self, x: f64, y: f64) -> Option<NodeId> {
-        let node = hit_test(&self.doc, &self.fragment, x, y + self.scroll_y)?;
+        let node = self.click_target(x, y)?;
         self.event_element_target(node)
     }
 
@@ -919,7 +959,7 @@ impl Page {
     /// pointer leaving the window's content area.
     pub fn hover_at(&mut self, x: f64, y: f64) {
         let content_y = y + self.scroll_y;
-        self.hovered = hit_test(&self.doc, &self.fragment, x, content_y);
+        self.hovered = hit_test(&self.doc, &self.styles, &self.fragment, x, content_y);
     }
 
     /// Leaving the viewport clears hover even when content is scrolled.
@@ -959,6 +999,9 @@ impl Page {
     /// tolerance [`Page::click`] already has for a point that hits
     /// nothing.
     pub fn act(&mut self, id: NodeId, action: NodeAction) -> Option<String> {
+        if matches!(action, NodeAction::SetValue(_)) {
+            self.finish_web_startup();
+        }
         if !self.doc.contains(id) {
             return None;
         }
@@ -1012,8 +1055,7 @@ impl Page {
             }
             NodeAction::ScrollIntoView => {
                 if let Some(bounds) = find_fragment_bounds(&self.fragment, id, 0.0, 0.0) {
-                    let max_scroll = (self.fragment.height - self.viewport_height).max(0.0);
-                    self.scroll_y = bounds.y.clamp(0.0, max_scroll);
+                    self.scroll_to(bounds.y);
                 }
                 None
             }
@@ -1321,6 +1363,7 @@ impl Page {
         node: u64,
         value: String,
     ) -> Result<(), String> {
+        self.finish_web_startup();
         let node = self.script_node(node)?;
         let mut ancestor = Some(node);
         while let Some(id) = ancestor {
@@ -1545,11 +1588,17 @@ impl Page {
         self.render_band(None)
     }
 
-    /// [`Self::render`], painting only what can reach the vertical band
-    /// `top..bottom` of the page (a scroll only ever shows one screenful).
     fn render_band(&self, band: Option<(f64, f64)>) -> Frame {
+        let mut frame = self.render_document_band(band);
+        self.paint_viewport_overlays(&mut frame);
+        frame
+    }
+
+    /// Paints document content that can reach the visible vertical band.
+    fn render_document_band(&self, band: Option<(f64, f64)>) -> Frame {
         let mut frame =
             blueice_paint::paint_band_with_images(&self.fragment, &self.styles, &self.images, band);
+        frame.height = frame.height.max(self.document_height);
         // The root's (or body's) background belongs to the whole canvas, not only to a root box
         // as tall as the content: paint it first, over the viewport and the content alike.
         if let Some(color) = blueice_paint::canvas_background(&self.fragment, &self.styles) {
@@ -1569,16 +1618,19 @@ impl Page {
                 },
             );
         }
-        self.paint_native_editor(&mut frame);
-        self.paint_document_selection(&mut frame);
-        self.paint_native_focus(&mut frame);
-        self.paint_find(&mut frame);
+        frame
+    }
+
+    fn paint_viewport_overlays(&self, frame: &mut Frame) {
+        self.paint_native_editor(frame);
+        self.paint_document_selection(frame);
+        self.paint_native_focus(frame);
+        self.paint_find(frame);
         if let Some(id) = self.highlighted {
             if let Some(bounds) = find_fragment_bounds(&self.fragment, id, 0.0, 0.0) {
                 frame.commands.extend(highlight_border_commands(bounds));
             }
         }
-        frame
     }
 
     /// Native display sessions rasterize a bounded viewport directly at their
@@ -1587,16 +1639,22 @@ impl Page {
     pub fn render_visible(&self) -> Pixmap {
         if let Some(display) = self.display_viewport {
             let (pixel_width, pixel_height) = display.pixel_size();
+            let scale = display.device_scale * self.page_zoom;
             let band = (
                 self.scroll_y,
-                self.scroll_y + f64::from(pixel_height) / (display.device_scale * self.page_zoom),
+                self.scroll_y + f64::from(pixel_height) / scale,
             );
-            return blueice_raster::rasterize_viewport(
-                &self.render_band(Some(band)),
+            let mut frame = self.render_document_band(Some(band));
+            let document_commands = frame.commands.len();
+            self.paint_viewport_overlays(&mut frame);
+            let overlays = frame.commands.split_off(document_commands);
+            return blueice_raster::rasterize_viewport_with_overlays(
+                frame,
+                &overlays,
                 self.scroll_y,
                 pixel_width,
                 pixel_height,
-                display.device_scale * self.page_zoom,
+                scale,
             )
             .expect("validated display viewport has bounded physical dimensions");
         }

@@ -377,7 +377,15 @@ impl<'a> Ctx<'a> {
             self.pseudo.contains_key(&id).then_some(id)
         };
         out.extend(generated(blueice_css::PseudoElement::Before));
-        out.extend(self.doc.composed_children(node));
+        // A closed disclosure suppresses its content even when an author
+        // gives the children an explicit display value.
+        if matches!(self.doc.data(node), NodeData::Element { tag_name, attributes }
+            if tag_name == "details" && !attributes.iter().any(|(key, _)| key == "open"))
+        {
+            out.extend(self.doc.details_summary(node));
+        } else {
+            out.extend(self.doc.composed_children(node));
+        }
         out.extend(generated(blueice_css::PseudoElement::After));
         out
     }

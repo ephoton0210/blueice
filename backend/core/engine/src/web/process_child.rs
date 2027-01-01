@@ -177,16 +177,17 @@ fn serve(stream: UnixStream) -> io::Result<()> {
                     s.begin_turn();
                     s.doc.revision()
                 });
-                run_turn(&mut host, turn);
+                let default_prevented = run_turn(&mut host, turn);
                 let (console, total) = host.console_since(console_sent);
                 console_sent = total;
                 let done = host.with_state(|s| ChildDone {
                     dirty: s.dirty || s.doc.revision() != revision,
+                    default_prevented,
                     navigations: std::mem::take(&mut s.navigations),
                     scroll_to: s.scroll_to.take(),
                     script_requests: std::mem::take(&mut s.script_requests)
                         .into_iter()
-                        .map(|(node, url)| (node.as_u64(), url))
+                        .map(|request| request.map_node(|node| node.as_u64()))
                         .collect(),
                     url: s.url.clone(),
                     net_jobs: std::mem::take(&mut s.net_jobs),
@@ -223,7 +224,7 @@ fn serve(stream: UnixStream) -> io::Result<()> {
             ToChild::Doc(bytes) => {
                 // The page changed the document itself (typing, say): this is it now.
                 if let Some(doc) = Document::decode(&bytes) {
-                    host.with_state(|s| s.doc = doc);
+                    host.with_state(|s| s.replace_document(doc));
                 }
             }
             ToChild::Fonts(fonts) => {
@@ -235,8 +236,10 @@ fn serve(stream: UnixStream) -> io::Result<()> {
             ToChild::FetchDoc => {
                 // The journal travels with the document and starts over, so the page
                 // sees each change once.
-                let (doc, changes) =
-                    host.with_state(|s| (s.doc.encode(), s.doc.take_changes().encode()));
+                let (doc, changes) = host.with_state(|s| {
+                    s.restore_document_changes();
+                    (s.doc.encode(), s.doc.take_changes().encode())
+                });
                 write_frame(&mut output, &FromChild::Doc { doc, changes }.encode())?;
             }
             ToChild::Init { .. } | ToChild::Answer(_) => {

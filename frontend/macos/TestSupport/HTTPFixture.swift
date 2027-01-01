@@ -11,6 +11,7 @@ final class HTTPFixture: @unchecked Sendable {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "cc.blueice.tests.http", qos: .userInitiated)
     private let lock = NSLock()
+    private let heldLinkResponse = DispatchSemaphore(value: 0)
     struct Request: Sendable { let method: String; let path: String; let headers: String; let body: Data }
     private var recorded: [Request] = []
     private var paths: [String] = []
@@ -43,6 +44,7 @@ final class HTTPFixture: @unchecked Sendable {
 
     var requests: [String] { lock.withLock { paths } }
     var records: [Request] { lock.withLock { recorded } }
+    func releaseLinkResponse() { heldLinkResponse.signal() }
 
     private func receive(_ connection: NWConnection, prefix: Data) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] data, _, done, error in
@@ -70,6 +72,8 @@ final class HTTPFixture: @unchecked Sendable {
                 }
                 let body: String
                 switch route {
+                case "/link-progress": body = "<a href='/link-progress-target'>Open delayed destination</a>"
+                case "/link-progress-target": body = "<h1>Delayed destination reached</h1>"
                 case "/native-drag-image": body = """
                     <html><body style='margin:0'>
                     <p id='image-source' draggable='true' aria-label='Custom preview source' style='width:300px;height:36px'>Drag custom preview</p>
@@ -196,6 +200,22 @@ final class HTTPFixture: @unchecked Sendable {
                     <a href='/native-hover-next' aria-label='First hover link' style='display:block;width:240px;height:40px'>First hover link</a>
                     <a href='/native-hover-next' aria-label='Second hover link' style='display:block;width:240px;height:40px'>Second hover link</a>
                     </body></html>
+                    """
+                case "/pointer-script": body = """
+                    <html><body style="margin:0">
+                    <div id="pick" role="button" tabindex="0" aria-label="Scripted action"
+                         style="display:flex;width:200px;height:40px">
+                      <span aria-hidden="true" style="display:block;width:40px;height:40px">Icon</span>
+                      <span>Run action</span>
+                    </div>
+                    <p id="status">Waiting for the script</p>
+                    <script>
+                    const status = document.getElementById('status');
+                    document.getElementById('pick').addEventListener('click', event => {
+                      if (event.isTrusted) status.textContent = 'Scripted action ran';
+                    });
+                    status.textContent = 'Scripted action ready';
+                    </script></body></html>
                     """
                 case "/search":
                     let query = URLComponents(string: self.origin + path)?.queryItems?.last?.value ?? ""
@@ -714,7 +734,15 @@ final class HTTPFixture: @unchecked Sendable {
                 let bytes = Data(body.utf8)
                 let response = route == "/redirect-303" ? "303 See Other\r\nLocation: /received" : "200 OK"
                 let headers = "HTTP/1.1 \(response)\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(bytes.count)\r\nConnection: close\r\n\r\n"
-                connection.send(content: Data(headers.utf8) + bytes, completion: .contentProcessed { _ in connection.cancel() })
+                let responseBytes = Data(headers.utf8) + bytes
+                if route == "/link-progress-target" {
+                    DispatchQueue.global().async {
+                        _ = self.heldLinkResponse.wait(timeout: .now() + 15)
+                        connection.send(content: responseBytes, completion: .contentProcessed { _ in connection.cancel() })
+                    }
+                } else {
+                    connection.send(content: responseBytes, completion: .contentProcessed { _ in connection.cancel() })
+                }
             } else if request.count > 16384 || done { connection.cancel() }
             else { self.receive(connection, prefix: request) }
         }

@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 blueice-ipc = { path = "../ipc" }
+flate2 = "1"
 httpdate = "1"
 keyring = { version = "3", features = ["apple-native", "sync-secret-service", "windows-native"] }
 percent-encoding = "2"

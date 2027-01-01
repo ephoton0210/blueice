@@ -23,6 +23,7 @@
 //! Phase 7 gatekeeper design.
 
 use std::fmt;
+use std::io::Read;
 use url::Url;
 
 pub mod download;
@@ -147,6 +148,48 @@ fn safe_content_type(response: &ureq::http::Response<ureq::Body>) -> Option<Stri
     .then(|| value.to_string())
 }
 
+/// Decode browser responses here so download streams can retain their encoded bytes.
+fn read_browser_body(
+    response: &mut ureq::http::Response<ureq::Body>,
+    max_bytes: usize,
+) -> Result<Option<Vec<u8>>, FetchError> {
+    if matches!(response.status().as_u16(), 204 | 205 | 304) {
+        return Ok(Some(Vec::new()));
+    }
+    let encoding = response.headers().get("content-encoding");
+    let gzip = match encoding.map(|value| value.to_str().map(str::trim)) {
+        None | Some(Ok("")) => false,
+        Some(Ok(value)) if value.eq_ignore_ascii_case("identity") => false,
+        Some(Ok(value))
+            if value.eq_ignore_ascii_case("gzip") || value.eq_ignore_ascii_case("x-gzip") =>
+        {
+            true
+        }
+        _ => return Err(FetchError::Body("unsupported Content-Encoding".into())),
+    };
+    let limit = u64::try_from(max_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut body = Vec::new();
+    let reader = response.body_mut().as_reader();
+    let result = if gzip {
+        flate2::read::MultiGzDecoder::new(reader)
+            .take(limit)
+            .read_to_end(&mut body)
+    } else {
+        reader.take(limit).read_to_end(&mut body)
+    };
+    result.map_err(|error| FetchError::Body(error.to_string()))?;
+    Ok((body.len() <= max_bytes).then_some(body))
+}
+
+fn read_page_text(response: &mut ureq::http::Response<ureq::Body>) -> Result<String, FetchError> {
+    // The same 10 MiB limit used by ureq's read_to_string.
+    let body = read_browser_body(response, 10 * 1024 * 1024)?
+        .ok_or_else(|| FetchError::Body("response exceeds the page size limit".into()))?;
+    Ok(String::from_utf8_lossy(&body).into_owned())
+}
+
 /// The result of one HTTP navigation hop with automatic redirects disabled.
 /// Core deliberately owns the next-hop decision for browser navigations so it
 /// can evaluate gatekeeper and declarative-extension policy before another
@@ -244,6 +287,7 @@ pub fn fetch(url: &str) -> Result<FetchedPage, FetchError> {
     let mut response = default_agent()
         .get(url)
         .header("Accept-Language", accept_language_value())
+        .header("Accept-Encoding", "gzip")
         .call()
         .map_err(|e| FetchError::Request(e.to_string()))?;
     // MVP simplification: report the requested URL, not the post-
@@ -254,10 +298,7 @@ pub fn fetch(url: &str) -> Result<FetchedPage, FetchError> {
     let final_url = url.to_string();
     let status = response.status().as_u16();
     let content_type = safe_content_type(&response);
-    let body = response
-        .body_mut()
-        .read_to_string()
-        .map_err(|e| FetchError::Body(e.to_string()))?;
+    let body = read_page_text(&mut response)?;
     Ok(FetchedPage {
         final_url,
         body,
@@ -318,6 +359,7 @@ pub fn fetch_subresource_hop(url: &str, max_bytes: usize) -> Result<SubresourceH
     let mut response = agent
         .get(url)
         .header("Accept-Language", accept_language_value())
+        .header("Accept-Encoding", "gzip")
         .call()
         .map_err(|error| FetchError::Request(error.to_string()))?;
     if let Some((location, status)) = redirect_target(url, &response)? {
@@ -325,20 +367,14 @@ pub fn fetch_subresource_hop(url: &str, max_bytes: usize) -> Result<SubresourceH
     }
     let status = response.status().as_u16();
     let content_type = safe_content_type(&response);
-    let limit = u64::try_from(max_bytes)
-        .unwrap_or(u64::MAX)
-        .saturating_add(1);
-    let body = response.body_mut().with_config().limit(limit).read_to_vec();
-    match body {
-        Ok(body) if body.len() > max_bytes => Ok(SubresourceHop::TooLarge),
-        Ok(body) => Ok(SubresourceHop::Response {
+    match read_browser_body(&mut response, max_bytes)? {
+        Some(body) => Ok(SubresourceHop::Response {
             final_url: url.to_string(),
             status,
             content_type,
             body,
         }),
-        Err(ureq::Error::BodyExceedsLimit(_)) => Ok(SubresourceHop::TooLarge),
-        Err(error) => Err(FetchError::Body(error.to_string())),
+        None => Ok(SubresourceHop::TooLarge),
     }
 }
 
@@ -423,6 +459,13 @@ pub fn fetch_script_request_hop(
         .method(method.as_str())
         .uri(request.url.as_str());
     if !request
+        .trusted_headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("accept-encoding"))
+    {
+        builder = builder.header("Accept-Encoding", "gzip");
+    }
+    if !request
         .headers
         .iter()
         .any(|(name, _)| name.eq_ignore_ascii_case("accept-language"))
@@ -463,19 +506,19 @@ pub fn fetch_script_request_hop(
                 .flatten()
         })
         .collect();
-    let limit = u64::try_from(max_bytes)
-        .unwrap_or(u64::MAX)
-        .saturating_add(1);
-    match response.body_mut().with_config().limit(limit).read_to_vec() {
-        Ok(body) if body.len() > max_bytes => Ok(ScriptHop::TooLarge),
-        Ok(body) => Ok(ScriptHop::Response {
+    let body = if method == "HEAD" {
+        Some(Vec::new())
+    } else {
+        read_browser_body(&mut response, max_bytes)?
+    };
+    match body {
+        Some(body) => Ok(ScriptHop::Response {
             status,
             status_text,
             headers,
             body,
         }),
-        Err(ureq::Error::BodyExceedsLimit(_)) => Ok(ScriptHop::TooLarge),
-        Err(error) => Err(FetchError::Body(error.to_string())),
+        None => Ok(ScriptHop::TooLarge),
     }
 }
 
@@ -529,10 +572,7 @@ pub fn fetch_navigation_request_hop(request: &NavigationRequest) -> Result<Fetch
             cancellation,
         }));
     }
-    let body = response
-        .body_mut()
-        .read_to_string()
-        .map_err(|error| FetchError::Body(error.to_string()))?;
+    let body = read_page_text(&mut response)?;
     Ok(FetchHop::Page(FetchedPage {
         final_url: url.to_string(),
         body,

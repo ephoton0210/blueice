@@ -221,6 +221,13 @@ struct PageRepresentation: Decodable, Sendable {
         }
     }
 
+    func link(at point: CGPoint, viewport: CGSize, image: CGSize) -> UInt64? {
+        nodes.reversed().first {
+            $0.role == .link && !$0.state.disabled && !$0.occluded
+                && viewRect(for: $0, viewport: viewport, image: image).contains(point)
+        }?.id
+    }
+
     func viewRect(for node: PageNode, viewport: CGSize, image: CGSize) -> CGRect {
         guard image.width > 0, image.height > 0 else { return .zero }
         let xScale = viewport.width / image.width, yScale = viewport.height / image.height

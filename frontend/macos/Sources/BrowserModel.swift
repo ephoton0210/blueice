@@ -337,7 +337,13 @@ final class BrowserModel: ObservableObject {
     }
     @Published var address = ""
     @Published private(set) var status = "Starting BlueIce…" { didSet { revokeStaleDragPayload() } }
+    @Published private var openingLink: (tab: UInt64, edit: UUID)?
+    private var selectedLinkOpening: Bool { openingLink.map { $0.tab == selected } ?? false }
+    var showsNavigationProgress: Bool { status == "Loading…" || selectedLinkOpening }
     var localizedStatus: String {
+        if status == "Ready", selectedLinkOpening {
+            return BrowserStrings.text("Opening link…")
+        }
         if status.hasPrefix("Navigation blocked: ") {
             return BrowserStrings.format("Navigation blocked: %@", String(status.dropFirst("Navigation blocked: ".count)))
         }
@@ -382,6 +388,15 @@ final class BrowserModel: ObservableObject {
     var cssViewportSize: CGSize? {
         guard let state = displayState, state.frameGeneration == generation else { return nil }
         return CGSize(width: state.cssWidth, height: state.cssHeight)
+    }
+    var showsCurrentDocumentFrame: Bool {
+        guard let tab = selected, image != nil, frames[tab]?.generation == generation else { return false }
+        return frameDocumentEpochs[tab] == documentEpochs[tab, default: 0]
+    }
+    func requestPointerMetadata() {
+        guard let tab = selected, showsCurrentDocumentFrame else { return }
+        if representation?.generation != generation { requestRepresentation(tab) }
+        if textInputState?.frame_generation != generation { requestTextInput(tab) }
     }
     var zoomPercent: Int { Int(((displayState?.zoom ?? 1) * 100).rounded()) }
     private let zoomSteps: [Double] = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5]
@@ -452,6 +467,12 @@ final class BrowserModel: ObservableObject {
         let generation: UInt64
         var request: UInt64?
     }
+    private struct DocumentClick {
+        let point: CGPoint
+        let cssSize: CGSize
+        let document: UInt64
+        let link: UInt64?
+    }
     private struct InputEdit {
         let id = UUID()
         let tab: UInt64
@@ -459,8 +480,7 @@ final class BrowserModel: ObservableObject {
         let serial: UInt64
         let action: TextInputAction
         var clipboard: ClipboardAction? = nil
-        var click: NSPoint? = nil
-        var clickCSSSize: CGSize? = nil
+        var click: DocumentClick? = nil
     }
     private enum ClipboardAction { case copy, cut, paste }
     private var inputStates: [UInt64: TextInputState] = [:]
@@ -479,6 +499,7 @@ final class BrowserModel: ObservableObject {
     private var accessibilityDeliveryJobs: [UInt64: (id: UUID, task: Task<Void, Never>)] = [:]
 
     private var frames: [UInt64: FramePixels] = [:]
+    private var frameDocumentEpochs: [UInt64: UInt64] = [:]
     var nativeDragFramePixels: FramePixels? {
         guard let tab = selected, let frame = frames[tab], frame.generation == generation else { return nil }
         return frame
@@ -621,6 +642,7 @@ final class BrowserModel: ObservableObject {
             resubmissions = resubmissions.filter { live.contains($0.key) }
             if selected.map({ !live.contains($0) }) == true { resubmission = nil; resubmissionPresented = false }
             frames = frames.filter { live.contains($0.key) }
+            frameDocumentEpochs = frameDocumentEpochs.filter { live.contains($0.key) }
             displayStates = displayStates.filter { live.contains($0.key) }
             preferenceStates = preferenceStates.filter { live.contains($0.key) }
             desiredZooms = desiredZooms.filter { live.contains($0.key) }
@@ -685,7 +707,11 @@ final class BrowserModel: ObservableObject {
             if tab == selected { history = value }
         case .frame:
             guard let tab, let pixels, pixels.generation > (frames[tab]?.generation ?? 0) else { return }
+            if pageScrollTask != nil, let request = envelope.requestID, scrollReplies.count < 32 {
+                scrollReplies.insert(request)
+            }
             frames[tab] = pixels
+            frameDocumentEpochs[tab] = documentEpochs[tab, default: 0]
             if tab == selected { displayState = nil }
             if tab == selected { displayPreferences = nil }
             representations.removeValue(forKey: tab)
@@ -708,9 +734,11 @@ final class BrowserModel: ObservableObject {
                 requestRepresentation(tab)
             }
             if hoverRepresentationPending.contains(tab) { requestRepresentation(tab) }
+            drainTextInput()
         case .representationUnavailable:
             if let tab { representationRequests.removeValue(forKey: tab); representations.removeValue(forKey: tab) }
             if tab == selected { representation = nil; status = "Page accessibility unavailable" }
+            drainTextInput()
         case .formResubmission(let prompt):
             guard let tab, tabs.contains(where: { $0.id == tab }) else { return }
             resubmissions[tab] = prompt
@@ -814,6 +842,53 @@ final class BrowserModel: ObservableObject {
             Task { guard canInteract else { return }; await send(.window(.open(windowID, url))) }; return
         }
         Task { guard canInteract else { return }; await send(command, tab: target) }
+    }
+
+    private struct PageScroll {
+        let tab: UInt64
+        let epoch: UInt64
+        var distance: Double
+        var absolute: Bool
+    }
+    private var pendingPageScroll: PageScroll?
+    private var pageScrollTask: Task<Void, Never>?
+    private var scrollReplies = Set<UInt64>()
+
+    func scrollPage(by delta: Double) { enqueuePageScroll(delta, absolute: false) }
+    func scrollPage(to offset: Double) { enqueuePageScroll(offset, absolute: true) }
+
+    private func pageScrollIsCurrent(_ scroll: PageScroll) -> Bool {
+        canInteract && selected == scroll.tab && accessibilityEpoch == scroll.epoch
+    }
+
+    private func enqueuePageScroll(_ distance: Double, absolute: Bool) {
+        guard canInteract, let tab = selected, distance.isFinite, absolute || distance != 0 else { return }
+        if !absolute, var pending = pendingPageScroll, pageScrollIsCurrent(pending) {
+            pending.distance += distance
+            pendingPageScroll = pending
+        } else {
+            pendingPageScroll = PageScroll(tab: tab, epoch: accessibilityEpoch, distance: distance, absolute: absolute)
+        }
+        guard pageScrollTask == nil else { return }
+        pageScrollTask = Task { @MainActor [weak self] in await self?.sendPageScrolls() }
+    }
+
+    private func sendPageScrolls() async {
+        defer { pageScrollTask = nil; scrollReplies.removeAll() }
+        while let scroll = pendingPageScroll {
+            pendingPageScroll = nil
+            guard pageScrollIsCurrent(scroll) else { continue }
+            scrollReplies.removeAll()
+            let command = scroll.absolute
+                ? BrowserCommand.values("ScrollTo", ["y": .number(scroll.distance)])
+                : BrowserCommand.values("Scroll", ["delta_y": .number(scroll.distance)])
+            guard let request = await send(command, tab: scroll.tab) else { continue }
+            // Wheel and knob events accumulate while Core paints the previous frame.
+            let deadline = Date().addingTimeInterval(15)
+            while pageScrollIsCurrent(scroll), !scrollReplies.contains(request), Date() < deadline {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
     }
 
     func prepareManagedSession(_ value: Bool) {
@@ -1301,11 +1376,11 @@ final class BrowserModel: ObservableObject {
 
     func copySelection(cut: Bool = false) { enqueueClipboard(cut ? .cut : .copy) }
     func pasteClipboard() { enqueueClipboard(.paste) }
-    func queueDocumentClick(x: Double, y: Double, cssSize: CGSize, tab: UInt64, epoch: UInt64, document: UInt64) {
+    func queueDocumentClick(x: Double, y: Double, cssSize: CGSize, tab: UInt64, epoch: UInt64, document: UInt64, link: UInt64? = nil) {
         guard ready, selected == tab, accessibilityEpoch == epoch,
               textInputState?.document_generation == document, inputQueue.count < 128 else { return }
         inputQueue.append(InputEdit(tab: tab, epoch: epoch, serial: inputSerials[tab, default: 0],
-            action: .selectAll, click: NSPoint(x: x, y: y), clickCSSSize: cssSize))
+            action: .selectAll, click: DocumentClick(point: CGPoint(x: x, y: y), cssSize: cssSize, document: document, link: link)))
         textInputBusy = true
         drainTextInput()
     }
@@ -1355,14 +1430,29 @@ final class BrowserModel: ObservableObject {
                   tabs.contains(where: { $0.id == edit.tab }) else { inputQueue.removeFirst(); continue }
             guard inputRequests[edit.tab] == nil, let state = inputStates[edit.tab] else { requestTextInput(edit.tab); return }
             guard state.frame_generation == frames[edit.tab]?.generation else { inputStates.removeValue(forKey: edit.tab); requestTextInput(edit.tab); return }
-            if edit.click != nil {
+            var clickPoint = edit.click?.point
+            if let click = edit.click {
+                guard click.document == state.document_generation else { inputQueue.removeFirst(); continue }
                 guard let geometry = displayStates[edit.tab], geometry.frameGeneration == state.frame_generation else { return }
-                guard edit.clickCSSSize == CGSize(width: geometry.cssWidth, height: geometry.cssHeight) else { inputQueue.removeFirst(); continue }
+                let size = CGSize(width: geometry.cssWidth, height: geometry.cssHeight)
+                if size != click.cssSize {
+                    guard let link = click.link else { inputQueue.removeFirst(); continue }
+                    guard let page = representations[edit.tab], page.generation == state.frame_generation else {
+                        if representationRequests[edit.tab] != nil { return }
+                        inputQueue.removeFirst(); continue
+                    }
+                    // Preserve the pointer's position in the AppKit view when the core adjusts its viewport.
+                    let point = CGPoint(x: click.point.x * size.width / click.cssSize.width,
+                                        y: click.point.y * size.height / click.cssSize.height)
+                    guard page.link(at: point, viewport: size, image: size) == link,
+                          !page.containsNativeControl(at: point, viewport: size, image: size) else { inputQueue.removeFirst(); continue }
+                    clickPoint = point
+                }
             }
             guard state.focused != nil || state.select != nil || edit.action.isPageKey
                 || state.document != nil && (edit.action.usesDocumentSelection || edit.clipboard != nil) else { inputQueue.removeFirst(); continue }
             inputQueue.removeFirst()
-            if let point = edit.click {
+            if let point = clickPoint {
                 inputFlight = (edit, nil)
                 Task {
                     guard selected == edit.tab, documentEpochs[edit.tab, default: 0] == edit.epoch,
@@ -1370,6 +1460,8 @@ final class BrowserModel: ObservableObject {
                         if inputFlight?.edit.id == edit.id { finishInputFlight(); drainTextInput() }
                         return
                     }
+                    if edit.click?.link != nil { openingLink = (edit.tab, edit.id) }
+                    defer { if openingLink?.edit == edit.id { openingLink = nil } }
                     let gesture = UInt64.random(in: 1...UInt64.max)
                     let reply = await fileMessage(.nativeActivate(state.context, gesture, point.x, point.y), tab: edit.tab)
                     guard inputFlight?.edit.id == edit.id else { return }

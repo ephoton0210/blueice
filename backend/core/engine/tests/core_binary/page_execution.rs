@@ -5,6 +5,572 @@
 use super::*;
 
 #[test]
+fn reviewed_web_navigation_paints_the_video_poster_on_its_first_frame() {
+    use blueice_ipc::{ClientMessage, ServerMessage};
+
+    let _guard = core_process_test_guard();
+    let gatekeeper = clearing_gatekeeper("poster-gk");
+    let (address, server) = serve_html_once(
+        "<body style='margin:0'><video style='display:block;width:40px;height:20px' \
+         poster='data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20width=%2220%22%20height=%2210%22%3E%3Crect%20width=%2220%22%20height=%2210%22%20fill=%22red%22/%3E%3C/svg%3E'></video>",
+    );
+    let socket = unique_socket_path("poster");
+    let frames = std::env::temp_dir().join(format!("bi-poster-frames-{}", std::process::id()));
+    let mut core = Command::new(env!("CARGO_BIN_EXE_blueice-core"))
+        .arg("--socket")
+        .arg(&socket)
+        .arg("--frame-dir")
+        .arg(&frames)
+        .arg("--gatekeeper-socket")
+        .arg(&gatekeeper)
+        .args(["--width", "120", "--height", "80"])
+        .spawn()
+        .unwrap();
+    let mut stream = connect_with_retry(&socket, Duration::from_secs(10)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    blueice_ipc::client_handshake(&mut stream).unwrap();
+    let url = format!("http://{address}/");
+    blueice_ipc::write_client_message(&mut stream, &ClientMessage::Navigate { url: url.clone() })
+        .unwrap();
+    assert_eq!(
+        blueice_ipc::read_server_message(&mut stream).unwrap(),
+        ServerMessage::Navigated { url }
+    );
+    let ServerMessage::FrameReady { shm_path, .. } =
+        blueice_ipc::read_server_message(&mut stream).unwrap()
+    else {
+        panic!("expected the first frame");
+    };
+    let pixels = std::fs::read(shm_path).unwrap();
+    blueice_ipc::write_client_message(&mut stream, &ClientMessage::Shutdown).unwrap();
+    assert!(core.wait().unwrap().success());
+    server.join().unwrap();
+    std::fs::remove_file(gatekeeper).unwrap();
+    let center = (120 * 10 + 20) * 4;
+    assert_eq!(&pixels[center..center + 4], &[255, 0, 0, 255]);
+}
+
+#[test]
+fn a_slow_script_does_not_delay_requesting_the_pages_image() {
+    use blueice_ipc::{ClientMessage, ServerMessage};
+
+    let _guard = core_process_test_guard();
+    let gatekeeper = clearing_gatekeeper("parallel-assets-gk");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        let (mut page, _) = listener.accept().unwrap();
+        assert!(page.read(&mut [0; 4096]).unwrap() > 0);
+        let html = "<script src='/startup.js'></script><img src='/picture.png'>";
+        write!(page, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}", html.len()).unwrap();
+        drop(page);
+        let (mut first, _) = listener.accept().unwrap();
+        let request_path = |stream: &mut std::net::TcpStream| {
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut bytes = [0; 4096];
+            let read = stream.read(&mut bytes).unwrap();
+            std::str::from_utf8(&bytes[..read])
+                .unwrap()
+                .split_whitespace()
+                .nth(1)
+                .unwrap()
+                .to_string()
+        };
+        let first_path = request_path(&mut first);
+        listener.set_nonblocking(true).unwrap();
+        let wait_for_asset = |delay: Duration| {
+            let deadline = Instant::now() + delay;
+            loop {
+                match listener.accept() {
+                    Ok((stream, _)) => return Some(stream),
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        if Instant::now() >= deadline {
+                            return None;
+                        }
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            }
+        };
+        let second = wait_for_asset(Duration::from_millis(1200));
+        let overlapped = second.is_some();
+        const MISSING: &[u8] =
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        first.write_all(MISSING).unwrap();
+        let mut second = second
+            .or_else(|| wait_for_asset(Duration::from_secs(5)))
+            .unwrap();
+        let second_path = request_path(&mut second);
+        second.write_all(MISSING).unwrap();
+        let mut paths = [first_path, second_path];
+        paths.sort();
+        assert_eq!(paths, ["/picture.png", "/startup.js"]);
+        overlapped
+    });
+    let socket = unique_socket_path("parallel-assets");
+    let frames = std::env::temp_dir().join(format!("bi-parallel-assets-{}", std::process::id()));
+    let mut core = Command::new(env!("CARGO_BIN_EXE_blueice-core"))
+        .arg("--web-scripts")
+        .arg("--socket")
+        .arg(&socket)
+        .arg("--frame-dir")
+        .arg(&frames)
+        .arg("--gatekeeper-socket")
+        .arg(&gatekeeper)
+        .spawn()
+        .unwrap();
+    let mut stream = connect_with_retry(&socket, Duration::from_secs(10)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(12)))
+        .unwrap();
+    blueice_ipc::client_handshake(&mut stream).unwrap();
+    blueice_ipc::write_client_message(&mut stream, &ClientMessage::Navigate { url: url.clone() })
+        .unwrap();
+    assert_eq!(
+        blueice_ipc::read_server_message(&mut stream).unwrap(),
+        ServerMessage::Navigated { url }
+    );
+    blueice_ipc::write_client_message(&mut stream, &ClientMessage::Shutdown).unwrap();
+    assert!(core.wait().unwrap().success());
+    std::fs::remove_file(gatekeeper).unwrap();
+    assert!(
+        server.join().unwrap(),
+        "the second asset request waited for the first response"
+    );
+}
+
+#[test]
+fn native_link_paints_the_destination_and_each_ready_image_while_other_images_load() {
+    use blueice_ipc::{ClientMessage, ServerMessage};
+
+    let _guard = core_process_test_guard();
+    let gatekeeper = clearing_gatekeeper("progressive-link-gk");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let (release_image, image_release) = std::sync::mpsc::channel();
+    let server = thread::spawn(move || {
+        let mut image_release = Some(image_release);
+        let mut delayed = None;
+        for _ in 0..4 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 2048];
+            let count = stream.read(&mut request).unwrap();
+            let line = std::str::from_utf8(&request[..count]).unwrap();
+            let path = line.split_whitespace().nth(1).unwrap();
+            let (content_type, body) = match path {
+                "/" => ("text/html", "<body style='margin:0'><a href='/target'>Visit</a>"),
+                "/target" => ("text/html", "<html style='background:blue'><body style='margin:0'><img style='display:block' src='/fast.svg' width='20' height='20'><img style='display:block' src='/slow.svg' width='20' height='20'><button id='action'>Activate</button><p id='load'>Loading</p><script>const button = document.getElementById('action'); window.addEventListener('load', () => document.getElementById('load').textContent = 'Loaded'); button.addEventListener('click', () => button.textContent = document.readyState);</script>"),
+                "/fast.svg" => ("image/svg+xml", "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><rect width='20' height='20' fill='red'/></svg>"),
+                "/slow.svg" => ("image/svg+xml", "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><rect width='20' height='20' fill='lime'/></svg>"),
+                other => panic!("unexpected request: {other}"),
+            };
+            let response = format!("HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            if path == "/slow.svg" {
+                let release = image_release.take().unwrap();
+                delayed = Some(thread::spawn(move || {
+                    release.recv_timeout(Duration::from_secs(8)).unwrap();
+                    stream.write_all(response.as_bytes()).unwrap();
+                }));
+            } else {
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        }
+        delayed.unwrap().join().unwrap();
+    });
+    let socket = unique_socket_path("progressive-link");
+    let frames = std::env::temp_dir().join(format!("bi-progressive-link-{}", std::process::id()));
+    let mut core = Command::new(env!("CARGO_BIN_EXE_blueice-core"))
+        .arg("--socket")
+        .arg(&socket)
+        .arg("--frame-dir")
+        .arg(&frames)
+        .arg("--gatekeeper-socket")
+        .arg(&gatekeeper)
+        .args([
+            "--width",
+            "120",
+            "--height",
+            "80",
+            "--web-scripts",
+            "--async-scripts",
+            "--script-process",
+        ])
+        .spawn()
+        .unwrap();
+    let mut stream = connect_with_retry(&socket, Duration::from_secs(10)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(4)))
+        .unwrap();
+    blueice_ipc::client_handshake(&mut stream).unwrap();
+    let send = |stream: &mut UnixStream, id, message| {
+        blueice_ipc::write_client_message_with_id(stream, Some(id), &message).unwrap();
+    };
+    let next_reply = |stream: &mut UnixStream, id| loop {
+        let (reply_id, message) = blueice_ipc::read_server_message_with_id(stream).unwrap();
+        if reply_id == Some(id) {
+            break message;
+        }
+    };
+    send(
+        &mut stream,
+        90,
+        ClientMessage::Navigate {
+            url: format!("{origin}/"),
+        },
+    );
+    assert!(matches!(
+        next_reply(&mut stream, 90),
+        ServerMessage::Navigated { .. }
+    ));
+    assert!(matches!(
+        next_reply(&mut stream, 90),
+        ServerMessage::FrameReady { .. }
+    ));
+    send(&mut stream, 91, ClientMessage::GetTextInputState);
+    let ServerMessage::TextInputState(input) = next_reply(&mut stream, 91) else {
+        panic!("expected the source document input state");
+    };
+    send(
+        &mut stream,
+        92,
+        ClientMessage::NativeActivate {
+            context: input.context(),
+            gesture: 42,
+            x: 10.0,
+            y: 8.0,
+        },
+    );
+    let target = format!("{origin}/target");
+    assert!(matches!(
+        next_reply(&mut stream, 92),
+        ServerMessage::NativeActivationCompleted { gesture: 42, .. }
+    ));
+    assert_eq!(
+        next_reply(&mut stream, 92),
+        ServerMessage::NavigationStarted {
+            url: target.clone(),
+            method: "GET".into()
+        }
+    );
+    assert_eq!(
+        next_reply(&mut stream, 92),
+        ServerMessage::Navigated { url: target }
+    );
+    let ServerMessage::FrameReady { shm_path, .. } = next_reply(&mut stream, 92) else {
+        panic!("expected the destination's first frame before the image is released");
+    };
+    let first = std::fs::read(shm_path).unwrap();
+    let inside = (120 * 10 + 10) * 4;
+    let inside_slow = (120 * 30 + 10) * 4;
+    let wait_for_color = |stream: &mut UnixStream, pixel: usize, expected| loop {
+        if let ServerMessage::FrameReady { shm_path, .. } =
+            blueice_ipc::read_server_message(stream).unwrap()
+        {
+            let pixels = std::fs::read(shm_path).unwrap();
+            if pixels[pixel..pixel + 4] == expected {
+                break pixels;
+            }
+        }
+    };
+    let preview = if first[inside..inside + 4] == [255, 0, 0, 255] {
+        first
+    } else {
+        wait_for_color(&mut stream, inside, [255, 0, 0, 255])
+    };
+    assert_ne!(&preview[inside_slow..inside_slow + 4], &[0, 255, 0, 255]);
+    send(&mut stream, 93, ClientMessage::GetTextInputState);
+    let ServerMessage::TextInputState(input) = next_reply(&mut stream, 93) else {
+        panic!("expected the destination's input state");
+    };
+    send(
+        &mut stream,
+        94,
+        ClientMessage::NativeActivate {
+            context: input.context(),
+            gesture: 43,
+            x: 10.0,
+            y: 48.0,
+        },
+    );
+    while !matches!(
+        next_reply(&mut stream, 94),
+        ServerMessage::NativeActivationCompleted { gesture: 43, .. }
+    ) {}
+    let before_load = read_tab_dom(&mut stream, 1, 95);
+    assert!(before_load.contains("\"interactive\""), "{before_load}");
+    assert!(before_load.contains("\"Loading\""), "{before_load}");
+    release_image.send(()).unwrap();
+    wait_for_color(&mut stream, inside_slow, [0, 255, 0, 255]);
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut request_id = 96;
+    loop {
+        let dom = read_tab_dom(&mut stream, 1, request_id);
+        if dom.contains("\"Loaded\"") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "load was not delivered: {dom}");
+        request_id += 1;
+        thread::sleep(Duration::from_millis(10));
+    }
+    blueice_ipc::write_client_message(&mut stream, &ClientMessage::Shutdown).unwrap();
+    assert!(core.wait().unwrap().success());
+    server.join().unwrap();
+    std::fs::remove_file(gatekeeper).unwrap();
+}
+
+#[test]
+fn native_tab_and_pointer_publish_focus_while_reviewed_startup_runs() {
+    use blueice_ipc::input::{PageKey, TextInputAction};
+    use blueice_ipc::{ClientMessage, ServerMessage};
+
+    let _guard = core_process_test_guard();
+    let gatekeeper = clearing_gatekeeper("early-focus-gk");
+    let (address, server) = serve_html_once(
+        r#"<html style="background:blue"><body style="margin:0">
+        <a href="/article" style="display:block;width:100px;height:20px">Link</a>
+        <button id="action" style="display:block;width:100px;height:30px">Action</button>
+        <script>const until = Date.now() + 1600;
+        while (Date.now() < until) {}
+        document.documentElement.style.backgroundColor = 'lime';
+        document.getElementById('action').addEventListener('click', function (event) {
+            event.preventDefault(); this.textContent = 'Handled';
+        });</script></body></html>"#,
+    );
+    let socket = unique_socket_path("early-focus");
+    let frames = std::env::temp_dir().join(format!("bi-early-focus-{}", std::process::id()));
+    let mut core = Command::new(env!("CARGO_BIN_EXE_blueice-core"))
+        .arg("--socket")
+        .arg(&socket)
+        .arg("--frame-dir")
+        .arg(&frames)
+        .arg("--gatekeeper-socket")
+        .arg(&gatekeeper)
+        .args([
+            "--width",
+            "120",
+            "--height",
+            "80",
+            "--web-scripts",
+            "--async-scripts",
+            "--script-process",
+        ])
+        .spawn()
+        .unwrap();
+    let mut stream = connect_with_retry(&socket, Duration::from_secs(10)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    blueice_ipc::client_handshake(&mut stream).unwrap();
+    let url = format!("http://{address}/");
+    blueice_ipc::write_client_message(&mut stream, &ClientMessage::Navigate { url: url.clone() })
+        .unwrap();
+    assert_eq!(
+        blueice_ipc::read_server_message(&mut stream).unwrap(),
+        ServerMessage::Navigated { url }
+    );
+    assert!(matches!(
+        blueice_ipc::read_server_message(&mut stream).unwrap(),
+        ServerMessage::FrameReady { .. }
+    ));
+    let send = |stream: &mut UnixStream, id, message: ClientMessage| {
+        blueice_ipc::write_client_message_with_id(stream, Some(id), &message).unwrap();
+    };
+    let next_reply = |stream: &mut UnixStream, id| loop {
+        let (reply_id, message) = blueice_ipc::read_server_message_with_id(stream).unwrap();
+        if reply_id == Some(id) {
+            break message;
+        }
+    };
+    send(&mut stream, 71, ClientMessage::GetTextInputState);
+    let ServerMessage::TextInputState(state) = next_reply(&mut stream, 71) else {
+        panic!("input state")
+    };
+    send(
+        &mut stream,
+        72,
+        ClientMessage::TextInput {
+            context: state.context(),
+            action: TextInputAction::Key {
+                key: PageKey::Tab,
+                shift: false,
+            },
+        },
+    );
+    let ServerMessage::FrameReady { shm_path, .. } = next_reply(&mut stream, 72) else {
+        panic!("focus frame")
+    };
+    let focus_frame = std::fs::read(shm_path).unwrap();
+    let ServerMessage::TextInputState(state) = next_reply(&mut stream, 72) else {
+        panic!("focus state")
+    };
+    send(
+        &mut stream,
+        73,
+        ClientMessage::NativeActivate {
+            context: state.context(),
+            gesture: 42,
+            x: 20.0,
+            y: 32.0,
+        },
+    );
+    let (reply_id, pointer_frame) = blueice_ipc::read_server_message_with_id(&mut stream).unwrap();
+    let ServerMessage::FrameReady { shm_path, .. } = pointer_frame else {
+        panic!("pointer focus frame")
+    };
+    let pointer_frame = std::fs::read(shm_path).unwrap();
+    let activation = next_reply(&mut stream, 73);
+    let activation = if matches!(activation, ServerMessage::FrameReady { .. }) {
+        next_reply(&mut stream, 73)
+    } else {
+        activation
+    };
+    let dom = read_tab_dom(&mut stream, 1, 74);
+    send(&mut stream, 75, ClientMessage::GetTextInputState);
+    let ServerMessage::TextInputState(after_click) = next_reply(&mut stream, 75) else {
+        panic!("input after click")
+    };
+    blueice_ipc::write_client_message(&mut stream, &ClientMessage::Shutdown).unwrap();
+    assert!(core.wait().unwrap().success());
+    server.join().unwrap();
+    std::fs::remove_file(gatekeeper).unwrap();
+
+    assert!(state.focused_node.is_some());
+    assert_eq!(&focus_frame[..4], &[35, 100, 220, 255]);
+    assert_eq!(
+        &focus_frame[focus_frame.len() - 4..],
+        &[0, 0, 255, 255],
+        "Tab should paint while the startup script is still busy"
+    );
+    assert_eq!(
+        reply_id, None,
+        "pressed focus paint should precede activation"
+    );
+    assert_eq!(&pointer_frame[pointer_frame.len() - 4..], &[0, 0, 255, 255]);
+    let button_left = (120 * 31) * 4;
+    assert_eq!(
+        &pointer_frame[button_left..button_left + 4],
+        &[35, 100, 220, 255]
+    );
+    assert_eq!(
+        activation,
+        ServerMessage::NativeActivationCompleted {
+            gesture: 42,
+            file_input: None
+        }
+    );
+    assert!(
+        dom.lines()
+            .any(|line| line.trim_start_matches(['|', ' ']) == "\"Handled\""),
+        "{dom}"
+    );
+    assert_eq!(
+        after_click.focused_node, state.focused_node,
+        "prevented clicks keep their original focus"
+    );
+}
+
+#[test]
+fn reviewed_web_navigation_paints_before_startup_and_dispatches_pointer_clicks() {
+    use blueice_ipc::{ClientMessage, ServerMessage};
+
+    let _guard = core_process_test_guard();
+    let gatekeeper = clearing_gatekeeper("web-click-gk");
+    let (address, server) = serve_html_once(
+        r#"<html style="background:blue"><body style="margin:0">
+        <a id="activate" href="/unexpected" style="display:block;width:150px;height:40px">Activate</a>
+        <div style="position:absolute;top:0;left:0;width:150px;height:40px;pointer-events:none"><span>Glass</span></div>
+        <div style="position:absolute;top:0;left:0;width:150px;height:40px;visibility:hidden">Hidden</div>
+        <script>
+        document.documentElement.style.backgroundColor = 'lime';
+        document.addEventListener('click', event => {
+            event.preventDefault();
+            if (event.target.id === 'activate' && event.isTrusted &&
+                event.clientX === 20 && event.clientY === 20) {
+                event.target.textContent = 'Handled';
+            }
+        }, true);
+        </script></body></html>"#,
+    );
+    let socket_path = unique_socket_path("web-click");
+    let frames = std::env::temp_dir().join(format!("bi-web-click-frames-{}", std::process::id()));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_blueice-core"))
+        .args([
+            "--socket",
+            socket_path.to_str().unwrap(),
+            "--frame-dir",
+            frames.to_str().unwrap(),
+            "--gatekeeper-socket",
+            gatekeeper.to_str().unwrap(),
+            "--width",
+            "200",
+            "--height",
+            "100",
+            "--web-scripts",
+            "--async-scripts",
+            "--script-process",
+        ])
+        .spawn()
+        .unwrap();
+    let mut stream = connect_with_retry(&socket_path, Duration::from_secs(15)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(15)))
+        .unwrap();
+    blueice_ipc::client_handshake(&mut stream).unwrap();
+
+    let url = format!("http://{address}/");
+    blueice_ipc::write_client_message(&mut stream, &ClientMessage::Navigate { url: url.clone() })
+        .unwrap();
+    assert_eq!(
+        blueice_ipc::read_server_message(&mut stream).unwrap(),
+        ServerMessage::Navigated { url },
+    );
+    let ServerMessage::FrameReady { shm_path, .. } =
+        blueice_ipc::read_server_message(&mut stream).unwrap()
+    else {
+        panic!("the reviewed navigation must publish an initial frame");
+    };
+    let initial = std::fs::read(shm_path).unwrap();
+    blueice_ipc::write_client_message_with_id(
+        &mut stream,
+        Some(91),
+        &ClientMessage::Click { x: 20.0, y: 20.0 },
+    )
+    .unwrap();
+    let after_click = loop {
+        let (id, reply) = blueice_ipc::read_server_message_with_id(&mut stream).unwrap();
+        if id == Some(91) {
+            break reply;
+        }
+    };
+    let dom = read_tab_dom(&mut stream, 1, 92);
+    blueice_ipc::write_client_message(&mut stream, &ClientMessage::Shutdown).unwrap();
+    assert!(child.wait().unwrap().success());
+    server.join().unwrap();
+    std::fs::remove_file(gatekeeper).unwrap();
+
+    assert_eq!(
+        &initial[..4],
+        &[0, 0, 255, 255],
+        "the first frame precedes startup"
+    );
+    assert!(
+        matches!(after_click, ServerMessage::FrameReady { .. }),
+        "{after_click:?}"
+    );
+    assert!(
+        dom.lines()
+            .any(|line| line.trim_start_matches(['|', ' ']) == "\"Handled\""),
+        "{dom}"
+    );
+}
+
+#[test]
 fn private_page_host_mutates_and_repaints_before_link_navigation() {
     use blueice_ipc::{ClientMessage, NodeAction, ServerMessage};
 

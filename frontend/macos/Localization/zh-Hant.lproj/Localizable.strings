@@ -15,6 +15,7 @@
 "A saved profile is unavailable. The previous session was kept." = "無法取得已儲存的設定檔。已保留先前的工作階段。";
 "A session action did not complete." = "工作階段操作未完成。";
 "AI proposal — awaiting your decision" = "AI 提案 — 等待您的決定";
+"About BlueIce" = "關於 BlueIce";
 "Actual Size" = "實際大小";
 "Address" = "網址";
 "After: " = "變更後：";
@@ -136,6 +137,7 @@
 "Light" = "淺色";
 "Light Appearance" = "淺色外觀";
 "Loading…" = "正在載入…";
+"Opening link…" = "正在開啟連結…";
 "Local Assistant" = "本機助理";
 "Local assistant" = "本機助理";
 "Loopback base URL" = "本機伺服器基本網址";
@@ -280,6 +282,7 @@
 "Show translated page" = "顯示翻譯後的頁面";
 "Some document text is unavailable" = "部分文件文字無法取得";
 "Some pages could not be restored. Their saved URLs were kept." = "部分頁面無法還原。已保留其儲存的網址。";
+"Source revision %@" = "原始碼版本 %@";
 "Standard" = "標準";
 "Starting BlueIce…" = "正在啟動 BlueIce…";
 "Starting downloads…" = "正在啟動下載服務…";
@@ -329,6 +332,7 @@
 "Use System Appearance" = "使用系統外觀";
 "Use a name of up to 80 characters and a six-digit hex color. Tabs keep their pages and history." = "名稱最多 80 個字元，顏色請使用六位十六進位色碼。分頁會保留其頁面與歷史紀錄。";
 "Version %@" = "版本 %@";
+"Vertical scroll bar" = "垂直捲軸";
 "Waiting for form resubmission confirmation" = "等待確認重新提交表單";
 "Waiting for page…" = "正在等待頁面…";
 "Waiting for review" = "等待審查";

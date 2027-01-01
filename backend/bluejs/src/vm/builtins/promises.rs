@@ -317,7 +317,7 @@ impl Vm {
                     return Ok(value);
                 }
                 let value = native::argument(args, 1).clone();
-                self.with_roots(|heap| heap.map_set(map, key.clone(), value.clone()))?;
+                self.with_roots_lazy(|heap| heap.map_set(map, key.clone(), value.clone()))?;
                 Ok(value)
             }
             MapMethod::GetOrInsertComputed => {
@@ -349,7 +349,7 @@ impl Vm {
                 let value = self.call_native(callback, Value::Undefined, vec![key.clone()], false);
                 let stored = value.and_then(|value| {
                     self.stack.push(value.clone());
-                    self.with_roots(|heap| heap.map_set(map, key, value.clone()))?;
+                    self.with_roots_lazy(|heap| heap.map_set(map, key.clone(), value.clone()))?;
                     Ok(value)
                 });
                 self.stack.truncate(base);
@@ -362,7 +362,7 @@ impl Vm {
             }
             MapMethod::Keys => self.collection_iterator(map, true, ArrayIteratorKind::Keys),
             MapMethod::Set => {
-                self.with_roots(|heap| {
+                self.with_roots_lazy(|heap| {
                     heap.map_set(map, key.clone(), native::argument(args, 1).clone())
                 })?;
                 Ok(Value::Object(map))
@@ -390,7 +390,7 @@ impl Vm {
         let key = native::argument(args, 0);
         match method {
             SetMethod::Add => {
-                self.with_roots(|heap| heap.set_add(set, key.clone()))?;
+                self.with_roots_lazy(|heap| heap.set_add(set, key.clone()))?;
                 Ok(Value::Object(set))
             }
             SetMethod::Clear => {

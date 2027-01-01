@@ -3,13 +3,15 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Matching a page's decoded pictures to the nodes that show them, after each
-//! cascade: `<img>` by its `src`, an inline `<svg>` by rendering its markup,
-//! and CSS `background-image: url()` by the address as written. Replaced
-//! elements also learn their natural size here, which layout reads through the
-//! `-blueice-intrinsic-size` property.
+//! cascade: `<img>` by its `src`, `<video>` by its poster, inline `<svg>`
+//! by rendering its markup, and CSS `background-image: url()` by the written
+//! address. Replaced elements also learn their natural size here, which layout
+//! reads through the `-blueice-intrinsic-size` property.
 
 use super::Page;
-use crate::images::{img_source, render_svg_source, svg_markup, svg_natural_size, LoadedImage};
+use crate::images::{
+    img_source, render_svg_source, svg_markup, svg_natural_size, video_poster, LoadedImage,
+};
 use blueice_css::Value;
 use blueice_dom::{NodeData, NodeId};
 use std::collections::hash_map::DefaultHasher;
@@ -119,6 +121,13 @@ impl Page {
                             node,
                             (loaded.natural.0 / density, loaded.natural.1 / density),
                         ));
+                    }
+                } else if tag_name == "video" {
+                    if let Some(loaded) =
+                        video_poster(attributes).and_then(|src| self.linked_images.get(src))
+                    {
+                        images.content.insert(node, loaded.image.clone());
+                        sizes.push((node, loaded.natural));
                     }
                 } else if tag_name == "canvas" {
                     let dim = |name: &str, default: f64| {
@@ -232,12 +241,9 @@ impl Page {
                     .insert("-blueice-masked".to_string(), Value::Number(1.0));
             }
         }
-        for (node, (w, h)) in sizes {
+        for (node, natural) in sizes {
             if let Some(style) = self.styles.get_mut(&node) {
-                style.other.insert(
-                    "-blueice-intrinsic-size".to_string(),
-                    Value::List(vec![Value::Number(w), Value::Number(h)]),
-                );
+                crate::images::set_intrinsic_size(style, natural);
             }
         }
         // Boxes with more than one background layer: each picture by its place in the list.

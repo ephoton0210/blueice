@@ -66,9 +66,11 @@ struct PageViewport: NSViewRepresentable {
         view.image = model.image
         view.invalidateContextMenu()
         view.invalidateSelectMenu()
+        view.updatePageScroller()
         view.setAccessibilityValue(model.image.map { BrowserStrings.format("Rendered %llu × %llu, frame %llu", UInt64($0.width), UInt64($0.height), model.generation) } ?? BrowserStrings.text("No rendered page"))
         view.accessibilityTree.update(model.canInteract ? model.representation : nil, epoch: model.accessibilityEpoch,
-                                      imageSize: model.cssViewportSize ?? .zero, tab: model.selected)
+                                      imageSize: model.cssViewportSize ?? .zero, tab: model.selected,
+                                      additionalChildren: view.verticalScroller.isHidden ? [] : [view.verticalScroller])
         view.needsDisplay = true
         if view.pageFocusSerial != model.pageFocusSerial {
             view.pageFocusSerial = model.pageFocusSerial
@@ -100,7 +102,9 @@ struct PageViewport: NSViewRepresentable {
 final class CorePageView: NSView, NSTextInputClient, NSUserInterfaceValidations {
     weak var model: BrowserModel? {
         didSet {
-            if oldValue !== model { oldValue?.clearNativeHover(); pageDragging.invalidate(); pageDragging.cancelSource() }
+            if oldValue !== model {
+                cancelPendingMouseGesture(); oldValue?.clearNativeHover(); pageDragging.invalidate(); pageDragging.cancelSource()
+            }
             model?.nativeFileActivation = { [weak self, weak model] state in
                 guard let self, let model, self.model === model, let window = self.window,
                       window.isVisible, window.isKeyWindow, window.firstResponder === self else { return }
@@ -184,20 +188,34 @@ final class CorePageView: NSView, NSTextInputClient, NSUserInterfaceValidations 
         let viewSize: CGSize
         let cssSize: CGSize
         let start: NSPoint
+        let link: UInt64?
+        var selectionStarted: Bool
         var dragged = false
     }
     private var documentGesture: DocumentGesture?
     private struct PendingMouseGesture {
-        let id = UUID()
         let owner: ObjectIdentifier
         let tab: UInt64
         let epoch: UInt64
-        let document: UInt64
+        let document: UInt64?
         let viewSize: CGSize
         var events: [NSEvent]
     }
     private var pendingMouseGesture: PendingMouseGesture?
-    private var pendingMouseTask: Task<Void, Never>?
+    private var pendingMouseObservation: AnyCancellable?
+    private var scrollGeometry: (state: ViewportState, epoch: UInt64)?
+    private(set) lazy var verticalScroller: NSScroller = {
+        let scroller = NSScroller(frame: NSRect(x: 0, y: 0, width: 15, height: 120))
+        scroller.scrollerStyle = .legacy
+        scroller.autoresizingMask = [.minXMargin, .height]
+        scroller.target = self
+        scroller.action = #selector(scrollbarChanged(_:))
+        scroller.isEnabled = true
+        scroller.setAccessibilityIdentifier("page-vertical-scrollbar")
+        scroller.isHidden = true
+        addSubview(scroller)
+        return scroller
+    }()
     private var textField: TextControlState? { model?.textInputState?.document?.active == true ? nil : model?.textInputState?.focused }
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
@@ -213,7 +231,54 @@ final class CorePageView: NSView, NSTextInputClient, NSUserInterfaceValidations 
         }
     }
 
-    override func layout() { super.layout(); reportSize() }
+    override func layout() {
+        super.layout()
+        if let pending = pendingMouseGesture, pending.viewSize != bounds.size { cancelPendingMouseGesture() }
+        reportSize()
+    }
+
+    private func layoutPageScroller() {
+        let width = NSScroller.scrollerWidth(for: verticalScroller.controlSize, scrollerStyle: verticalScroller.scrollerStyle)
+        verticalScroller.frame = CGRect(x: bounds.maxX - width, y: bounds.minY, width: width, height: bounds.height)
+    }
+
+    func updatePageScroller() {
+        guard let model, model.canInteract, let tab = model.selected else {
+            scrollGeometry = nil
+            verticalScroller.isHidden = true
+            return
+        }
+        // The next frame can arrive just before its geometry. Keep the previous
+        // position visible until the same document supplies the new one.
+        if let state = model.displayState, state.frameGeneration == model.generation {
+            scrollGeometry = (state, model.accessibilityEpoch)
+        }
+        guard let geometry = scrollGeometry, geometry.state.tabID == tab, geometry.epoch == model.accessibilityEpoch,
+              let offset = geometry.state.scrollY, let maximum = geometry.state.maxScrollY, maximum > 0 else {
+            verticalScroller.isHidden = true
+            return
+        }
+        let scroller = verticalScroller
+        scroller.isHidden = false
+        scroller.setAccessibilityLabel(BrowserStrings.text("Vertical scroll bar"))
+        scroller.knobProportion = geometry.state.cssHeight / (geometry.state.cssHeight + maximum)
+        if scroller.hitPart != .knob || NSEvent.pressedMouseButtons & 1 == 0 {
+            scroller.doubleValue = offset / maximum
+        }
+        layoutPageScroller()
+    }
+
+    @objc private func scrollbarChanged(_ scroller: NSScroller) {
+        guard let model, let geometry = scrollGeometry, geometry.state.tabID == model.selected,
+              geometry.epoch == model.accessibilityEpoch, let maximum = geometry.state.maxScrollY, maximum > 0 else { return }
+        switch scroller.hitPart {
+        case .decrementLine: model.scrollPage(by: -40 / geometry.state.zoom)
+        case .incrementLine: model.scrollPage(by: 40 / geometry.state.zoom)
+        case .decrementPage: model.scrollPage(by: -0.9 * geometry.state.cssHeight)
+        case .incrementPage: model.scrollPage(by: 0.9 * geometry.state.cssHeight)
+        default: model.scrollPage(to: scroller.doubleValue * maximum)
+        }
+    }
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if newWindow !== window { model?.clearNativeHover(); pageDragging.invalidate(); pageDragging.cancelSource() }
         super.viewWillMove(toWindow: newWindow)
@@ -312,7 +377,11 @@ final class CorePageView: NSView, NSTextInputClient, NSUserInterfaceValidations 
     }
 
     override func accessibilityHitTest(_ point: NSPoint) -> Any? {
-        accessibilityTree.hitTest(point) ?? self
+        if !verticalScroller.isHidden, let window,
+           verticalScroller.bounds.contains(verticalScroller.convert(window.convertPoint(fromScreen: point), from: nil)) {
+            return verticalScroller.accessibilityHitTest(point) ?? verticalScroller
+        }
+        return accessibilityTree.hitTest(point) ?? self
     }
     override func accessibilityCustomRotors() -> [NSAccessibilityCustomRotor] { accessibilityTree.rotors }
     override var accessibilityFocusedUIElement: Any? {
@@ -320,25 +389,28 @@ final class CorePageView: NSView, NSTextInputClient, NSUserInterfaceValidations 
     }
 
     override func mouseDown(with event: NSEvent) {
-        pendingMouseTask?.cancel(); pendingMouseTask = nil; pendingMouseGesture = nil
+        cancelPendingMouseGesture()
         documentGesture = nil
         accessibilityTree.clearReadingFocus()
         if event.modifierFlags.contains(.control) { rightMouseDown(with: event); return }
-        guard bounds.width > 0, bounds.height > 0 else { return }
+        guard bounds.width > 0, bounds.height > 0, let model,
+              model.canInteract, model.showsCurrentDocumentFrame else { return }
         window?.makeFirstResponder(self)
         if !replayingDragPress, pageDragging.pressed(event) { return }
-        if let model, model.canInteract, let tab = model.selected {
+        if let tab = model.selected {
             pointerTransition = PointerTransition(owner: ObjectIdentifier(model), tab: tab,
                 epoch: model.accessibilityEpoch, document: model.textInputState?.document_generation,
                 viewSize: bounds.size, deadline: Date().addingTimeInterval(2))
         }
-        guard let size = model?.cssViewportSize, model?.representation != nil else {
+        guard let size = model.cssViewportSize, let snapshot = model.representation,
+              snapshot.generation == model.generation,
+              model.textInputState?.frame_generation == snapshot.generation else {
             deferMouseGesture(event)
             return
         }
         tabTransition = nil; pendingKeys.removeAll(); pendingSelectPopup = nil
         let point = convert(event.locationInWindow, from: nil)
-        if let model, let snapshot = model.representation, let window,
+        if let window,
            let node = snapshot.nodes.reversed().first(where: {
                $0.state.fileInput && $0.state.nativeFocusable && !$0.state.disabled && !$0.occluded
                    && snapshot.viewRect(for: $0,viewport: bounds.size,image: size).contains(point)
@@ -347,64 +419,69 @@ final class CorePageView: NSView, NSTextInputClient, NSUserInterfaceValidations 
             return
         }
         pendingSelectPopup = nil
-        if let model, let snapshot = model.representation,
-           let node = snapshot.nodes.reversed().first(where: {
+        if let node = snapshot.nodes.reversed().first(where: {
                $0.role == .comboBox && $0.state.nativeFocusable && !$0.state.selectList && !$0.state.disabled && !$0.occluded
                && snapshot.viewRect(for: $0, viewport: bounds.size, image: size).contains(point)
            }) { pendingSelectPopup = (snapshot.tabID, model.accessibilityEpoch, node.id) }
         pendingMarked = nil; pendingSelection = nil; pendingContext = nil
-        if let model, let input = model.textInputState, input.document?.version == 1,
-           let snapshot = model.representation, input.frame_generation == snapshot.generation,
+        if let input = model.textInputState, input.document?.version == 1,
            !snapshot.containsNativeControl(at: point,viewport: bounds.size,image: size) {
+            let link = snapshot.link(at: point, viewport: bounds.size, image: size)
+            let selectionStarted = link == nil || event.clickCount != 1
+                || (input.document?.selection.length ?? 0) > 0
+                || !event.modifierFlags.intersection([.shift, .command, .option]).isEmpty
             documentGesture = DocumentGesture(owner: ObjectIdentifier(model), tab: snapshot.tabID, epoch: model.accessibilityEpoch,
-                document: input.document_generation, viewSize: bounds.size, cssSize: size, start: point)
-            model.textInput(.documentPointer(point.x * size.width / bounds.width, point.y * size.height / bounds.height,
-                event.modifierFlags.contains(.shift), UInt8(min(3, max(1, event.clickCount)))))
+                document: input.document_generation, viewSize: bounds.size, cssSize: size, start: point,
+                link: link, selectionStarted: selectionStarted)
+            if selectionStarted {
+                model.textInput(.documentPointer(point.x * size.width / bounds.width, point.y * size.height / bounds.height,
+                    event.modifierFlags.contains(.shift), UInt8(min(3, max(1, event.clickCount)))))
+            }
             return
         }
-        model?.focusPage(x: point.x * size.width / bounds.width,
+        model.focusPage(x: point.x * size.width / bounds.width,
                          y: point.y * size.height / bounds.height,
                          extend: event.modifierFlags.contains(.shift), clickCount: event.clickCount, toggleSelect: event.modifierFlags.contains(.command))
     }
 
     private func deferMouseGesture(_ event: NSEvent) {
-        guard let model, model.canInteract, let tab = model.selected,
-              let document = model.textInputState?.document_generation else { return }
-        let gesture = PendingMouseGesture(owner: ObjectIdentifier(model), tab: tab, epoch: model.accessibilityEpoch,
-            document: document, viewSize: bounds.size, events: [event])
-        pendingMouseGesture = gesture
-        pendingMouseTask = Task { @MainActor [weak self, weak model] in
-            let deadline = Date().addingTimeInterval(2)
-            while !Task.isCancelled, Date() < deadline {
-                guard let self, let model, self.model === model, model.canInteract,
-                      let pending = self.pendingMouseGesture, pending.id == gesture.id,
-                      pending.owner == ObjectIdentifier(model), model.selected == pending.tab,
-                      model.accessibilityEpoch == pending.epoch,
-                      model.textInputState?.document_generation == pending.document,
-                      self.bounds.size == pending.viewSize,
-                      self.window?.firstResponder === self else { break }
-                if model.cssViewportSize != nil, let snapshot = model.representation,
-                   snapshot.generation == model.generation, snapshot.tabID == pending.tab {
-                    // Dispatch the original events once, after current geometry
-                    // arrives. Navigation, tab changes and resizing cancel them.
-                    self.pendingMouseGesture = nil; self.pendingMouseTask = nil
-                    for event in pending.events {
-                        switch event.type {
-                        case .leftMouseDown: self.mouseDown(with: event)
-                        case .leftMouseDragged: self.mouseDragged(with: event)
-                        case .leftMouseUp: self.mouseUp(with: event)
-                        case .keyDown: self.keyDown(with: event)
-                        default: break
-                        }
-                    }
-                    return
-                }
-                try? await Task.sleep(for: .milliseconds(10))
+        guard let model, let tab = model.selected else { return }
+        pendingMouseGesture = PendingMouseGesture(owner: ObjectIdentifier(model), tab: tab, epoch: model.accessibilityEpoch,
+            document: model.textInputState?.document_generation, viewSize: bounds.size, events: [event])
+        pendingMouseObservation = model.$textInputState.combineLatest(model.$representation, model.$displayState)
+            .receive(on: RunLoop.main).sink { [weak self] _ in
+                Task { @MainActor in self?.replayPendingMouseGesture() }
             }
-            if let self, self.pendingMouseGesture?.id == gesture.id {
-                self.pendingMouseGesture = nil; self.pendingMouseTask = nil
+        model.requestPointerMetadata()
+    }
+
+    private func replayPendingMouseGesture() {
+        guard let pending = pendingMouseGesture else { return }
+        guard let model, model.canInteract, model.showsCurrentDocumentFrame,
+              pending.owner == ObjectIdentifier(model), model.selected == pending.tab,
+              model.accessibilityEpoch == pending.epoch,
+              bounds.size == pending.viewSize, window?.firstResponder === self else {
+            cancelPendingMouseGesture(); return
+        }
+        guard let input = model.textInputState, model.cssViewportSize != nil,
+              let snapshot = model.representation, snapshot.tabID == pending.tab,
+              snapshot.generation == model.generation, input.frame_generation == snapshot.generation else { return }
+        cancelPendingMouseGesture()
+        if let document = pending.document, input.document_generation != document { return }
+        for event in pending.events {
+            switch event.type {
+            case .leftMouseDown: mouseDown(with: event)
+            case .leftMouseDragged: mouseDragged(with: event)
+            case .leftMouseUp: mouseUp(with: event)
+            case .keyDown: keyDown(with: event)
+            default: break
             }
         }
+    }
+
+    private func cancelPendingMouseGesture() {
+        pendingMouseObservation = nil
+        pendingMouseGesture = nil
     }
 
     private func bufferMouseEvent(_ event: NSEvent) -> Bool {
@@ -555,8 +632,9 @@ final class CorePageView: NSView, NSTextInputClient, NSUserInterfaceValidations 
         guard let size = model?.cssViewportSize, bounds.width > 0, bounds.height > 0 else { return }
         let point = convert(event.locationInWindow, from: nil)
         if var gesture = documentGesture {
-            guard documentGestureIsCurrent(gesture) else { return }
+            guard documentGestureIsCurrent(gesture), documentGestureHasOriginalGeometry(gesture) else { return }
             gesture.dragged = gesture.dragged || hypot(point.x - gesture.start.x, point.y - gesture.start.y) > 3
+            if gesture.dragged { startDocumentSelection(&gesture) }
             documentGesture = gesture
             if gesture.dragged { model?.textInput(.documentPointer(point.x * size.width / bounds.width, point.y * size.height / bounds.height, true, 1)) }
             return
@@ -570,10 +648,18 @@ final class CorePageView: NSView, NSTextInputClient, NSUserInterfaceValidations 
         return model.canInteract && ObjectIdentifier(model) == gesture.owner && model.selected == gesture.tab
             && model.accessibilityEpoch == gesture.epoch && model.textInputState?.document_generation == gesture.document
             && bounds.size == gesture.viewSize
-            // A selection frame temporarily suspends display-state reads.
-            // The queued click obtains fresh input before dispatch; an actual
-            // viewport change still invalidates the captured gesture.
-            && (model.cssViewportSize == nil || model.cssViewportSize == gesture.cssSize)
+    }
+
+    private func documentGestureHasOriginalGeometry(_ gesture: DocumentGesture) -> Bool {
+        // A selection frame can temporarily suspend display-state reads.
+        model?.cssViewportSize == nil || model?.cssViewportSize == gesture.cssSize
+    }
+
+    private func startDocumentSelection(_ gesture: inout DocumentGesture) {
+        guard !gesture.selectionStarted else { return }
+        gesture.selectionStarted = true
+        model?.textInput(.documentPointer(gesture.start.x * gesture.cssSize.width / gesture.viewSize.width,
+                                         gesture.start.y * gesture.cssSize.height / gesture.viewSize.height, false, 1))
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -581,18 +667,21 @@ final class CorePageView: NSView, NSTextInputClient, NSUserInterfaceValidations 
             replayingDragPress = true; mouseDown(with: press); replayingDragPress = false
         }
         if bufferMouseEvent(event) { return }
-        guard let gesture = documentGesture else { return }
+        guard var gesture = documentGesture else { return }
         documentGesture = nil
         guard documentGestureIsCurrent(gesture) else { return }
         let point = convert(event.locationInWindow, from: nil)
         let x = point.x * gesture.cssSize.width / gesture.viewSize.width
         let y = point.y * gesture.cssSize.height / gesture.viewSize.height
         if gesture.dragged || hypot(point.x - gesture.start.x, point.y - gesture.start.y) > 3 {
+            guard documentGestureHasOriginalGeometry(gesture) else { return }
+            startDocumentSelection(&gesture)
             model?.textInput(.documentPointer(x, y, true, 1))
             return
         }
         guard bounds.contains(point), window?.isKeyWindow == true, window?.firstResponder === self else { return }
-        model?.queueDocumentClick(x: x, y: y, cssSize: gesture.cssSize, tab: gesture.tab, epoch: gesture.epoch, document: gesture.document)
+        model?.queueDocumentClick(x: x, y: y, cssSize: gesture.cssSize, tab: gesture.tab,
+                                  epoch: gesture.epoch, document: gesture.document, link: gesture.link)
     }
 
 
@@ -606,7 +695,7 @@ final class CorePageView: NSView, NSTextInputClient, NSUserInterfaceValidations 
                 event.scrollingDeltaY > 0 ? -1 : 1)); return
         }
         let zoom = model?.displayState?.zoom ?? 1
-        model?.action(.values("Scroll", ["delta_y": .number(-event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 20) / zoom)]))
+        model?.scrollPage(by: -event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 20) / zoom)
     }
 
     override func keyDown(with event: NSEvent) {
@@ -686,7 +775,7 @@ final class CorePageView: NSView, NSTextInputClient, NSUserInterfaceValidations 
     }
     func supersedeKeyboardFocus() {
         tabTransition = nil; pointerTransition = nil; entryTabEvent = nil; pendingKeys.removeAll()
-        pendingMouseTask?.cancel(); pendingMouseTask = nil; pendingMouseGesture = nil
+        cancelPendingMouseGesture()
     }
     private func isPageInputKey(_ event: NSEvent) -> Bool {
         !event.modifierFlags.contains(.command)

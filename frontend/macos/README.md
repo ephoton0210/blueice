@@ -35,6 +35,11 @@ the core, gatekeeper and optional download service must reside beside it. The ex
 `--core-exe /absolute/path/to/blueice-core` retains the private-pipe mode,
 which denies external navigation when review is unavailable.
 
+The window title displays the app version and the build's UTC timestamp. Both
+come from the running app bundle. **BlueIce → About BlueIce** also shows the
+source revision when Git metadata is available. A `+local` suffix marks a build
+from a checkout with local changes.
+
 ## Automated validation
 
 ```sh

@@ -21,6 +21,21 @@ use blueice_testing::{fixtures_dir, load_fixtures};
 const VIEWPORT_WIDTH: f64 = 320.0;
 
 #[test]
+fn a_positioned_before_paints_behind_positioned_navigation_at_the_same_z_level() {
+    let mut page = blueice_engine::Page::new(100.0, 60.0);
+    page.load_html_str(
+        "<style>body{margin:0} header{position:fixed;top:0;left:0;width:80px;height:40px;z-index:20}
+         header::before{content:'';position:absolute;inset:0;z-index:0;background:blue}
+         nav{position:relative;width:40px;height:40px;background:red}</style>\
+         <header><div><nav></nav></div></header>",
+        None,
+    );
+    let pixels = page.render_visible();
+    assert_eq!(pixels.get_pixel(10, 10), [255, 0, 0, 255]);
+    assert_eq!(pixels.get_pixel(60, 10), [0, 0, 255, 255]);
+}
+
+#[test]
 fn end_to_end_render_fixtures() {
     let fixtures = load_fixtures(&fixtures_dir());
     assert!(!fixtures.is_empty(), "fixture corpus should not be empty");

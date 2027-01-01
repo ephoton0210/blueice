@@ -61,4 +61,8 @@ pub struct ViewportState {
     pub css_height: f64,
     pub pixel_width: u32,
     pub pixel_height: u32,
+    #[serde(default)]
+    pub scroll_y: f64,
+    #[serde(default)]
+    pub max_scroll_y: f64,
 }

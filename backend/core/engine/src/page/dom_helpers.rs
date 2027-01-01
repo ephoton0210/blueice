@@ -353,8 +353,29 @@ pub(super) fn highlight_border_commands(bounds: blueice_ipc::Bounds) -> Vec<Pain
 
 /// Inert boxes are pointer-transparent. Excluding a hit during traversal
 /// permits the next live fragment or non-inert ancestor to receive it.
-pub(super) fn hit_test(doc: &Document, fragment: &Fragment, x: f64, y: f64) -> Option<NodeId> {
-    hit_test_rec(doc, fragment, x, y, 0.0, 0.0)
+pub(super) fn hit_test(
+    doc: &Document,
+    styles: &HashMap<NodeId, ComputedStyle>,
+    fragment: &Fragment,
+    x: f64,
+    y: f64,
+) -> Option<NodeId> {
+    hit_test_rec(doc, styles, fragment, x, y, 0.0, 0.0)
+}
+
+pub(super) fn scrollable_bottom(fragment: &Fragment, parent_y: f64) -> f64 {
+    let y = parent_y + fragment.y;
+    let bottom = y + fragment.height;
+    if fragment.clips {
+        return bottom;
+    }
+    fragment
+        .children
+        .iter()
+        .filter(|child| !child.fixed)
+        .fold(bottom, |bottom, child| {
+            bottom.max(scrollable_bottom(child, y))
+        })
 }
 
 fn pointer_target_available(doc: &Document, id: NodeId) -> bool {
@@ -368,8 +389,9 @@ fn pointer_target_available(doc: &Document, id: NodeId) -> bool {
     true
 }
 
-pub(super) fn hit_test_rec(
+fn hit_test_rec(
     doc: &Document,
+    styles: &HashMap<NodeId, ComputedStyle>,
     fragment: &Fragment,
     x: f64,
     y: f64,
@@ -378,7 +400,8 @@ pub(super) fn hit_test_rec(
 ) -> Option<NodeId> {
     let fx = offset_x + fragment.x;
     let fy = offset_y + fragment.y;
-    if x < fx || y < fy || x > fx + fragment.width || y > fy + fragment.height {
+    let inside = x >= fx && y >= fy && x <= fx + fragment.width && y <= fy + fragment.height;
+    if !inside && (fragment.clips || fragment.children.is_empty()) {
         return None;
     }
     if fragment
@@ -389,11 +412,20 @@ pub(super) fn hit_test_rec(
     }
     // Paint emits children in order; the last painted eligible box wins.
     for child in fragment.children.iter().rev() {
-        if let Some(hit) = hit_test_rec(doc, child, x, y, fx, fy) {
+        if let Some(hit) = hit_test_rec(doc, styles, child, x, y, fx, fy) {
             return Some(hit);
         }
     }
-    fragment.node
+    // Descendants can override inherited visibility and pointer-events.
+    fragment.node.filter(|&node| {
+        inside
+            && !fragment.hidden
+            && !matches!(
+                styles.get(&fragment.style_node.unwrap_or(node))
+                    .and_then(|style| style.other.get("pointer-events")),
+                Some(blueice_css::Value::Keyword(value)) if value.eq_ignore_ascii_case("none")
+            )
+    })
 }
 
 pub(super) fn nearest_link_href(doc: &Document, mut node: NodeId) -> Option<String> {

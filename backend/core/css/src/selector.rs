@@ -288,6 +288,13 @@ fn parse_complex_selector(tokens: &[Token]) -> Option<ComplexSelector> {
     for tok in tokens {
         match tok {
             Token::LeftParen | Token::LeftBracket => {
+                if *tok == Token::LeftBracket
+                    && pending_whitespace
+                    && !raw_compounds.last()?.is_empty()
+                {
+                    combinators.push(Combinator::Descendant);
+                    raw_compounds.push(Vec::new());
+                }
                 depth += 1;
                 pending_whitespace = false;
                 raw_compounds.last_mut()?.push(tok.clone());
@@ -1245,6 +1252,24 @@ mod tests {
         assert!(!matches(&doc, div, &one("span")));
         assert!(!matches(&doc, div, &one(".baz")));
         assert!(matches(&doc, div, &one("*")));
+    }
+
+    #[test]
+    fn a_space_before_an_attribute_starts_a_descendant_selector() {
+        let mut doc = Document::new();
+        let root = doc.root();
+        let header = elem(&mut doc, "header", &[("data-fit", "compact")]);
+        let link = elem(&mut doc, "a", &[("data-size", "small")]);
+        doc.append_child(root, header);
+        doc.append_child(header, link);
+
+        assert!(matches(&doc, link, &one("[data-fit] [data-size]")));
+        assert!(matches(
+            &doc,
+            link,
+            &one("[data-fit]:not([data-fit=full]) [data-size=small]")
+        ));
+        assert!(!matches(&doc, link, &one("[data-fit][data-size]")));
     }
 
     #[test]

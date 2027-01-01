@@ -272,8 +272,7 @@ pub(crate) fn webpack_chunk_urls(scripts: &[(Url, String)], html: &str) -> Vec<U
 }
 
 /// The module URLs the document names itself: `<script type=module src>`,
-/// `modulepreload` links, and the `*-url` attributes custom elements (such as
-/// Astro islands) carry for the module they will import.
+/// `modulepreload` links, and Astro islands' component and renderer imports.
 fn module_seeds(doc: &blueice_dom::Document, base: &Url) -> Vec<Url> {
     use blueice_dom::{NodeData, NodeId};
     fn walk(doc: &blueice_dom::Document, node: NodeId, base: &Url, out: &mut Vec<Url>) {
@@ -312,10 +311,10 @@ fn module_seeds(doc: &blueice_dom::Document, base: &Url) -> Vec<Url> {
                     add(href);
                 }
             }
-            if tag_name.contains('-') {
-                for (name, value) in attributes {
-                    if name.ends_with("-url") && !value.trim().is_empty() {
-                        add(value.trim());
+            if tag_name == "astro-island" {
+                for name in ["component-url", "renderer-url"] {
+                    if let Some(value) = attr(name).filter(|value| !value.is_empty()) {
+                        add(value);
                     }
                 }
             }
@@ -662,14 +661,17 @@ mod tests {
     fn the_document_names_its_own_module_seeds() {
         let doc = blueice_html::parse(
             "<script type=module src='/a.js'></script><script src='/classic.js'></script>\
-             <link rel='modulepreload' href='/p.js'><astro-island component-url='/c.js' renderer-url='/r.js'></astro-island><p data-url='/no.js'></p>",
+             <link rel='modulepreload' href='/p.js'>\
+             <astro-island component-url='/c.js' renderer-url='/renderer' poster-image-url='/island.webp'></astro-island>\
+             <video-card poster-image-url='/cover.webp' video-url='/video.mp4' cta-url='/article'></video-card>\
+             <p data-url='/no.js'></p>",
         );
         let base = Url::parse("https://h.example/").unwrap();
         let urls: Vec<String> = module_seeds(&doc, &base)
             .iter()
             .map(|u| u.path().to_string())
             .collect();
-        assert_eq!(urls, vec!["/a.js", "/p.js", "/c.js", "/r.js"]);
+        assert_eq!(urls, vec!["/a.js", "/p.js", "/c.js", "/renderer"]);
     }
 
     #[test]

@@ -3,7 +3,82 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use blueice_paint::{Color, Frame, PaintCommand, Rect};
-use blueice_raster::rasterize_viewport;
+use blueice_raster::{rasterize_viewport, rasterize_viewport_with_overlays};
+
+#[test]
+fn an_overlay_refresh_clears_old_focus_pixels_and_tracks_the_viewport() {
+    let fill = |x, y, color| PaintCommand::Rect {
+        rect: Rect {
+            x,
+            y,
+            width: 2.0,
+            height: 2.0,
+        },
+        color,
+    };
+    let doc_color = Color::Rgba(12, 28, 40, 255);
+    let focus_color = Color::Rgba(35, 100, 220, 255);
+    let frame = || Frame {
+        width: 8.0,
+        height: 12.0,
+        commands: vec![fill(1.0, 2.0, doc_color)],
+    };
+    let first =
+        rasterize_viewport_with_overlays(frame(), &[fill(1.0, 2.0, focus_color)], 0.0, 8, 8, 1.0)
+            .unwrap();
+    let next =
+        rasterize_viewport_with_overlays(frame(), &[fill(4.0, 4.0, focus_color)], 0.0, 8, 8, 1.0)
+            .unwrap();
+    assert_eq!(first.get_pixel(1, 2), [35, 100, 220, 255]);
+    assert_eq!(next.get_pixel(1, 2), [12, 28, 40, 255]);
+    assert_eq!(next.get_pixel(4, 4), [35, 100, 220, 255]);
+
+    let scrolled = rasterize_viewport_with_overlays(frame(), &[], 2.0, 8, 8, 1.0).unwrap();
+    assert_eq!(scrolled.get_pixel(1, 0), [12, 28, 40, 255]);
+    let replacement = Frame {
+        commands: vec![],
+        ..frame()
+    };
+    let cleared = rasterize_viewport_with_overlays(replacement, &[], 2.0, 8, 8, 1.0).unwrap();
+    assert_eq!(cleared.get_pixel(1, 0), [255; 4]);
+}
+
+#[test]
+fn a_sparse_transformed_layer_preserves_translucent_and_trailing_pixels() {
+    let rect = |x, y| Rect {
+        x,
+        y,
+        width: 2.0,
+        height: 1.0,
+    };
+    let frame = |translation: f64| Frame {
+        width: 271.0,
+        height: 3.0,
+        commands: vec![
+            PaintCommand::PushTransform {
+                matrix: [1.0, 0.0, 0.0, 1.0, translation, 0.0],
+            },
+            PaintCommand::Rect {
+                rect: rect(63.0, 0.0),
+                color: Color::Rgba(10, 40, 80, 128),
+            },
+            PaintCommand::Rect {
+                rect: rect(268.0, 2.0),
+                color: Color::Rgba(30, 70, 100, 255),
+            },
+            PaintCommand::PopTransform,
+        ],
+    };
+    let original = rasterize_viewport(&frame(0.0), 0.0, 271, 3, 1.0).unwrap();
+    let shifted = rasterize_viewport(&frame(1.0), 0.0, 271, 3, 1.0).unwrap();
+    for y in 0..3 {
+        for x in 1..271 {
+            assert_eq!(shifted.get_pixel(x, y), original.get_pixel(x - 1, y));
+        }
+    }
+    assert_eq!(shifted.get_pixel(270, 2), [30, 70, 100, 255]);
+    assert_eq!(shifted.get_pixel(64, 0), [132, 147, 167, 255]);
+}
 
 #[test]
 fn viewport_scales_coordinates_scroll_and_nested_clips_before_rasterizing() {

@@ -1454,3 +1454,87 @@ What still differs there: CustomerStories cards are 389 vs Safari's 420 because 
 ### Custom-property resolution speed-up (2026-11-30)
 
 `blueice_css::vars::resolve`/`resolve_one` cloned the whole custom-property table (hundreds of entries on github.com/Primer) per property. They now use an overlay and clone only when an overlay entry differs from the inherited one. Full cascade on the saved github.com landing page: ~3.9–4.1 s → 0.64–0.91 s. Behaviour is unchanged (css tests 274 pass; the 120 s-budget layout is still body 8324). This is a performance refactor, so no test was seen red. At the default 6 s budget the saved page now reaches body 8403 (Safari 8504, before this it stayed unhydrated). Still open: the remaining 100 px, the CustomerStories wrap, `mask-mode`, `backdrop-filter`, 3D transforms, the BBC footer 9 px, Wikipedia `main` ~26 px.
+
+### Google homepage pointer activation and first frame (2026-12-31)
+
+The default page-script worker now receives browser click events with viewport coordinates and returns whether the page canceled the native default action. Hit testing respects `pointer-events: none` and hidden boxes while visiting their children for explicit overrides. On Google's Traditional Chinese homepage, a non-interactive decorative layer had been receiving clicks over “建立圖像”.
+
+Reviewed HTTP(S) documents publish their initial frame before page-script startup. The session still waits for startup before handling the next request. Raster transforms, blurs and masks limit their pixel loops to the effect's coverage and retain the sampling margins for bilinear filtering and blur. The Core subprocess regression checks the initial pixels and confirms that the correct link receives the trusted click through two decorative overlays, changes its text and prevents navigation.
+
+In separate launcher runs on macOS at a 1120 × 680 CSS viewport and 2× backing density, Google's first frame took 3.7–4.3 seconds before the raster change and 1.6–2.3 seconds afterwards. A real click reached Google's action and switched the search bar to image creation mode. The test stopped at mode selection.
+
+### Vertical page scrolling on macOS (2026-12-31)
+
+Google's image creation examples extend beyond the viewport-height root boxes. The Core page now measures the vertical extent of overflowing layout descendants when computing the window scroll range. Clipped descendants and fixed-position boxes do not extend that range. Pointer hit testing also visits visible descendants outside their parent's bounds.
+
+Viewport state reports the current and maximum scroll offsets for its frame. The macOS viewport uses these offsets to show and position an AppKit scroller when there is content below the fold. Thumb actions send a tab-scoped absolute scroll and wheel actions send relative offsets. The shell combines pending input while the current scroll frame is painting.
+
+The Core fixture reproduced the zero scroll range before the change and now paints and hit-tests content below the root. The macOS tests verify that the scroller moves the painted page, follows wheel offsets and hides on a short page. In live Google runs with the image examples visible at 1120 × 534 and 1120 × 680 CSS pixels, BlueIce reached the footer at offsets of 588 and 442 CSS pixels respectively and scrolled back up. A separate regression checks that clicking an accessibility-hidden decoration still activates its scripted parent.
+
+The AppKit scroller is explicitly enabled so its track and thumb accept mouse events. The macOS UI test drags the thumb and clicks the track, verifying that both gestures move the rendered document.
+
+### Background loading of inserted scripts (2026-12-31)
+
+With asynchronous page scripts enabled, the Core fetches scripts inserted by JavaScript on a background thread and dispatches each completed download to the page's script worker. The queue preserves request order, URL review on every fetch hop and the existing limit on nested insertion rounds. A replacement document discards its predecessor's queued scripts and pending download response.
+
+A regression holds a script response while the original page stays available, then releases the response and checks the script's rendered output. In separate 1120 × 680 CSS pixel launcher runs on the Traditional Chinese About Google site, the “產品” page answered a representation request about 3.6–4.0 seconds after the click, compared with 10.3–16.3 seconds in the baseline run. “公司資訊” answered in about 2.7 seconds in the updated run.
+
+A separate macOS mouse test completed the three header navigations. The first “產品” navigation took 12.1 seconds in that run. The following “公司資訊” and “產品” navigations each took 4.9 seconds.
+
+### Google Store and Google Blog rendering (2026-12-31)
+
+The browser decodes gzip responses before handing HTML, scripts and other browser resources to their consumers and applies size limits to the decoded body. The download path keeps the encoded response stream. Script requests can overlap stylesheet, image and font requests after the document clears review.
+
+The HTML parser keeps list items inside their special-element boundaries on start tags. Image discovery gives element images and video posters precedence over stylesheet fallbacks. Together these changes keep the Google Store menus out of the main document flow and display the video cover image.
+
+Grid tracks resolve CSS math against their available axis size. The Blog's carousel uses these calculated widths. Paint preserves tree order among same-level positioned descendants through ordinary wrappers, so the background generated by the fixed Blog header paints behind its navigation links.
+
+The script worker requests reviewed downloads for stylesheets inserted into the document. BlueIce applies the stylesheet with the document's existing cascade order before firing its `load` event. Inserted resources can download concurrently and their completion turns retain request order. The Blog's component loader waits for both its JavaScript and CSS chunks. In separate live runs the featured “Read more” link appeared after 14.5 seconds with sequential downloads and 7.3 seconds with concurrent downloads. A click after scrolling opened the linked article in both runs.
+
+In separate 1120 × 680 CSS pixel launcher runs at 2× backing density, the first frames arrived 1.5 seconds after clicking “關於 Google”, 3.1 seconds after clicking “Google 商店”, and 3.9 seconds after opening the Blog directly. The Store still took 6.4 seconds to serve its first representation after the click. Its hero displays a static poster. Some header icons and text wrapping still differ from Chromium.
+
+### Native input on the Google homepage (2026-12-31)
+
+Reviewed navigation can start page scripts in the background after publishing its first frame. The Core can answer Tab and paint the focused control during startup. Document edits and script click listeners still observe the startup result in order. When a pointer activation waits for a busy script worker, the viewport can draw its focus indicator before the listener runs. The indicator leaves the committed focus and the click's default action under their existing rules.
+
+The rasterizer keeps one document bitmap per rendering thread and redraws transient overlays on a copy when the document paint commands and viewport transform match. Effect layers skip untouched blocks when reconstructing alpha. Local regressions verify that the indicator appears during startup, a canceled click still preserves its original focus, and an updated overlay clears its previous pixels after scrolling or document changes.
+
+At 1120 × 680 CSS pixels with 2× backing density, Google homepage Tab replies fell from roughly 700 ms per key to 9–14 ms once the document pixels could be reused. The first input state was available about 80 ms after the initial frame in the updated run, compared with 2.6 seconds in the baseline. The “建立圖像” click published its focus preview within 10 ms. Its script-driven mode change took about 1.5 seconds on a settled page and 5.6 seconds after a click just after navigation.
+
+### Script collection during browser interaction (2026-12-31)
+
+The browser's long-lived standalone JavaScript realms use the existing heap thresholds to trigger collection. The VM clears each root frame and runs job checkpoints as before. Realms with shared scheduling or cross-realm references continue to collect at root boundaries. Common allocations and `Map` and `Set` insertions prepare the VM's root trace when the heap requests collection.
+
+The click regression checks that a page handler can cancel the default action and update the document from a microtask without triggering a full collection. Heap tests verify collection under allocation pressure and check that the live objects written to a `Map` and a `Set` survive.
+
+In live launcher runs at the same viewport, the Google search bar showed its selected image creation control 4.0 seconds after clicking immediately after the first frame and 0.86 seconds after clicking on a page that had settled for eight seconds. Tab advanced focus in 10–13 ms per key. The cold run still spent about 1.5 seconds completing the activation and another 2.5 seconds reaching the selected mode.
+
+### Native link navigation feedback and first paint (2026-12-31)
+
+macOS shows activity while the Core dispatches a native link click. The Core announces navigation after the page's handlers allow the default action. For these navigations with asynchronous page scripts, the reviewed HTML and styles can paint while the image, font, and script downloads finish. The destination owns those downloads and applies their results before its script startup.
+
+A local slow-image test verifies that the destination paints before the server releases its image and that a later frame paints the image. The corresponding macOS test holds the page response and checks that clicking its source link shows loading activity first.
+
+In live runs at 1120 × 680 CSS pixels with 2× backing density, clicking just after the Google homepage became visible brought up the first “關於 Google” frame in 2.0 seconds, compared with 2.6 seconds before the change. The “Google 商店” first frame took 2.5 seconds, compared with 3.5 seconds. The homepage's initial script work still delayed these link activations by about 1.4 seconds. The Store's main image arrived after its first frame.
+
+### Input during initial resource loading (2026-12-31)
+
+Asynchronous navigation paints reviewed HTML and styles, publishes decoded images in document order as they become available, and starts scripts once their source is ready. The document fires `DOMContentLoaded` after startup and fires `load` once the initial assets have finished. A local HTTP regression holds one image while checking that another image paints, a button handles a click at `interactive`, and the document later reaches `load`.
+
+The macOS viewport keeps a press and release on a painted document while waiting for its geometry, representation, and input state. A tab switch, replacement document, or change to the AppKit view bounds invalidates the gesture. A plain link click can activate on release without sending a text-selection edit first. If the core's viewport size changes while the AppKit view stays the same, the click uses the latest geometry after verifying that the same link is still under the pointer. Native regressions use a real core connection to check that one click reaches the destination during the first-frame gap or a core viewport adjustment.
+
+Repeated script layout reads consume the changes since the preceding query and retain a separate journal for the page's next update. They reuse their stylesheet signature and layout when the changes permit it. A regression changes a class, reads the layout, removes the class, and verifies both the restored measurements and the original mutation journal. On the public Chunghwa Telecom homepage, the measured inline script fell from about 9.5 seconds to 2.1 seconds in separate launcher runs.
+
+In two macOS runs with physical mouse events, the Google homepage links reached About and Store within 2.7 seconds of release. The About page's Products and Company links reached their destination content within 2.6 seconds. Rust, HiNet WebMail, and the Chunghwa Telecom company page also exposed their destination content in both runs.
+
+Google Blog still has a startup delay. The main article card painted in about 1.5 seconds, when its `uni-cta` was exposed as a generic element and the core's pointer hit could not resolve a link. The first-frame click failed in two macOS runs. The link became available between 6.1 and 6.9 seconds after navigation and then opened the article in about 3 seconds from mouse release.
+
+### Resource startup and disclosure menus (2026-12-31)
+
+Module discovery uses module scripts, module preload links, and Astro island component and renderer URLs. Google Blog's video, poster, and article URL attributes previously added unrelated downloads to script startup. Dynamically inserted scripts run as their responses arrive and keep insertion order when their `.async` property is set to `false`. When a finished script and downloaded stylesheet are ready together, the Core applies their changes in one layout before dispatching the stylesheet's `load` event.
+
+Closed `<details>` elements lay out only their first direct `<summary>`. That summary can be focused and activated with a pointer, Enter, or Space. The `open` property reflects the HTML attribute, and changes report their old and new states through a `toggle` event. Cloudflare's language panel previously appeared while closed because its author CSS gave the panel a flex layout. The site also chooses a header layout by reading CSS calculations and remeasuring after changing its attributes. The CSS selector parser now keeps the descendant combinator before an attribute selector. Script measurements use the updated spacing and geometry, including inline SVG dimensions inferred from the `viewBox`.
+
+Large Gaussian filters limit their work to the source and destination regions that affect the clipped output. An expensive unchanged blur layer can be reused when a menu changes and is composited over the current backdrop. Tests check the pixels inside the clip and reuse across different backdrop colors.
+
+Three macOS mouse runs at 1120 × 680 CSS pixels verified that the Cloudflare language panel starts closed and responds on the first click. The control appeared in 5.2–8.1 seconds, the panel opened in 2.7–3.2 seconds, and selecting Traditional Chinese reached `/zh-tw/` in 2.2–5.1 seconds. The clean desktop run also exercised closing and reopening the panel each time.

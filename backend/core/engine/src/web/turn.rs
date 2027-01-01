@@ -47,13 +47,17 @@ pub(crate) struct Startup {
     /// Module sources by module key.
     pub modules: HashMap<String, String>,
     pub document: Option<String>,
+    /// Media is still loading. A later turn will finish the document load.
+    pub defer_load: bool,
 }
 
 /// One turn of a document's scripts.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Turn {
-    /// Every script of the document, then `DOMContentLoaded` and `load`.
+    /// Every script of the document, then `DOMContentLoaded` and optionally `load`.
     Startup(Startup),
+    /// The remaining initial resources have finished.
+    Load,
     /// A script a script inserted has been fetched (or has failed to be).
     ScriptLoaded {
         node: u64,
@@ -66,6 +70,13 @@ pub(crate) enum Turn {
     Scrolled(f64),
     /// Script source to run for each finished network request.
     NetCalls(Vec<String>),
+    /// Deliver a browser activation before applying its native default action.
+    Click {
+        node: u64,
+        x: f64,
+        y: f64,
+        detail: u8,
+    },
     /// Run the timers that are due.
     Tick,
     /// Run this source as a diagnostic probe.
@@ -91,10 +102,11 @@ pub(crate) fn js_string(text: &str) -> String {
     out
 }
 
-/// Runs `turn` on the realm.
-pub(crate) fn run_turn(host: &mut WebHost, turn: Turn) {
+/// Runs `turn` on the realm. Only a click has a default action to cancel.
+pub(crate) fn run_turn(host: &mut WebHost, turn: Turn) -> bool {
     match turn {
         Turn::Startup(startup) => run_startup(host, startup),
+        Turn::Load => run_load(host),
         Turn::ScriptLoaded { node, src, source } => {
             let trace = std::env::var_os("BI_NET_LOG").is_some();
             let ok = source.is_some();
@@ -122,6 +134,19 @@ pub(crate) fn run_turn(host: &mut WebHost, turn: Turn) {
                 let _ = host.run("blueice:net", call);
             }
         }
+        Turn::Click { node, x, y, detail } => {
+            return matches!(
+                host.run_value(
+                    "blueice:click",
+                    &format!(
+                        "__blueice.dispatch({node}, 'click', {{clientX:{x},clientY:{y},\
+                        pageX:{x}+window.scrollX,pageY:{y}+window.scrollY,detail:{detail},\
+                        composed:true,view:window}})"
+                    ),
+                ),
+                Ok(blueice_bluejs::Value::Bool(false))
+            );
+        }
         Turn::Tick => {
             host.tick();
         }
@@ -129,6 +154,7 @@ pub(crate) fn run_turn(host: &mut WebHost, turn: Turn) {
             let _ = host.run("probe", &source);
         }
     }
+    false
 }
 
 fn run_startup(host: &mut WebHost, startup: Startup) {
@@ -137,6 +163,7 @@ fn run_startup(host: &mut WebHost, startup: Startup) {
         linked,
         modules,
         document,
+        defer_load,
     } = startup;
     let began = std::time::Instant::now();
     let document = document.and_then(|u| url::Url::parse(&u).ok());
@@ -249,6 +276,12 @@ fn run_startup(host: &mut WebHost, startup: Startup) {
         "blueice:ready",
         "__blueice.setCurrentScript(null); __blueice.setReadyState('interactive'); __blueice.fireDocument('DOMContentLoaded', { bubbles: true });",
     );
+    if !defer_load {
+        run_load(host);
+    }
+}
+
+fn run_load(host: &mut WebHost) {
     let _ = host.run(
         "blueice:load",
         "__blueice.setReadyState('complete'); for (const i of document.querySelectorAll('img')) i.dispatchEvent(new Event('load')); __blueice.fire('load'); __blueice.fire('pageshow');",

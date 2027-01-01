@@ -961,6 +961,74 @@ final class NativeEditingTests: XCTestCase {
         XCTAssertEqual(fixture.requests, ["/context-menu"])
     }
 
+    func testVerticalScrollerMovesThePaintedPageAndTracksWheelOffsets() async throws {
+        let (model, view, fixture) = try await start(path: "/document-selection")
+        defer { fixture.stop(); Task { await model.stop() } }
+        await wait { (model.displayState?.maxScrollY ?? 0) > 0 && model.cssViewportSize != nil }
+        view.updatePageScroller()
+        let scroller = view.verticalScroller
+        XCTAssertFalse(scroller.isHidden)
+        XCTAssertEqual(scroller.doubleValue, 0)
+        XCTAssertTrue((0..<1).contains(scroller.knobProportion))
+
+        scroller.doubleValue = 0.75
+        XCTAssertTrue(scroller.sendAction(scroller.action, to: scroller.target))
+        await wait {
+            guard let state = model.displayState, let offset = state.scrollY, let maximum = state.maxScrollY else { return false }
+            return abs(offset - maximum * 0.75) < 0.001 && model.representation?.scrollY == offset
+        }
+        let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,
+                                          wheel1: 6, wheel2: 0, wheel3: 0))
+        view.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: wheel)))
+        await wait {
+            guard let state = model.displayState, let offset = state.scrollY, let maximum = state.maxScrollY else { return false }
+            return abs(offset - (maximum * 0.75 - 120)) < 0.001
+        }
+        view.updatePageScroller()
+        let state = try XCTUnwrap(model.displayState)
+        XCTAssertEqual(scroller.doubleValue, try XCTUnwrap(state.scrollY) / XCTUnwrap(state.maxScrollY), accuracy: 0.001)
+
+        let shortPage = fixture.origin + "/selection-follow"
+        model.address = shortPage
+        model.navigateAddress()
+        await wait { model.representation?.url == shortPage && model.displayState?.maxScrollY == 0 }
+        view.updatePageScroller()
+        XCTAssertTrue(scroller.isHidden)
+        await model.stop()
+    }
+
+    func testClickOnDecorativeContentStillActivatesTheScriptedButton() async throws {
+        final class PointerWindow: NSWindow {
+            override var isKeyWindow: Bool { true }
+        }
+        let (model, view, fixture) = try await start(path: "/pointer-script")
+        defer { fixture.stop(); Task { await model.stop() } }
+        let window = PointerWindow(contentRect: view.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        defer { window.contentView = nil; window.close() }
+        XCTAssertTrue(window.makeFirstResponder(view))
+        await wait {
+            model.cssViewportSize != nil && model.textInputState?.frame_generation == model.generation
+                && model.representation?.nodes.contains { $0.name == "Scripted action ready" } == true
+        }
+        let snapshot = try XCTUnwrap(model.representation)
+        let button = try XCTUnwrap(snapshot.nodes.first { $0.name == "Scripted action" })
+        let size = try XCTUnwrap(model.cssViewportSize)
+        let rect = snapshot.viewRect(for: button, viewport: view.bounds.size, image: size)
+        let point = view.convert(NSPoint(x: rect.minX + rect.width / 10, y: rect.midY), to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            if type == .leftMouseDown { view.mouseDown(with: event) } else { view.mouseUp(with: event) }
+        }
+        await wait {
+            model.representation?.nodes.contains { $0.name == "Scripted action ran" } == true && !model.textInputBusy
+        }
+        XCTAssertEqual(model.textInputState?.document?.selected_text, nil)
+        await model.stop()
+    }
+
     func testMouseClickDuringFrameGeometryGapFocusesReadonlyThroughRealCore() async throws {
         let (model, view, fixture) = try await start()
         defer { fixture.stop(); Task { await model.stop() } }
@@ -992,6 +1060,73 @@ final class NativeEditingTests: XCTestCase {
         view.selectAll(nil); view.insertText("bad", replacementRange: NSRange(location: NSNotFound, length: 0))
         await wait { !model.textInputBusy }
         XCTAssertEqual(model.textInputState?.focused?.text, "locked")
+        await model.stop()
+    }
+
+    func testLinkClickSurvivesFirstFrameWithoutInputMetadata() async throws {
+        final class PointerWindow: NSWindow {
+            override var isKeyWindow: Bool { true }
+        }
+        let (model, view, fixture) = try await start(path: "/accessibility")
+        defer { fixture.stop(); Task { await model.stop() } }
+        let window = PointerWindow(contentRect: view.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        defer { window.contentView = nil; window.close() }
+        XCTAssertTrue(window.makeFirstResponder(view))
+        await wait { model.cssViewportSize != nil && model.representation != nil }
+        let snapshot = try XCTUnwrap(model.representation)
+        let link = try XCTUnwrap(snapshot.nodes.first { $0.name == "Open destination" })
+        let geometry = try XCTUnwrap(model.displayState)
+        let rect = snapshot.viewRect(for: link, viewport: view.bounds.size, image: try XCTUnwrap(model.cssViewportSize))
+        let point = view.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+
+        // A painted document can receive a press before either native reply has arrived.
+        model.suspendInteraction(true); model.suspendInteraction(false)
+        model.apply(IncomingEnvelope(requestID: nil, tabID: snapshot.tabID, message: .viewportUnavailable), pixels: nil)
+        XCTAssertNil(model.cssViewportSize)
+        XCTAssertNil(model.textInputState)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            if type == .leftMouseDown { view.mouseDown(with: event) } else { view.mouseUp(with: event) }
+        }
+        model.apply(IncomingEnvelope(requestID: nil, tabID: snapshot.tabID, message: .viewportState(geometry)), pixels: nil)
+        await wait { model.representation?.url == fixture.origin + "/destination" }
+        XCTAssertEqual(fixture.requests, ["/accessibility", "/destination"])
+        await model.stop()
+    }
+
+    func testLinkClickSurvivesCoreViewportAdjustmentDuringPress() async throws {
+        final class PointerWindow: NSWindow {
+            override var isKeyWindow: Bool { true }
+        }
+        let (model, view, fixture) = try await start(path: "/accessibility")
+        defer { fixture.stop(); Task { await model.stop() } }
+        let window = PointerWindow(contentRect: view.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        defer { window.contentView = nil; window.close() }
+        XCTAssertTrue(window.makeFirstResponder(view))
+        await wait { model.displayState?.width == view.bounds.width && model.displayState?.height == view.bounds.height
+            && model.representation?.generation == model.generation && model.textInputState?.frame_generation == model.generation }
+        let snapshot = try XCTUnwrap(model.representation)
+        let link = try XCTUnwrap(snapshot.nodes.first { $0.name == "Open destination" })
+        let geometry = try XCTUnwrap(model.displayState)
+        let rect = snapshot.viewRect(for: link, viewport: view.bounds.size, image: try XCTUnwrap(model.cssViewportSize))
+        let point = view.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+        func event(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+
+        view.mouseDown(with: try event(.leftMouseDown))
+        model.action(.viewport(geometry.width, geometry.height + 3, geometry.deviceScale, backingScale: geometry.backingScale))
+        await wait { model.displayState?.height == geometry.height + 3 && model.representation?.generation == model.generation
+            && model.textInputState?.frame_generation == model.generation }
+        view.mouseUp(with: try event(.leftMouseUp))
+        await wait { model.representation?.url == fixture.origin + "/destination" }
+        XCTAssertEqual(fixture.requests, ["/accessibility", "/destination"])
         await model.stop()
     }
 

@@ -15,6 +15,7 @@
 "A saved profile is unavailable. The previous session was kept." = "A saved profile is unavailable. The previous session was kept.";
 "A session action did not complete." = "A session action did not complete.";
 "AI proposal — awaiting your decision" = "AI proposal — awaiting your decision";
+"About BlueIce" = "About BlueIce";
 "Actual Size" = "Actual Size";
 "Address" = "Address";
 "After: " = "After: ";
@@ -136,6 +137,7 @@
 "Light" = "Light";
 "Light Appearance" = "Light Appearance";
 "Loading…" = "Loading…";
+"Opening link…" = "Opening link…";
 "Local Assistant" = "Local Assistant";
 "Local assistant" = "Local assistant";
 "Loopback base URL" = "Loopback base URL";
@@ -280,6 +282,7 @@
 "Show translated page" = "Show translated page";
 "Some document text is unavailable" = "Some document text is unavailable";
 "Some pages could not be restored. Their saved URLs were kept." = "Some pages could not be restored. Their saved URLs were kept.";
+"Source revision %@" = "Source revision %@";
 "Standard" = "Standard";
 "Starting BlueIce…" = "Starting BlueIce…";
 "Starting downloads…" = "Starting downloads…";
@@ -329,6 +332,7 @@
 "Use System Appearance" = "Use System Appearance";
 "Use a name of up to 80 characters and a six-digit hex color. Tabs keep their pages and history." = "Use a name of up to 80 characters and a six-digit hex color. Tabs keep their pages and history.";
 "Version %@" = "Version %@";
+"Vertical scroll bar" = "Vertical scroll bar";
 "Waiting for form resubmission confirmation" = "Waiting for form resubmission confirmation";
 "Waiting for page…" = "Waiting for page…";
 "Waiting for review" = "Waiting for review";

@@ -1009,6 +1009,7 @@ struct SuspendedModuleExecution {
 pub struct Vm {
     config: VmConfig,
     heap: Heap,
+    eager_root_collection: bool,
     object_prototype: ObjectId,
     array_prototype: ObjectId,
     /// Whether `%Object.prototype%.hasOwnProperty` / `.propertyIsEnumerable`

@@ -160,7 +160,7 @@ impl Vm {
         if self.host_scheduling.is_none() {
             self.kept_weak_objects.clear();
         }
-        self.collect_realm_garbage()?;
+        self.collect_at_root_boundary()?;
         self.enqueue_finalization_cleanup_jobs()?;
         Ok(())
     }
@@ -251,7 +251,7 @@ impl Vm {
                 scope.request_checkpoint();
             }
         }
-        self.collect_realm_garbage()?;
+        self.collect_at_root_boundary()?;
         self.enqueue_finalization_cleanup_jobs()?;
         self.uncaught_throw_site = if result.as_ref().is_err_and(RuntimeError::is_catchable) {
             self.pending_throw_site

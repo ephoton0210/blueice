@@ -10,9 +10,9 @@
 //! (navigations, network requests, pictures) is data the page validates as it
 //! would from a thread; the process has no network and no files of its own.
 
-use super::dom_bridge::NavigationRequest;
 use super::net::NetJob;
 use super::turn::{ScriptPlan, Startup, Turn};
+use super::{dom_bridge::NavigationRequest, DocumentResourceRequest};
 use blueice_image::RasterImage;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
@@ -250,6 +250,7 @@ impl Turn {
                 e.map(&s.linked);
                 e.map(&s.modules);
                 e.opt_str(&s.document);
+                e.bool(s.defer_load);
             }
             Turn::ScriptLoaded { node, src, source } => {
                 e.u8(1);
@@ -271,6 +272,14 @@ impl Turn {
                 e.u8(6);
                 e.str(source);
             }
+            Turn::Click { node, x, y, detail } => {
+                e.u8(7);
+                e.u64(*node);
+                e.f64(*x);
+                e.f64(*y);
+                e.u8(*detail);
+            }
+            Turn::Load => e.u8(8),
         }
     }
 
@@ -293,6 +302,7 @@ impl Turn {
                     linked: d.map()?,
                     modules: d.map()?,
                     document: d.opt_str()?,
+                    defer_load: d.bool()?,
                 })
             }
             1 => Turn::ScriptLoaded {
@@ -305,6 +315,13 @@ impl Turn {
             4 => Turn::NetCalls(d.strs()?),
             5 => Turn::Tick,
             6 => Turn::Probe(d.str()?),
+            7 => Turn::Click {
+                node: d.u64()?,
+                x: d.f64()?,
+                y: d.f64()?,
+                detail: d.u8()?,
+            },
+            8 => Turn::Load,
             _ => return None,
         })
     }
@@ -567,8 +584,9 @@ impl ToChild {
 #[derive(Debug, Clone)]
 pub(crate) struct ChildDone {
     pub dirty: bool,
+    pub default_prevented: bool,
     pub navigations: Vec<NavigationRequest>,
-    pub script_requests: Vec<(u64, String)>,
+    pub script_requests: Vec<DocumentResourceRequest<u64>>,
     pub url: String,
     pub net_jobs: Vec<NetJob>,
     pub canvases: Vec<(u64, Arc<RasterImage>)>,
@@ -608,6 +626,7 @@ impl FromChild {
             FromChild::Done(done) => {
                 e.u8(2);
                 e.bool(done.dirty);
+                e.bool(done.default_prevented);
                 e.u64(done.navigations.len() as u64);
                 for navigation in &done.navigations {
                     match navigation {
@@ -629,9 +648,10 @@ impl FromChild {
                     }
                 }
                 e.u64(done.script_requests.len() as u64);
-                for (node, url) in &done.script_requests {
-                    e.u64(*node);
-                    e.str(url);
+                for request in &done.script_requests {
+                    e.u64(request.node);
+                    e.str(&request.url);
+                    e.bool(request.ordered);
                 }
                 e.str(&done.url);
                 e.u64(done.net_jobs.len() as u64);
@@ -694,6 +714,7 @@ impl FromChild {
             1 => FromChild::InitFailed(d.str()?),
             2 => {
                 let dirty = d.bool()?;
+                let default_prevented = d.bool()?;
                 let n = d.count()?;
                 let mut navigations = Vec::with_capacity(n);
                 for _ in 0..n {
@@ -714,7 +735,11 @@ impl FromChild {
                 let n = d.count()?;
                 let mut script_requests = Vec::with_capacity(n);
                 for _ in 0..n {
-                    script_requests.push((d.u64()?, d.str()?));
+                    script_requests.push(DocumentResourceRequest {
+                        node: d.u64()?,
+                        url: d.str()?,
+                        ordered: d.bool()?,
+                    });
                 }
                 let url = d.str()?;
                 let n = d.count()?;
@@ -747,6 +772,7 @@ impl FromChild {
                 }
                 FromChild::Done(Box::new(ChildDone {
                     dirty,
+                    default_prevented,
                     navigations,
                     script_requests,
                     url,
@@ -840,8 +866,10 @@ mod tests {
                 linked: HashMap::from([("a.js".to_string(), "var a = 1;".to_string())]),
                 modules: HashMap::from([("k".to_string(), "export {}".to_string())]),
                 document: Some("https://e.test/p".into()),
+                defer_load: true,
             }),
             Turn::Startup(Startup::default()),
+            Turn::Load,
             Turn::ScriptLoaded {
                 node: 9,
                 src: "s".into(),
@@ -858,6 +886,12 @@ mod tests {
             Turn::NetCalls(vec![]),
             Turn::Tick,
             Turn::Probe("1 + 1".into()),
+            Turn::Click {
+                node: 42,
+                x: 10.5,
+                y: 20.0,
+                detail: 1,
+            },
         ]
     }
 
@@ -928,6 +962,7 @@ mod tests {
     fn every_message_from_the_scripts_round_trips() {
         let done = ChildDone {
             dirty: true,
+            default_prevented: true,
             navigations: vec![
                 NavigationRequest::Load {
                     url: "https://e.test/n".into(),
@@ -940,7 +975,11 @@ mod tests {
                 NavigationRequest::Reload,
                 NavigationRequest::Go(-2),
             ],
-            script_requests: vec![(4, "https://e.test/s.js".into())],
+            script_requests: vec![DocumentResourceRequest {
+                node: 4,
+                url: "https://e.test/s.js".into(),
+                ordered: true,
+            }],
             url: "https://e.test/p".into(),
             net_jobs: vec![NetJob {
                 id: 77,
@@ -975,6 +1014,7 @@ mod tests {
                 other => panic!("{other:?}"),
             };
         assert_eq!(back.dirty, done.dirty);
+        assert_eq!(back.default_prevented, done.default_prevented);
         assert_eq!(back.navigations, done.navigations);
         assert_eq!(back.script_requests, done.script_requests);
         assert_eq!(back.url, done.url);

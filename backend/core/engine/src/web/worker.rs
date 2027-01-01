@@ -70,7 +70,7 @@ pub(crate) struct Returned {
     pub navigations: Vec<NavigationRequest>,
     /// Where a script asked the window to scroll to.
     pub scroll_to: Option<f64>,
-    pub script_requests: Vec<(NodeId, String)>,
+    pub script_requests: Vec<super::DocumentResourceRequest>,
     pub url: String,
     pub net_jobs: Vec<super::net::NetJob>,
     pub canvases: Vec<(NodeId, Arc<blueice_image::RasterImage>)>,
@@ -81,6 +81,7 @@ pub(crate) struct Returned {
 /// A finished turn.
 pub(crate) struct Done {
     pub returned: Returned,
+    pub default_prevented: bool,
     /// When the next timer is due, on the realm's clock, and what that clock
     /// read when this was taken (at `sampled`).
     pub next_timer_due: Option<u64>,
@@ -214,7 +215,7 @@ impl ScriptWorker {
                 for job in job_rx {
                     let Job { handoff, turn } = job;
                     host.with_state(|s| {
-                        s.doc = handoff.doc;
+                        s.replace_document(handoff.doc);
                         s.styles = handoff.styles;
                         s.rects = handoff.rects;
                         s.images = handoff.images;
@@ -231,7 +232,8 @@ impl ScriptWorker {
                         s.dirty = false;
                         s.begin_turn();
                     });
-                    run_turn(&mut host, turn);
+                    let default_prevented = run_turn(&mut host, turn);
+                    host.with_state(|state| state.restore_document_changes());
                     let returned = host.with_state(|s| Returned {
                         doc: Some(std::mem::replace(&mut s.doc, Document::new())),
                         styles: Some(std::mem::take(&mut s.styles)),
@@ -249,6 +251,7 @@ impl ScriptWorker {
                     console_sent = total;
                     let done = Done {
                         returned,
+                        default_prevented,
                         next_timer_due: host.next_timer_due(),
                         clock_ms: host.now_ms(),
                         sampled: Instant::now(),
@@ -664,7 +667,7 @@ impl ScriptWorker {
             script_requests: done
                 .script_requests
                 .into_iter()
-                .map(|(node, url)| (NodeId::from_u64(node), url))
+                .map(|request| request.map_node(NodeId::from_u64))
                 .collect(),
             url: done.url,
             net_jobs: done.net_jobs,
@@ -692,6 +695,7 @@ impl ScriptWorker {
         };
         self.record(Done {
             returned,
+            default_prevented: done.default_prevented,
             next_timer_due: done.next_timer_due,
             clock_ms: done.clock_ms,
             sampled: Instant::now(),

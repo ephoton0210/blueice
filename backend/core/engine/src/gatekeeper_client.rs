@@ -40,17 +40,41 @@ use std::io;
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::Arc;
 #[cfg(unix)]
 use std::time::Duration;
 
 /// What was fetched for a cleared page, handed to the page when it is applied.
 pub(crate) struct PageSubresources {
     pub styles: crate::stylesheet::LinkedStyles,
+    pub assets: PageAssetLoad,
+    pub review: Option<crate::page::NetworkReview>,
+}
+
+#[derive(Default)]
+pub(crate) struct PageAssets {
     pub images: crate::images::LinkedImages,
     pub fonts: crate::fonts::FontCatalog,
     pub scripts: crate::scripts_fetch::LinkedScripts,
     pub modules: crate::scripts_fetch::LinkedModules,
-    pub review: Option<crate::page::NetworkReview>,
+}
+
+pub(crate) enum PageAssetLoad {
+    Ready(Box<PageAssets>),
+    Loading(LoadingPageAssets),
+}
+
+type DecodedImage = (String, Arc<crate::images::LoadedImage>);
+pub(crate) type DownloadedScripts = (
+    crate::scripts_fetch::LinkedScripts,
+    crate::scripts_fetch::LinkedModules,
+);
+
+pub(crate) struct LoadingPageAssets {
+    pub complete: Receiver<PageAssets>,
+    pub images: Receiver<DecodedImage>,
+    pub scripts: Option<Receiver<DownloadedScripts>>,
 }
 
 /// Proof that both gatekeeper stages cleared for `url` on `tab_id`.
@@ -67,15 +91,7 @@ pub(crate) struct GatekeeperClearance {
     /// cleared, each connection reviewed first. Optional content: a sheet
     /// that could not be loaded is simply absent.
     linked_styles: crate::stylesheet::LinkedStyles,
-    /// The page's images, fetched and decoded the same way. Optional too.
-    linked_images: crate::images::LinkedImages,
-    /// The page's fonts (`@font-face`), fetched and decoded the same way.
-    linked_fonts: crate::fonts::FontCatalog,
-    /// The page's external scripts, fetched the same way.
-    linked_scripts: crate::scripts_fetch::LinkedScripts,
-    /// The page's module graph (module scripts, preloads, islands and what
-    /// they import), fetched the same way.
-    linked_modules: crate::scripts_fetch::LinkedModules,
+    assets: PageAssetLoad,
     /// What the page's own scripts' requests are reviewed with: the same URL
     /// stage and extension block rules every navigation hop passes.
     network_review: Option<crate::page::NetworkReview>,
@@ -86,10 +102,7 @@ impl GatekeeperClearance {
     pub(crate) fn into_subresources(self) -> PageSubresources {
         PageSubresources {
             styles: self.linked_styles,
-            images: self.linked_images,
-            fonts: self.linked_fonts,
-            scripts: self.linked_scripts,
-            modules: self.linked_modules,
+            assets: self.assets,
             review: self.network_review,
         }
     }
@@ -214,7 +227,104 @@ pub(crate) fn check_and_fetch_with_navigation_rules(
     gatekeeper_socket: &Path,
     navigation_rules: ExtensionNavigationRuleSnapshot,
 ) -> NavOutcome {
-    check_and_fetch_request(tab_id, url.into(), gatekeeper_socket, navigation_rules)
+    check_and_fetch_request(
+        tab_id,
+        url.into(),
+        gatekeeper_socket,
+        navigation_rules,
+        false,
+    )
+}
+
+/// Start the scripts alongside the styles. Once the styles are known, the
+/// caller can publish the first frame while the image, font and script work
+/// finishes. Images and fonts also use references from the downloaded CSS.
+fn fetch_page_subresources(
+    html: &str,
+    url: &str,
+    review: &crate::page::NetworkReview,
+    styles_ready: impl FnOnce(&crate::stylesheet::LinkedStyles),
+    image_updates: Option<&Sender<DecodedImage>>,
+    scripts_ready: Option<Sender<DownloadedScripts>>,
+) -> (crate::stylesheet::LinkedStyles, PageAssets) {
+    std::thread::scope(|scope| {
+        let scripts = crate::web_scripts_enabled().then(|| {
+            scope.spawn(move || {
+                let scripts = crate::scripts_fetch::fetch_linked_scripts(
+                    html,
+                    url,
+                    &**review,
+                    crate::scripts_fetch::DEFAULT_SCRIPT_LIMITS,
+                );
+                let modules = crate::scripts_fetch::fetch_linked_modules(
+                    html,
+                    &scripts,
+                    url,
+                    &**review,
+                    crate::scripts_fetch::DEFAULT_MODULE_LIMITS,
+                );
+                if let Some(ready) = scripts_ready {
+                    let _ = ready.send((scripts, modules));
+                    Default::default()
+                } else {
+                    (scripts, modules)
+                }
+            })
+        });
+        let styles = crate::linked_styles::fetch_linked_styles(
+            html,
+            url,
+            &**review,
+            crate::linked_styles::DEFAULT_SHEET_LIMITS,
+        );
+        styles_ready(&styles);
+        let (images, fonts) = std::thread::scope(|scope| {
+            let images = scope.spawn(|| {
+                let Some(updates) = image_updates else {
+                    return crate::images::fetch_linked_images(
+                        html,
+                        &styles,
+                        url,
+                        &**review,
+                        crate::images::DEFAULT_IMAGE_LIMITS,
+                    );
+                };
+                let mut images = crate::images::LinkedImages::new();
+                crate::images::visit_linked_images(
+                    html,
+                    &styles,
+                    url,
+                    &**review,
+                    crate::images::DEFAULT_IMAGE_LIMITS,
+                    |key, image| {
+                        let _ = updates.send((key.clone(), Arc::clone(&image)));
+                        images.insert(key, image);
+                    },
+                );
+                images
+            });
+            let fonts = crate::fonts::fetch_linked_fonts(
+                html,
+                &styles,
+                url,
+                &**review,
+                crate::fonts::DEFAULT_FONT_LIMITS,
+            );
+            (images.join().expect("image fetch worker panicked"), fonts)
+        });
+        let (scripts, modules) = scripts
+            .map(|worker| worker.join().expect("script fetch worker panicked"))
+            .unwrap_or_default();
+        (
+            styles,
+            PageAssets {
+                images,
+                fonts,
+                scripts,
+                modules,
+            },
+        )
+    })
 }
 
 pub(crate) fn check_and_fetch_request(
@@ -222,6 +332,7 @@ pub(crate) fn check_and_fetch_request(
     mut navigation: BrowserNavigation,
     gatekeeper_socket: &Path,
     navigation_rules: ExtensionNavigationRuleSnapshot,
+    progressive: bool,
 ) -> NavOutcome {
     let mut request_url = None;
     let mut redirects = Vec::new();
@@ -327,87 +438,71 @@ pub(crate) fn check_and_fetch_request(
 
         crate::session::trace_navigation("content-cleared", tab_id);
 
-        // Stylesheets are subresources of a page that is already cleared:
-        // each connection, redirect hops included, passes the same URL
-        // review and extension block rules as a navigation hop would.
-        let review = |url: &str| {
+        // The same review covers each asset connection, including redirects.
+        let socket = gatekeeper_socket.to_path_buf();
+        let review: crate::page::NetworkReview = std::sync::Arc::new(move |url: &str| {
             !extension_navigation_rules_block_url(&navigation_rules, url)
                 && matches!(
                     check_stage(
-                        gatekeeper_socket,
+                        &socket,
                         &GatekeeperRequest::CheckUrl {
-                            url: url.to_string(),
+                            url: url.to_string()
                         },
                     ),
                     StageOutcome::Cleared
                 )
-        };
-        let linked_styles = crate::linked_styles::fetch_linked_styles(
-            &fetched.body,
-            &fetched.final_url,
-            &review,
-            crate::linked_styles::DEFAULT_SHEET_LIMITS,
-        );
-        let linked_scripts = if crate::web_scripts_enabled() {
-            crate::scripts_fetch::fetch_linked_scripts(
+        });
+        let (linked_styles, assets) = if progressive {
+            let (send_styles, styles) = std::sync::mpsc::sync_channel(1);
+            let (send_assets, assets) = std::sync::mpsc::sync_channel(1);
+            let (send_images, images) = std::sync::mpsc::channel();
+            let (send_scripts, scripts) = crate::web_scripts_enabled()
+                .then(std::sync::mpsc::channel)
+                .unzip();
+            let (html, url, review) = (
+                fetched.body.clone(),
+                fetched.final_url.clone(),
+                review.clone(),
+            );
+            std::thread::spawn(move || {
+                let (_, assets) = fetch_page_subresources(
+                    &html,
+                    &url,
+                    &review,
+                    |styles| {
+                        let _ = send_styles.send(styles.clone());
+                    },
+                    Some(&send_images),
+                    send_scripts,
+                );
+                let _ = send_assets.send(assets);
+            });
+            (
+                styles.recv().unwrap_or_default(),
+                PageAssetLoad::Loading(LoadingPageAssets {
+                    complete: assets,
+                    images,
+                    scripts,
+                }),
+            )
+        } else {
+            let (styles, assets) = fetch_page_subresources(
                 &fetched.body,
                 &fetched.final_url,
                 &review,
-                crate::scripts_fetch::DEFAULT_SCRIPT_LIMITS,
-            )
-        } else {
-            Default::default()
+                |_| {},
+                None,
+                None,
+            );
+            (styles, PageAssetLoad::Ready(Box::new(assets)))
         };
-        let linked_modules = if crate::web_scripts_enabled() {
-            crate::scripts_fetch::fetch_linked_modules(
-                &fetched.body,
-                &linked_scripts,
-                &fetched.final_url,
-                &review,
-                crate::scripts_fetch::DEFAULT_MODULE_LIMITS,
-            )
-        } else {
-            Default::default()
-        };
-        let linked_images = crate::images::fetch_linked_images(
-            &fetched.body,
-            &linked_styles,
-            &fetched.final_url,
-            &review,
-            crate::images::DEFAULT_IMAGE_LIMITS,
-        );
-        let linked_fonts = crate::fonts::fetch_linked_fonts(
-            &fetched.body,
-            &linked_styles,
-            &fetched.final_url,
-            &review,
-            crate::fonts::DEFAULT_FONT_LIMITS,
-        );
         return NavOutcome::Cleared {
             clearance: GatekeeperClearance {
                 tab_id,
                 url: fetched.final_url.clone(),
                 linked_styles,
-                linked_images,
-                linked_fonts,
-                linked_scripts,
-                linked_modules,
-                network_review: crate::web_scripts_enabled().then(|| {
-                    let socket = gatekeeper_socket.to_path_buf();
-                    let rules = navigation_rules.clone();
-                    std::sync::Arc::new(move |url: &str| {
-                        !extension_navigation_rules_block_url(&rules, url)
-                            && matches!(
-                                check_stage(
-                                    &socket,
-                                    &GatekeeperRequest::CheckUrl {
-                                        url: url.to_string(),
-                                    },
-                                ),
-                                StageOutcome::Cleared
-                            )
-                    }) as crate::page::NetworkReview
-                }),
+                assets,
+                network_review: crate::web_scripts_enabled().then_some(review),
             },
             final_url: fetched.final_url,
             html: fetched.body,

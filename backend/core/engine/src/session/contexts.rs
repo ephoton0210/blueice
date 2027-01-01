@@ -182,6 +182,7 @@ pub(super) fn scoped_command(
         | ClientMessage::NativeHover { .. }
         | ClientMessage::NativeDrag { .. }
         | ClientMessage::Scroll { .. }
+        | ClientMessage::ScrollTo { .. }
         | ClientMessage::InsertText { .. }
         | ClientMessage::DeleteBackward
         | ClientMessage::FileInput(_)
